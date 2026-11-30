@@ -10,6 +10,7 @@ from database.models.company import LoanCompany
 from database.models.company_staff import CompanyStaff
 from database.models.enums import CompanyStatus, UserRole
 from database.models.user import User
+from database.models.person import Person
 from database.session import get_db
 
 router = APIRouter(prefix="/integrations/attendance", tags=["Attendance Integration"])
@@ -71,4 +72,15 @@ def employees(response: Response, company_id: UUID,
                        "role": eligible[0].value, "active": True})
     if len(result) > limit:
         raise HTTPException(503, "Directory exceeds supported bounds")
+    # Fetch only display-name columns for the already authorized eligible users.
+    # No phone numbers, national IDs, addresses or other person data are returned.
+    if result:
+        ids = [UUID(row["employee_id"]) for row in result]
+        names = db.query(Person.user_id, Person.first_name, Person.last_name).filter(
+            Person.user_id.in_(ids)).all()
+        labels = {str(uid): " ".join(part.strip() for part in (first, last)
+                  if part and part.strip())[:200] or None
+                  for uid, first, last in names}
+        for row in result:
+            row["display_name"] = labels.get(row["employee_id"])
     return {"company_id": str(company_id), "complete": True, "employees": result}
