@@ -50,8 +50,9 @@ def employees(response: Response, company_id: UUID,
     if company is None:
         raise HTTPException(403, "Company unavailable")
     # Multiple membership roles are permitted in LoanHub. Only a unique
-    # active eligible primary membership is accepted; ambiguous users are
-    # excluded from reminders, not assigned an arbitrary role.
+    # active membership is required, with primary membership for ordinary
+    # staff. A sole active company-owner membership is eligible regardless
+    # of primary status. Ambiguous active memberships remain excluded.
     rows = db.query(CompanyStaff.user_id, CompanyStaff.role,
                     CompanyStaff.is_active, CompanyStaff.is_primary, User.is_active).join(
         User, User.id == CompanyStaff.user_id).filter(
@@ -64,12 +65,15 @@ def employees(response: Response, company_id: UUID,
         grouped.setdefault(uid, []).append((role, active, primary, user_active))
     result = []
     for uid, memberships in grouped.items():
-        eligible = [role for role, active, primary, user_active in memberships
-                    if active is True and primary is True and user_active is True and role in ROLES]
-        if len(eligible) != 1:
+        active_memberships = [(role, primary) for role, active, primary, user_active in memberships
+                              if active is True and user_active is True]
+        if len(active_memberships) != 1:
+            continue
+        role, primary = active_memberships[0]
+        if role not in ROLES or (primary is not True and role != UserRole.COMPANY_OWNER):
             continue
         result.append({"company_id": str(company_id), "employee_id": str(uid),
-                       "role": eligible[0].value, "active": True})
+                       "role": role.value, "active": True})
     if len(result) > limit:
         raise HTTPException(503, "Directory exceeds supported bounds")
     # Fetch only display-name columns for the already authorized eligible users.

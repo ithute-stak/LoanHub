@@ -104,3 +104,26 @@ def test_directory_empty_does_not_query_person_data(config):
     result = employees(Response(), company, limit=100, authorization=header, db=db)
     assert result["employees"] == []
     assert db.query.call_count == 2
+
+
+def test_unique_nonprimary_owner_included_but_ambiguous_owner_excluded(config):
+    company, header = config
+    owner, ambiguous, inactive, disabled = [uuid4() for _ in range(4)]
+    db = MagicMock()
+    company_query, staff_query, name_query = MagicMock(), MagicMock(), MagicMock()
+    db.query.side_effect = [company_query, staff_query, name_query]
+    company_query.filter.return_value.first.return_value = (company,)
+    staff_query.join.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = [
+        (owner, UserRole.COMPANY_OWNER, True, False, True),
+        (ambiguous, UserRole.COMPANY_OWNER, True, False, True),
+        (ambiguous, UserRole.BRANCH_MANAGER, True, True, True),
+        (inactive, UserRole.COMPANY_OWNER, False, False, True),
+        (disabled, UserRole.COMPANY_OWNER, True, False, False),
+    ]
+    name_query.filter.return_value.all.return_value = [(owner, "Test", "Owner")]
+    result = employees(Response(), company, limit=100, authorization=header, db=db)
+    assert result["complete"] is True
+    assert result["employees"] == [{"company_id": str(company),
+        "employee_id": str(owner), "role": UserRole.COMPANY_OWNER.value,
+        "active": True, "display_name": "Test Owner"}]
+    db.commit.assert_not_called()
