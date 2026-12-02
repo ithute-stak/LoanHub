@@ -53,3 +53,29 @@ def test_untrusted_extra_fields_never_returned():
     report = evidence()
     report["legacy_linkage_review"]["private_value"] = "synthetic-secret"
     assert "synthetic-secret" not in repr(build_historical_review_worklist(report))
+
+
+def test_repeated_passports_require_a_separate_review_task():
+    report = evidence()
+    report["legacy_cross_source_counts"]["repeated_legacy_passport_groups"] = 3
+    outcome = build_historical_review_worklist(report)
+    assert outcome.evidence_complete is True
+    assert outcome.tasks[-1].category == "repeated_legacy_passport"
+    assert outcome.tasks[-1].group_count == 3
+    assert outcome.automatic_repair_allowed is False
+
+
+def test_zero_review_groups_do_not_authorize_activation():
+    report = evidence()
+    report["legacy_cross_source_counts"]["passport_overlap_groups"] = 0
+    report["legacy_linkage_review"].update({
+        "linked_only_groups": 113,
+        "mixed_linkage_groups": 0,
+        "unlinked_only_groups": 0,
+        "unresolved_identity_groups": 0,
+    })
+    outcome = build_historical_review_worklist(report)
+    assert outcome.evidence_complete is True
+    assert outcome.tasks == ()
+    assert outcome.registration_enabled is False
+    assert outcome.automatic_repair_allowed is False
