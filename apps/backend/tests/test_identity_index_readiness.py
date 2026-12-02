@@ -124,3 +124,16 @@ def test_index_that_writer_would_refuse_is_never_reported_ready(bad_index):
     assert "uq_people_national_id_normalized" in report.missing_or_invalid_indexes
     assert report.registration_enabled is False
     assert report.safe_to_apply_migration is False
+
+
+@pytest.mark.parametrize("expression,predicate,expected", [
+    ("lower(btrim((national_id)::text))", "((national_id IS NOT NULL) AND (btrim((national_id)::text) <> ''::text))", True),
+    ("lower(btrim(national_id))", "national_id IS NOT NULL", True),
+    ("lower(btrim(other_national_id))", "national_id IS NOT NULL", False),
+    ("lower(btrim(national_id)) || 'suffix'", "national_id IS NOT NULL", False),
+    ("lower(btrim(national_id))", "national_id IS NOT NULL AND active", False),
+    ("lower(btrim(national_id))", "national_id IS NOT NULL AND btrim(national_id) <> 'excluded'", False),
+])
+def test_shared_definition_matcher(expression, predicate, expected):
+    from services.identity_index_readiness import matches_normalized_identity_definition
+    assert matches_normalized_identity_definition("national_id", expression, predicate) is expected
