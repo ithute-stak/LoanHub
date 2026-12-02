@@ -36,6 +36,9 @@ class RegistrationReleaseAssessment:
     registration_enabled: bool = False
     authorization_to_deploy: bool = False
     automatic_migration_allowed: bool = False
+    confirmed_linked_national_id_groups: int | None = None
+    unresolved_national_id_groups: int | None = None
+    passport_review_groups: int | None = None
 
 
 def assess_registration_release(
@@ -102,6 +105,27 @@ def assess_registration_release(
         and report.get("production_approved") is False
         and report.get("registration_enabled") is False
     )
+    # Informational reviewer breakdown only. A consistent linked-only group
+    # is not a new duplicate, but aggregate evidence never grants release.
+    linked_only = unresolved = passport_review = None
+    if complete:
+        passport_review = counts["passport_overlap_groups"]
+        if (
+            report.get("legacy_linkage_review_complete") is True
+            and isinstance(triage, Mapping)
+            and all(type(triage.get(k)) is int and triage[k] >= 0 for k in (
+                "matching_identity_groups", "linked_only_groups",
+                "mixed_linkage_groups", "unlinked_only_groups",
+                "unresolved_identity_groups",
+            ))
+            and triage["matching_identity_groups"] == counts["national_id_overlap_groups"]
+            and triage["linked_only_groups"] + triage["mixed_linkage_groups"]
+                + triage["unlinked_only_groups"] == triage["matching_identity_groups"]
+            and triage["mixed_linkage_groups"] + triage["unlinked_only_groups"]
+                == triage["unresolved_identity_groups"]
+        ):
+            linked_only = triage["linked_only_groups"]
+            unresolved = triage["unresolved_identity_groups"]
     return RegistrationReleaseAssessment(
         reviewable=bool(
             report_ready and not historical_collision
@@ -110,4 +134,7 @@ def assess_registration_release(
         missing_approvals=missing_approvals,
         missing_certifications=missing_certifications,
         pending_data_review=not report_ready or historical_collision,
+        confirmed_linked_national_id_groups=linked_only,
+        unresolved_national_id_groups=unresolved,
+        passport_review_groups=passport_review,
     )
