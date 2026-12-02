@@ -238,6 +238,23 @@ jobs:
           trap 'dropdb -h 127.0.0.1 -p 5432 -U loanhub --if-exists loanhub_registration_sandbox || true' EXIT
           python -m pytest -q -ra --maxfail=1 tests/test_new_client_normalized_indexes_postgres.py
 
+      - name: Fetch pinned Batlokoa gateway for cross-system sandbox test
+        run: |
+          set -euo pipefail
+          git init "$RUNNER_TEMP/batlokoa-registration-cert"
+          git -C "$RUNNER_TEMP/batlokoa-registration-cert" fetch --depth=1 https://github.com/ithute-stak/batlokoa.git e6add5b08d48cd244afa18f6bb9a849b508083be
+          git -C "$RUNNER_TEMP/batlokoa-registration-cert" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/batlokoa-registration-cert" rev-parse HEAD)" = e6add5b08d48cd244afa18f6bb9a849b508083be
+          printf 'BATLOKOA_CERTIFICATION_SOURCE=%s\n' "$RUNNER_TEMP/batlokoa-registration-cert" >> "$GITHUB_ENV"
+
+      - name: Install Batlokoa sandbox gateway test dependencies
+        run: |
+          set -euo pipefail
+          # Batlokoa's shared staff session module imports Psycopg 3.
+          # Keep the additional driver scoped to CI, not LoanHub production.
+          python -m pip install 'psycopg[binary]>=3.2,<4'
+          python -c 'import psycopg'
+
       - name: Certify actual new-client transaction on disposable PostgreSQL
         working-directory: apps/backend
         env:
