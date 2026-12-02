@@ -636,6 +636,72 @@ def borrower_company_context(
     )
 
 
+@router.get("/staff-context")
+def staff_company_context(
+    company_id: UUID,
+    current_user: User = Depends(get_current_local_user),
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Resolve workforce authorization, not identity/KYC verification."""
+    from database.models.enums import CompanyStatus
+    from database.models.branch import CompanyBranch
+
+    claims = decode_token(token)
+    jti = claims.get("session_jti")
+    if (
+        claims.get("token_type") != "access"
+        or not isinstance(jti, str)
+        or not jti
+        or "impersonated_by" in claims
+        or str(claims.get("user_id")) != str(current_user.id)
+    ):
+        raise HTTPException(status_code=401, detail="Active local staff session required")
+    roles = {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+             UserRole.BRANCH_MANAGER, UserRole.LOAN_OFFICER, UserRole.CREDIT_ANALYST}
+    if (
+        current_user.is_active is not True
+        or current_user.must_change_password is not False
+        or current_user.role not in roles
+    ):
+        raise HTTPException(status_code=403, detail="Staff account not eligible")
+    if not db.query(RefreshToken.id).filter(
+        RefreshToken.user_id == current_user.id,
+        RefreshToken.jti == jti,
+        RefreshToken.revoked.is_(False),
+        RefreshToken.expires_at > datetime.now(timezone.utc),
+    ).first():
+        raise HTTPException(status_code=401, detail="Active local staff session required")
+    memberships = db.query(CompanyStaff).join(
+        LoanCompany, LoanCompany.id == CompanyStaff.company_id
+    ).filter(
+        CompanyStaff.user_id == current_user.id,
+        CompanyStaff.company_id == company_id,
+        CompanyStaff.is_active.is_(True),
+        LoanCompany.is_active.is_(True),
+        LoanCompany.status == CompanyStatus.APPROVED,
+    ).limit(2).all()
+    if len(memberships) != 1 or memberships[0].role not in roles:
+        raise HTTPException(status_code=403, detail="Staff membership not eligible")
+    membership = memberships[0]
+    if membership.branch_id is not None:
+        if not db.query(CompanyBranch.id).filter(
+            CompanyBranch.id == membership.branch_id,
+            CompanyBranch.company_id == company_id,
+            CompanyBranch.is_active.is_(True),
+        ).first():
+            raise HTTPException(status_code=403, detail="Branch not eligible")
+    elif membership.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+        raise HTTPException(status_code=403, detail="Branch required")
+    return JSONResponse(
+        {"user_id": str(current_user.id), "company_id": str(company_id),
+         "role": membership.role.value, "branch_id": str(membership.branch_id)
+         if membership.branch_id is not None else None,
+         "staff_authorized": True},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/me", response_model=AuthUserRead)
 def me(current_user: User = Depends(get_current_active_user)):
     return serialize_user(current_user)
