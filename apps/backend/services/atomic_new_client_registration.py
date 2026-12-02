@@ -32,6 +32,7 @@ from database.schemas.full_new_only_client_capture import FullNewOnlyClientCaptu
 from services.full_new_only_client_staging import (
     _reject_unsafe_fields, stage_full_new_only_client_details,
 )
+from services.identity_index_readiness import matches_normalized_identity_definition
 from services.new_client_identity_locks import check_with_transaction_identity_locks
 from services.new_client_registration_idempotency import (
     reserve_new_client_registration, finalize_new_client_registration,
@@ -85,19 +86,7 @@ def require_normalized_identity_constraints(db: Session) -> None:
         """), {"table_name": table_name, "index_name": index_name}).one_or_none()
         if record is None or any(value is not True for value in record[:3]):
             raise AtomicRegistrationUnavailable("Verified normalized identity constraints required")
-        expr, predicate = record[3], record[4]
-        # PostgreSQL deparsing can include cast parentheses. Accept only a
-        # lower(btrim(column)) expression (plus optional SQL text casts).
-        flattened = re.sub(r"\s+", "", str(expr).lower())
-        normalized = flattened.replace("(", "").replace(")", "")
-        if (
-            not flattened.startswith("lower(btrim(")
-            or field not in normalized
-            or any(x not in normalized for x in ("lower", "btrim"))
-            or not predicate
-            or field not in str(predicate)
-            or "IS NOT NULL" not in str(predicate).upper()
-        ):
+        if not matches_normalized_identity_definition(field, record[3], record[4]):
             raise AtomicRegistrationUnavailable("Unexpected normalized index definition")
 
 

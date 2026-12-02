@@ -56,6 +56,26 @@ class IdentityIndexReadiness:
     registration_enabled: bool = False
 
 
+def matches_normalized_identity_definition(column: str, expression: str | None, predicate: str | None) -> bool:
+    """Accept only the expected expression and full non-null identity coverage.
+
+    PostgreSQL deparses varchar inputs with text casts and extra parentheses.
+    A non-null-only predicate is stronger than the proposed nonblank predicate.
+    Reject additional filters or expression terms that could permit duplicates.
+    """
+    if not expression or not predicate:
+        return False
+    def compact(value: str) -> str:
+        return re.sub(r"\s+", "", value.lower()).replace("::text", "").replace("(", "").replace(")", "")
+    return (
+        compact(expression) == f"lowerbtrim{column}"
+        and compact(predicate) in {
+            f"{column}isnotnull",
+            f"{column}isnotnullandbtrim{column}<>''",
+        }
+    )
+
+
 def inspect_identity_index_readiness(db: Session) -> IdentityIndexReadiness:
     """Audit a reporting/staging PostgreSQL snapshot with a read-only role."""
     bind = db.get_bind()
@@ -86,20 +106,10 @@ def inspect_identity_index_readiness(db: Session) -> IdentityIndexReadiness:
               AND t.relname = :table_name
               AND c.relname = :index_name
         """), {"table_name": table, "index_name": index_name}).first()
-        expr = str(result[3]).lower() if result is not None else ""
-        normalized_expr = re.sub(r"\\s+", "", expr)
-        compact_expr = normalized_expr.replace("(", "").replace(")", "")
-        predicate = str(result[4]) if result is not None else ""
-        # Mirror the real atomic writer's index gate: uniqueness, validity,
-        # readiness, actual normalized expression, and non-null predicate.
         if (
             result is not None
             and all(value is True for value in result[:3])
-            and normalized_expr.startswith("lower(btrim(")
-            and column in compact_expr
-            and "lower" in compact_expr and "btrim" in compact_expr
-            and column in predicate
-            and "IS NOT NULL" in predicate.upper()
+            and matches_normalized_identity_definition(column, result[3], result[4])
         ):
             present.append(index_name)
         else:
