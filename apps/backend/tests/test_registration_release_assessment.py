@@ -122,3 +122,44 @@ def test_unverified_linkage_triage_cannot_be_bypassed_by_approvals():
         assert outcome.pending_data_review is True
         assert outcome.registration_enabled is False
         assert outcome.authorization_to_deploy is False
+
+
+def test_production_like_overlap_breakdown_never_grants_release():
+    audit = report(
+        legacy_cross_source_counts={
+            "national_id_overlap_groups": 113,
+            "passport_overlap_groups": 6,
+            "repeated_legacy_passport_groups": 0,
+        },
+        legacy_linkage_review={
+            "matching_identity_groups": 113,
+            "linked_only_groups": 96,
+            "mixed_linkage_groups": 15,
+            "unlinked_only_groups": 2,
+            "unresolved_identity_groups": 17,
+        },
+        operator_review_candidate=False,
+    )
+    outcome = assess(audit)
+    assert outcome.confirmed_linked_national_id_groups == 96
+    assert outcome.unresolved_national_id_groups == 17
+    assert outcome.passport_review_groups == 6
+    assert outcome.pending_data_review is True
+    assert outcome.reviewable is False
+    assert outcome.registration_enabled is False
+    assert outcome.authorization_to_deploy is False
+    assert outcome.automatic_migration_allowed is False
+
+
+def test_inconsistent_breakdown_never_claims_confirmed_links():
+    audit = report(legacy_linkage_review={
+        "matching_identity_groups": 0,
+        "linked_only_groups": 1,
+        "mixed_linkage_groups": 0,
+        "unlinked_only_groups": 0,
+        "unresolved_identity_groups": 0,
+    })
+    outcome = assess(audit)
+    assert outcome.confirmed_linked_national_id_groups is None
+    assert outcome.unresolved_national_id_groups is None
+    assert outcome.registration_enabled is False
