@@ -770,8 +770,9 @@ def test_batlokoa_adapter_persists_full_new_client_and_replays_in_sandbox(
 
 
 
+@pytest.mark.parametrize("through_gateway", [False, True], ids=["direct", "batlokoa"])
 def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
-    real_models_sandbox, monkeypatch,
+    real_models_sandbox, monkeypatch, through_gateway,
 ):
     """Full HTTP -> adapter -> real DB -> fresh readback, never live."""
     from contextlib import contextmanager
@@ -822,6 +823,73 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     app.dependency_overrides[get_tenant_context] = lambda: context
     client = TestClient(app)
     url = "/api/v1/batlokoa/registration/clients"
+    if through_gateway:
+        # Only CI's pinned sibling checkout; no production URL or credentials.
+        from pathlib import Path
+        from types import MethodType
+        import httpx
+        root = os.getenv("BATLOKOA_CERTIFICATION_SOURCE")
+        if not root:
+            pytest.skip("Pinned Batlokoa checkout not configured")
+        root = Path(root).resolve()
+        assert (root / "backend/app/offline_registration_certification_routes.py").is_file()
+        monkeypatch.syspath_prepend(str(root))
+        from backend.app.offline_registration_certification_routes import router
+        from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier
+        from backend.app.staff_authorization import VerifiedStaffIdentity
+        from backend.app.staff_login_routes import (
+            COOKIE, CSRF_COOKIE, StaffLoginConfig, StagingStaffSessionStore,
+        )
+        origin = "https://batlokoa-cert.example"
+        upstream = "https://loanhub-offline.example"
+        identity = VerifiedStaffIdentity(
+            user_id=employee, company_id=company, role="LOAN_OFFICER",
+            active=True, branch_ids=frozenset({branch}),
+        )
+        verifier = LoanHubStaffVerifier(
+            origin=upstream, public_key="synthetic-test-key",
+            batlokoa_company_id=company,
+        )
+
+        def verify(self, token):
+            assert token == "synthetic-access"
+            return identity
+
+        verifier.verify = MethodType(verify, verifier)
+        store = StagingStaffSessionStore()
+        session_id, csrf = store.issue("synthetic-access", 300)
+        loanhub_client = client
+
+        # Keep the real gateway, HTTP serialization and actual LoanHub router.
+        # Only network transport and authentication fixtures are synthetic.
+        # Capture the upstream path before switching to the gateway path.
+        upstream_path = url
+        def gateway_bridge(request):
+            assert str(request.url) == upstream + upstream_path
+            assert request.headers["authorization"] == "Bearer synthetic-access"
+            assert request.headers["x-company-id"] == str(company)
+            assert request.headers["x-active-role"] == "loan_officer"
+            response = loanhub_client.post(
+                upstream_path, content=request.content, headers=dict(request.headers),
+            )
+            return httpx.Response(
+                response.status_code, content=response.content,
+                headers={"content-type": response.headers["content-type"]},
+            )
+
+        upstream_client = httpx.Client(transport=httpx.MockTransport(gateway_bridge))
+        gateway = FastAPI()
+        gateway.include_router(router)
+        gateway.state.staff_login_config = StaffLoginConfig(
+            origin, upstream, verifier, store, client=upstream_client,
+        )
+        client = TestClient(gateway, base_url=origin, headers={
+            "Origin": origin, "X-CSRF-Token": csrf,
+        })
+        client.cookies.set(COOKIE, session_id)
+        client.cookies.set(CSRF_COOKIE, csrf)
+        monkeypatch.setenv("BATLOKOA_OFFLINE_REGISTRATION_ACK", "disposable_sandbox_only")
+        url = "/api/v1/staff/clients/register"
     body = full_capture_with_bank(
         branch, national_id="SYN-OFFLINE-HTTP-001", phone="59007881",
     ).model_dump(mode="json")
