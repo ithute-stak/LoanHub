@@ -14,19 +14,15 @@ from typing import Callable
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.access_control import TenantContext, get_tenant_context
 from database.schemas.full_new_only_client_capture import FullNewOnlyClientCapture
-from routers.batlokoa_new_only_registration_command import NewOnlyClientReceipt
-from services.atomic_new_client_registration import AtomicRegistrationUnavailable
-from services.batlokoa_new_only_registration_command import (
-    BatlokoaRegistrationNotReleased, submit_new_only_client,
+from routers.batlokoa_new_only_registration_command import (
+    NewOnlyClientReceipt, execute_registration_http_contract,
 )
-from services.full_new_only_client_staging import FullNewOnlyStagingUnavailable
-from services.new_client_registration_idempotency import (
-    IdempotencyConflict, IdempotencyUnavailable,
+from services.batlokoa_new_only_registration_command import (
+    submit_new_only_client,
 )
 
 ACK_ENV = "LOANHUB_REGISTRATION_E2E_ACK"
@@ -89,48 +85,15 @@ def build_offline_certification_router(
         except Exception:
             raise unavailable from None
 
-        if not isinstance(idempotency_key, str) or not (
-            16 <= len(idempotency_key) <= 128
-        ) or not all(
-            c.isascii() and (c.isalnum() or c in "-_.")
-            for c in idempotency_key
-        ):
-            raise HTTPException(
-                status_code=422,
-                detail={"code": "INVALID_IDEMPOTENCY_KEY"},
-            )
-        try:
-            receipt = submit_new_only_client(
-                context=context,
-                payload=payload,
-                idempotency_key=idempotency_key,
-                fingerprint_secret=fingerprint_secret,
-                session_factory=session_factory,
-                independently_approved_release=True,  # isolated sandbox only
-            )
-        except IdempotencyConflict:
-            raise HTTPException(
-                status_code=409, detail={"code": "REGISTRATION_CONFLICT"},
-            ) from None
-        except IntegrityError:
-            raise HTTPException(
-                status_code=409, detail={"code": "REGISTRATION_CONFLICT"},
-            ) from None
-        except (ValueError, FullNewOnlyStagingUnavailable):
-            raise HTTPException(
-                status_code=422, detail={"code": "REGISTRATION_REJECTED"},
-            ) from None
-        except (
-            AtomicRegistrationUnavailable, IdempotencyUnavailable,
-            BatlokoaRegistrationNotReleased,
-        ):
-            raise unavailable from None
-        except Exception:
-            # Do not return SQL errors, borrower values or financial details.
-            raise unavailable from None
-        return NewOnlyClientReceipt(
-            client_account_id=receipt.client_account_id,
-            replayed=receipt.replayed,
+        return execute_registration_http_contract(
+            payload=payload,
+            context=context,
+            idempotency_key=idempotency_key,
+            fingerprint_secret=fingerprint_secret,
+            session_factory=session_factory,
+            writer=submit_new_only_client,
+            unavailable=unavailable,
+            independently_approved_release=True,  # isolated sandbox only
         )
 
     return router
