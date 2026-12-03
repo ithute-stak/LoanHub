@@ -792,7 +792,7 @@ def test_batlokoa_adapter_persists_full_new_client_and_replays_in_sandbox(
 
 
 
-@pytest.mark.parametrize("through_gateway", [False, True, "production"], ids=["direct", "batlokoa", "production-adapter"])
+@pytest.mark.parametrize("through_gateway", [False, True, "production", "production-gateway"], ids=["direct", "batlokoa", "production-adapter", "production-gateway"])
 def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     real_models_sandbox, monkeypatch, through_gateway,
 ):
@@ -843,7 +843,7 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
                 yield db
 
     app = FastAPI()
-    if through_gateway == "production":
+    if through_gateway in ("production", "production-gateway"):
         from routers import batlokoa_new_only_registration_production as production
         monkeypatch.setattr(production, "SessionLocal", fresh_session)
         monkeypatch.setattr(production, "production_release_approved", lambda: True)
@@ -858,7 +858,7 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     app.dependency_overrides[get_tenant_context] = lambda: context
     client = TestClient(app)
     url = "/api/v1/batlokoa/registration/clients"
-    if through_gateway is True:
+    if through_gateway is True or through_gateway == "production-gateway":
         # Only CI's pinned sibling checkout; no production URL or credentials.
         from pathlib import Path
         from types import MethodType
@@ -869,7 +869,12 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
         root = Path(root).resolve()
         assert (root / "backend/app/offline_registration_certification_routes.py").is_file()
         monkeypatch.syspath_prepend(str(root))
-        from backend.app.offline_registration_certification_routes import router
+        if through_gateway == "production-gateway":
+            from backend.app import staff_registration_command_routes as production_gateway
+            monkeypatch.setattr(production_gateway, "production_registration_approved", lambda: True)
+            router = production_gateway.router
+        else:
+            from backend.app.offline_registration_certification_routes import router
         from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier
         from backend.app.staff_authorization import VerifiedStaffIdentity
         from backend.app.staff_login_routes import (
@@ -984,7 +989,7 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
         assert bank.verification_status == "unverified"
 
     # Removing the explicit operator acknowledgement fails before any write.
-    if through_gateway == "production":
+    if through_gateway in ("production", "production-gateway"):
         with monkeypatch.context() as denied:
             denied.setattr(production, "production_release_approved", lambda: False)
             assert client.post(url, json=body, headers=headers).status_code == 503
