@@ -25,10 +25,17 @@ def _synthetic_payload():
 
 
 def test_only_production_adapter_is_mounted_in_public_loanhub_api():
-    from routers.batlokoa_new_only_registration_production import register_client
-    matches = [route for route in api_router.routes if getattr(route, "path", "") == "/batlokoa/registration/clients"]
-    assert len(matches) == 1
-    assert matches[0].endpoint is register_client
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core.access_control import get_tenant_context
+    app = FastAPI()
+    app.include_router(api_router, prefix="/api/v1")
+    app.dependency_overrides[get_tenant_context] = lambda: None
+    with TestClient(app) as client:
+        response = client.post("/api/v1/batlokoa/registration/clients", content=b"invalid-json")
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "NEW_ONLY_REGISTRATION_NOT_RELEASED"}}
+    assert "/api/v1/batlokoa/registration/clients" in app.openapi()["paths"]
     assert any(
         getattr(route, "path", "") == "/batlokoa/registration/clients"
         and route.methods == {"POST"} for route in router.routes
