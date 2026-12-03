@@ -19,6 +19,14 @@ def production_release_approved() -> bool:
     return False
 
 
+def production_registration_ready() -> bool:
+    """Shared readiness decision; never exposes the fingerprint secret."""
+    secret = settings.NEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET
+    return production_release_approved() is True and bool(
+        secret and len(secret.encode("utf-8")) >= 32
+    )
+
+
 @router.post("/clients", response_model=NewOnlyClientReceipt, status_code=201)
 async def register_client(
     request: Request,
@@ -28,7 +36,7 @@ async def register_client(
     unavailable = HTTPException(
         status_code=503, detail={"code": "NEW_ONLY_REGISTRATION_NOT_RELEASED"},
     )
-    if production_release_approved() is not True:
+    if not production_registration_ready():
         raise unavailable
     secret = settings.NEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET
     if not secret or len(secret.encode("utf-8")) < 32:

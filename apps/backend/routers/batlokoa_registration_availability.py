@@ -65,6 +65,16 @@ def registration_availability_for_staff(context: TenantContext) -> RegistrationA
         )
     ):
         raise HTTPException(status_code=403, detail="Assigned lending branch required")
+    from routers.batlokoa_new_only_registration_production import production_registration_ready
+
+    if production_registration_ready():
+        return RegistrationAvailabilityRead(
+            new_only_registration_available=True,
+            can_submit_new_only_registration=True,
+            requires_identity_migration_approval=False,
+            requires_independent_release_approval=False,
+            reason_code="NEW_ONLY_REGISTRATION_AVAILABLE",
+        )
     return RegistrationAvailabilityRead()
 
 
@@ -219,8 +229,10 @@ def registration_form_requirements_for_staff(
     The form is informational and submit-disabled. No source accepts customer
     values; this cannot be used to register a borrower.
     """
-    registration_availability_for_staff(context)
+    availability = registration_availability_for_staff(context)
     return RegistrationFormRequirementsRead(
+        registration_available=availability.new_only_registration_available,
+        submit_allowed=availability.can_submit_new_only_registration,
         sections=_FORM_SECTIONS,
         field_details=_form_field_details(),
         identity_alternatives=_IDENTITY_ALTERNATIVES,
