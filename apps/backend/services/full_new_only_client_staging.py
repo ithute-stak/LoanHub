@@ -15,6 +15,8 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from database.models.borrower import Borrower
+from database.models.employer_group import EmployerGroup
+from database.models.enums import EmploymentStatus
 from database.models.person import Person
 from database.models.company_client import CompanyBorrowerAccount
 from database.schemas.full_new_only_client_capture import FullNewOnlyClientCapture
@@ -40,12 +42,11 @@ def _reject_unsafe_fields(payload: FullNewOnlyClientCapture) -> None:
     if (
         payload.email is not None
         or payload.temporary_password is not None
-        or payload.employer_group_id is not None
         or payload.new_employer_group is not None
         or payload.cdas_employee_number
     ):
         raise FullNewOnlyStagingUnavailable(
-            "Identity email, credentials, employer group or CDAS payroll "
+            "Identity email, credentials, new employer group or CDAS payroll "
             "require separately certified registration workflows"
         )
     if payload.bank_account is not None and (
@@ -136,6 +137,19 @@ def stage_full_new_only_client_details(
     if person is None or borrower is None:
         raise FullNewOnlyStagingUnavailable("Staged new identity is incomplete")
 
+    group = None
+    if payload.employer_group_id is not None:
+        if payload.employment_status != EmploymentStatus.EMPLOYED:
+            raise FullNewOnlyStagingUnavailable("Employer group requires employed status")
+        group = db.query(EmployerGroup).filter(
+            EmployerGroup.id == payload.employer_group_id,
+            EmployerGroup.is_active.is_(True),
+        ).with_for_update(read=True).one_or_none()
+        if group is None:
+            raise FullNewOnlyStagingUnavailable("Selected employer group is unavailable")
+        if payload.employer_name and payload.employer_name.strip() != group.name:
+            raise FullNewOnlyStagingUnavailable("Selected employer name changed; refresh directory")
+
     # The minimal writer already saved the mandatory core fields. These
     # are the remaining supported optional fields only.
     person.middle_name = payload.middle_name
@@ -144,7 +158,8 @@ def stage_full_new_only_client_details(
     person.town_or_village = payload.town_or_village
     person.physical_address = payload.physical_address
     borrower.employment_type = payload.employment_type
-    borrower.employer_name = payload.employer_name
+    borrower.employer_group_id = group.id if group is not None else None
+    borrower.employer_name = group.name if group is not None else payload.employer_name
     borrower.income_day = payload.income_day
     borrower.job_title = payload.job_title
     borrower.monthly_income = payload.monthly_income
