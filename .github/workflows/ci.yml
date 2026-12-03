@@ -242,9 +242,9 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/batlokoa-registration-cert"
-          git -C "$RUNNER_TEMP/batlokoa-registration-cert" fetch --depth=1 https://github.com/ithute-stak/batlokoa.git e6add5b08d48cd244afa18f6bb9a849b508083be
+          git -C "$RUNNER_TEMP/batlokoa-registration-cert" fetch --depth=1 https://github.com/ithute-stak/batlokoa.git 6d1c7d6fd183da6cbecd02f496a12cdf38666026
           git -C "$RUNNER_TEMP/batlokoa-registration-cert" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/batlokoa-registration-cert" rev-parse HEAD)" = e6add5b08d48cd244afa18f6bb9a849b508083be
+          test "$(git -C "$RUNNER_TEMP/batlokoa-registration-cert" rev-parse HEAD)" = 6d1c7d6fd183da6cbecd02f496a12cdf38666026
           printf 'BATLOKOA_CERTIFICATION_SOURCE=%s\n' "$RUNNER_TEMP/batlokoa-registration-cert" >> "$GITHUB_ENV"
 
       - name: Install Batlokoa sandbox gateway test dependencies
