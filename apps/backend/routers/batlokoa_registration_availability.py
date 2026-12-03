@@ -132,7 +132,7 @@ _FORM_SECTIONS = (
             "monthly_income", "salary_date",
         ),
         deferred_fields=(
-            "employer_group_id", "new_employer_group", "cdas_employee_number",
+            "new_employer_group", "cdas_employee_number",
         ),
     ),
     RegistrationFormSectionRead(

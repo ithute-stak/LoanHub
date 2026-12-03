@@ -55,7 +55,6 @@ def staged_ids(branch):
 @pytest.mark.parametrize("changes", [
     {"email": "somebody@example.org"},
     {"temporary_password": "test-only-not-a-real-password"},
-    {"employer_group_id": uuid4()},
     {"cdas_employee_number": "SYNTH-EMP-001"},
     {"has_existing_loans": True, "existing_loan_total": Decimal("100")},
     {"has_existing_loans": True, "existing_loan_total": Decimal("50"),

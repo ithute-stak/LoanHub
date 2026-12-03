@@ -36,7 +36,7 @@ TABLES = (
     "new_client_registration_attempts",
     "borrower_debt_obligations", "borrower_debt_obligation_events",
     "borrower_bank_accounts",
-    "company_account_opening_fee_configurations",
+    "company_account_opening_fee_configurations", "employer_groups",
 )
 INDEXES = (
     ("people", "national_id", "uq_people_national_id_normalized"),
@@ -1074,3 +1074,38 @@ def test_registration_revalidates_company_and_staff_permissions(real_models_sand
             branch, national_id="SYN-AUTH-SECOND", phone="59000042"
         ), "synthetic-auth-second-0001")
     assert totals(engine, schema) == before
+
+
+@pytest.mark.parametrize("selection", ["active", "inactive", "missing", "mismatched_name"])
+def test_full_registration_existing_employer_group(real_models_sandbox, selection):
+    from services.full_new_only_client_staging import FullNewOnlyStagingUnavailable
+    engine, schema = real_models_sandbox
+    company, branch, employee, group_id = uuid4(), uuid4(), uuid4(), uuid4()
+    ctx = staff(company, branch, employee)
+    if selection != "missing":
+        with engine.begin() as conn:
+            conn.execute(text(f"""
+                INSERT INTO {schema}.employer_groups (id, code, name, is_active)
+                VALUES (:id, 'SYN-GROUP', 'Synthetic Employer', :active)
+            """), {"id": group_id, "active": selection != "inactive"})
+    data = full_capture(branch).model_dump(mode="python")
+    data["employer_group_id"] = group_id
+    if selection == "mismatched_name":
+        data["employer_name"] = "Different Employer"
+    request = FullNewOnlyClientCapture.model_validate(data)
+    key = "synthetic-employer-registration-0001"
+    if selection != "active":
+        with pytest.raises(FullNewOnlyStagingUnavailable):
+            invoke_full(engine, schema, ctx, request, key)
+        assert totals(engine, schema) == (0, 0, 0, 0, 0, 0)
+        return
+    first = invoke_full(engine, schema, ctx, request, key)
+    replay = invoke_full(engine, schema, ctx, request, key)
+    assert replay.existing and replay.client_account_id == first.client_account_id
+    with engine.connect() as conn:
+        row = conn.execute(text(f"""
+            SELECT employer_group_id, employer_name FROM {schema}.borrowers
+        """)).one()
+        assert row == (group_id, "Synthetic Employer")
+        assert conn.execute(text(f"SELECT count(*) FROM {schema}.employer_groups")).scalar_one() == 1
+    assert totals(engine, schema) == (1, 1, 1, 1, 1, 1)
