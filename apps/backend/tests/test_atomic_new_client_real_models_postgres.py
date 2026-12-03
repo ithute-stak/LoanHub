@@ -792,7 +792,7 @@ def test_batlokoa_adapter_persists_full_new_client_and_replays_in_sandbox(
 
 
 
-@pytest.mark.parametrize("through_gateway", [False, True], ids=["direct", "batlokoa"])
+@pytest.mark.parametrize("through_gateway", [False, True, "production"], ids=["direct", "batlokoa", "production-adapter"])
 def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     real_models_sandbox, monkeypatch, through_gateway,
 ):
@@ -843,14 +843,22 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
                 yield db
 
     app = FastAPI()
-    app.include_router(build_offline_certification_router(
-        session_factory=fresh_session,
-        fingerprint_secret=b"synthetic-only-hmac-secret-for-offline-certification",
-    ), prefix="/api/v1")
+    if through_gateway == "production":
+        from routers import batlokoa_new_only_registration_production as production
+        monkeypatch.setattr(production, "SessionLocal", fresh_session)
+        monkeypatch.setattr(production, "production_release_approved", lambda: True)
+        monkeypatch.setattr(production.settings, "NEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET",
+                            "synthetic-only-hmac-secret-for-production-adapter-test")
+        app.include_router(production.router, prefix="/api/v1")
+    else:
+        app.include_router(build_offline_certification_router(
+            session_factory=fresh_session,
+            fingerprint_secret=b"synthetic-only-hmac-secret-for-offline-certification",
+        ), prefix="/api/v1")
     app.dependency_overrides[get_tenant_context] = lambda: context
     client = TestClient(app)
     url = "/api/v1/batlokoa/registration/clients"
-    if through_gateway:
+    if through_gateway is True:
         # Only CI's pinned sibling checkout; no production URL or credentials.
         from pathlib import Path
         from types import MethodType
@@ -976,8 +984,13 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
         assert bank.verification_status == "unverified"
 
     # Removing the explicit operator acknowledgement fails before any write.
-    monkeypatch.delenv("LOANHUB_REGISTRATION_E2E_ACK")
-    assert client.post(url, json=body, headers=headers).status_code == 503
+    if through_gateway == "production":
+        with monkeypatch.context() as denied:
+            denied.setattr(production, "production_release_approved", lambda: False)
+            assert client.post(url, json=body, headers=headers).status_code == 503
+    else:
+        monkeypatch.delenv("LOANHUB_REGISTRATION_E2E_ACK")
+        assert client.post(url, json=body, headers=headers).status_code == 503
     assert totals(engine, schema) == (1, 1, 1, 1, 1, 1)
 
 
