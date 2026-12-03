@@ -21,6 +21,8 @@ from database.models.legacy_loan_capture import LegacyLoanCapture
 from database.models.company_client import CompanyBorrowerAccount
 from database.models.branch import CompanyBranch
 from database.models.company_staff import CompanyStaff
+from database.models.company import LoanCompany
+from database.models.enums import CompanyStatus
 from database.models.user import User
 from core.access_control import LENDING_ROLES, COMPANY_MANAGEMENT_ROLES
 from sqlalchemy.orm import Session
@@ -200,6 +202,8 @@ def create_new_client_atomically(
                 CompanyStaff.is_active.is_(True),
                 CompanyStaff.role.in_(tuple(LENDING_ROLES)),
                 User.is_active.is_(True),
+                User.must_change_password.is_(False),
+                CompanyStaff.role == context.role,
             )
             .with_for_update(read=True, of=(CompanyStaff, User))
         ).all()
@@ -213,6 +217,18 @@ def create_new_client_atomically(
         ):
             raise AtomicRegistrationUnavailable(
                 "Current employee branch assignment required")
+
+        company = db.execute(
+            select(LoanCompany.id).where(
+                LoanCompany.id == intent.company_id,
+                LoanCompany.is_active.is_(True),
+                LoanCompany.status == CompanyStatus.APPROVED,
+            ).with_for_update(read=True)
+        ).scalar_one_or_none()
+        if company is None:
+            raise AtomicRegistrationUnavailable("Active approved registration company required")
+        if current_role != context.role or current_branch != context.staff.branch_id:
+            raise AtomicRegistrationUnavailable("Registration membership changed")
 
         # Branch authorization must be checked against a real, active
         # branch belonging to the authenticated staff's company, not merely
