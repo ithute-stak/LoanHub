@@ -24,11 +24,18 @@ def _synthetic_payload():
     )
 
 
-def test_draft_route_is_not_mounted_in_public_loanhub_api():
-    assert all(
-        "/batlokoa/registration/clients" not in getattr(route, "path", "")
-        for route in api_router.routes
-    )
+def test_only_production_adapter_is_mounted_in_public_loanhub_api():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core.access_control import get_tenant_context
+    app = FastAPI()
+    app.include_router(api_router, prefix="/api/v1")
+    app.dependency_overrides[get_tenant_context] = lambda: None
+    with TestClient(app) as client:
+        response = client.post("/api/v1/batlokoa/registration/clients", content=b"invalid-json")
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "NEW_ONLY_REGISTRATION_NOT_RELEASED"}}
+    assert "/api/v1/batlokoa/registration/clients" in app.openapi()["paths"]
     assert any(
         getattr(route, "path", "") == "/batlokoa/registration/clients"
         and route.methods == {"POST"} for route in router.routes
@@ -81,3 +88,13 @@ def test_draft_still_denies_even_if_gate_is_mocked(monkeypatch):
             idempotency_key="synthetic-replay-key-0001",
         )
     assert error.value.status_code == 503
+
+def test_production_adapter_denies_before_reading_body():
+    import asyncio
+    from unittest.mock import MagicMock
+    from routers.batlokoa_new_only_registration_production import register_client
+    request = MagicMock()
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(register_client(request, context=None, idempotency_key=None))
+    assert error.value.status_code == 503
+    request.stream.assert_not_called()

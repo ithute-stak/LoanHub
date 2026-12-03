@@ -35,6 +35,7 @@ class Settings(BaseSettings):
     JWT_PRIVATE_KEY_PATH: Optional[str] = None
     JWT_PUBLIC_KEY_PATH: Optional[str] = None
 
+    NEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET: Optional[str] = None
     SECRET_KEY: str
     FERNET_SECRET_KEY: str
     CHAT_ENCRYPTION_KEY: Optional[str] = None
