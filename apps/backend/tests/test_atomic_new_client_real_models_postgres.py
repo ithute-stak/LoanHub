@@ -80,6 +80,13 @@ def real_models_sandbox():
                     ADD CONSTRAINT uq_new_client_registration_company_idempotency
                     UNIQUE (company_id, idempotency_key)
                 """))
+                conn.execute(text(f"""
+                    CREATE TABLE {schema}.loan_companies (
+                        id uuid PRIMARY KEY,
+                        status text NOT NULL,
+                        is_active boolean NOT NULL
+                    )
+                """))
                 # Branch table is intentionally structural only. Insert
                 # synthetic active branches before invoking the actual
                 # company/branch authorization lookup.
@@ -155,6 +162,11 @@ def invoke(engine, schema, context, payload, key):
     # The caller's selected branch must exist as an active row in this
     # synthetic schema before the registered user can create an account.
     with engine.begin() as conn:
+        conn.execute(text(f"""
+            INSERT INTO {schema}.loan_companies (id, status, is_active)
+            VALUES (:company, 'APPROVED', TRUE)
+            ON CONFLICT (id) DO NOTHING
+        """), {"company": context.company_id})
         conn.execute(text(f"""
             INSERT INTO {schema}.company_branches (id, company_id, is_active)
             VALUES (:branch, :company, TRUE)
@@ -415,6 +427,11 @@ def invoke_full(engine, schema, context, payload, key):
     # helper used by actual minimal registration, without creating clients.
     from database.models.user import User
     with engine.begin() as conn:
+        conn.execute(text(f"""
+            INSERT INTO {schema}.loan_companies (id, status, is_active)
+            VALUES (:company, 'APPROVED', TRUE)
+            ON CONFLICT (id) DO NOTHING
+        """), {"company": context.company_id})
         conn.execute(text(f"""
             INSERT INTO {schema}.company_branches (id, company_id, is_active)
             VALUES (:branch, :company, TRUE)
@@ -682,6 +699,11 @@ def test_batlokoa_adapter_persists_full_new_client_and_replays_in_sandbox(
     context = staff(company, branch, employee)
     with engine.begin() as conn:
         conn.execute(text(f"""
+            INSERT INTO {schema}.loan_companies (id, status, is_active)
+            VALUES (:company, 'APPROVED', TRUE)
+            ON CONFLICT (id) DO NOTHING
+        """), {"company": context.company_id})
+        conn.execute(text(f"""
             INSERT INTO {schema}.company_branches (id, company_id, is_active)
             VALUES (:branch, :company, TRUE)
         """), {"branch": branch, "company": company})
@@ -787,6 +809,11 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     company, branch, employee = uuid4(), uuid4(), uuid4()
     context = staff(company, branch, employee)
     with engine.begin() as conn:
+        conn.execute(text(f"""
+            INSERT INTO {schema}.loan_companies (id, status, is_active)
+            VALUES (:company, 'APPROVED', TRUE)
+            ON CONFLICT (id) DO NOTHING
+        """), {"company": context.company_id})
         conn.execute(text(f"""
             INSERT INTO {schema}.company_branches (id, company_id, is_active)
             VALUES (:branch, :company, TRUE)
@@ -1026,3 +1053,24 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
     assert revoked.status_code == 503
     assert "SYN-OFFLINE-HTTP-REVOKED-003" not in revoked.text
     assert totals(engine, schema) == (2, 2, 2, 2, 2, 2)
+
+
+@pytest.mark.parametrize("change", [
+    "UPDATE {schema}.loan_companies SET is_active=FALSE",
+    "UPDATE {schema}.loan_companies SET status='PENDING'",
+    "UPDATE {schema}.users SET must_change_password=TRUE",
+    "UPDATE {schema}.company_staff SET role='COMPANY_OWNER'",
+])
+def test_registration_revalidates_company_and_staff_permissions(real_models_sandbox, change):
+    engine, schema = real_models_sandbox
+    company, branch, employee = uuid4(), uuid4(), uuid4()
+    ctx = staff(company, branch, employee)
+    invoke(engine, schema, ctx, applicant(branch), "synthetic-auth-first-0001")
+    before = totals(engine, schema)
+    with engine.begin() as conn:
+        conn.execute(text(change.format(schema=schema)))
+    with pytest.raises(AtomicRegistrationUnavailable):
+        invoke(engine, schema, ctx, applicant(
+            branch, national_id="SYN-AUTH-SECOND", phone="59000042"
+        ), "synthetic-auth-second-0001")
+    assert totals(engine, schema) == before
