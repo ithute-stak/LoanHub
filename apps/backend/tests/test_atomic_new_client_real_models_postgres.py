@@ -266,6 +266,25 @@ def test_legacy_capture_rejected_without_modifying_history(real_models_sandbox):
         assert row == ("posted", Decimal("500"), Decimal("650"), Decimal("300"))
 
 
+def test_pending_legacy_write_fails_closed_then_retries(real_models_sandbox):
+    engine, schema = real_models_sandbox
+    company, branch, employee = uuid4(), uuid4(), uuid4()
+    context = staff(company, branch, employee)
+    payload = applicant(branch)
+    key = "synthetic-legacy-concurrent-000001"
+    # A separate connection holds the same lock as any legacy INSERT/UPDATE.
+    with engine.begin() as legacy:
+        legacy.execute(text(f"LOCK TABLE {schema}.legacy_loan_captures IN ROW EXCLUSIVE MODE"))
+        with pytest.raises(AtomicRegistrationUnavailable,
+                           match="Historical identity verification temporarily unavailable"):
+            invoke(engine, schema, context, payload, key)
+        assert totals(engine, schema) == (0, 0, 0, 0, 0, 0)
+    # After the historical writer finishes, the identical request can succeed.
+    result = invoke(engine, schema, context, payload, key)
+    assert result.existing is False
+    assert totals(engine, schema) == (1, 1, 1, 1, 1, 1)
+
+
 def test_cross_company_legacy_passport_blocks_new_only_registration(
     real_models_sandbox,
 ):

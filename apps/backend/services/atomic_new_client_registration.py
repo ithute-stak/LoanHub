@@ -26,6 +26,7 @@ from database.models.enums import CompanyStatus
 from database.models.user import User
 from core.access_control import LENDING_ROLES, COMPANY_MANAGEMENT_ROLES
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import DBAPIError
 
 from core.access_control import TenantContext
 from core.security import hash_password
@@ -247,6 +248,16 @@ def create_new_client_atomically(
         # DB unique indexes are mandatory: advisory locks alone do not stop
         # old or third-party writers using other code paths.
         require_normalized_identity_constraints(db)
+
+        # Exclude concurrent legacy DML during the global identity scan and
+        # registration commit, including writers that do not use advisory locks.
+        # NOWAIT avoids delaying existing historical processing; the caller can
+        # retry the same registration after the historical transaction finishes.
+        try:
+            db.execute(text("LOCK TABLE legacy_loan_captures IN SHARE MODE NOWAIT"))
+        except DBAPIError as error:
+            raise AtomicRegistrationUnavailable(
+                "Historical identity verification temporarily unavailable") from error
 
         # Lock first, then upsert idempotency record under the same tx.
         # The scanning guard always returns candidate=False by design:
