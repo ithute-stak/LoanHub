@@ -1,6 +1,6 @@
 """Internal rehearsal reservation; caller must commit or roll back."""
 from uuid import UUID
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.enums import LoanStatus
@@ -37,6 +37,12 @@ def reserve_fixture(db, *, verified_company_id, loan_id, expected_reference, exp
     row = existing()
     if row is not None:
         return row
+    # All reservation writers serialize on the same loan row. This is an
+    # internal rehearsal cap, not a hold on the actual repayment ledger.
+    reserved = db.scalar(select(func.coalesce(func.sum(model.amount_minor), 0)).where(
+        model.company_id == company, model.loan_id == loan_uuid, model.state == "blocked"))
+    if reserved + int(expected_amount*100) > int(loan.balance*100):
+        raise BatlokoaHandshakeError("Aggregate reservations exceed outstanding balance")
     try:
         with db.begin_nested():
             row = model(company_id=company,loan_id=loan_uuid,draft_id=draft_uuid,
