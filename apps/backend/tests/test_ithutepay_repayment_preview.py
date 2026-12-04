@@ -98,10 +98,10 @@ def test_mock_transport(mode,monkeypatch):
         if mode=="redirect":
             return httpx.Response(302,headers={"Location":"https://evil.example"})
         if mode=="oversized":
-            return httpx.Response(200,content=b"x"*16385)
+            return httpx.Response(200,stream=httpx.ByteStream(b"x"*16385))
         if mode=="duplicate":
-            return httpx.Response(200,content=b'{"source":"x","source":"y"}')
-        return httpx.Response(200,json={**expected,**({"posting_enabled":True} if mode=="unsafe" else {})})
+            return httpx.Response(200,stream=httpx.ByteStream(b'{"source":"x","source":"y"}'))
+        return httpx.Response(200,stream=httpx.ByteStream(json.dumps({**expected,**({"posting_enabled":True} if mode=="unsafe" else {})}).encode()))
     original=httpx.Client
     def factory(**kwargs):
         assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
