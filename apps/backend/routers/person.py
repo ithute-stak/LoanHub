@@ -1,7 +1,8 @@
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from sqlalchemy import or_
+from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.access_control import (
@@ -69,9 +70,9 @@ def ensure_unique_identity(
 ) -> None:
     filters = []
     if national_id:
-        filters.append(Person.national_id == national_id)
+        filters.append(func.lower(func.trim(Person.national_id)) == national_id.strip().lower())
     if passport_number:
-        filters.append(Person.passport_number == passport_number)
+        filters.append(func.lower(func.trim(Person.passport_number)) == passport_number.strip().lower())
     if not filters:
         return
 
@@ -153,7 +154,11 @@ def create_person(
 
     person = Person(**data)
     db.add(person)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Identity information conflicts with an existing record") from error
     db.refresh(person)
     return person
 
@@ -172,7 +177,12 @@ def update_person(
 
     changes = payload.model_dump(exclude_unset=True)
     if "national_id" in changes:
-        changes["national_id"] = clean_optional_string(changes["national_id"])
+        # Match the direct account profile policy. A generic profile update
+        # must not bypass the controlled identity-change workflow.
+        if clean_optional_string(changes["national_id"]) != clean_optional_string(person.national_id):
+            raise HTTPException(status_code=409, detail="National ID changes require controlled identity review")
+        # Do not rewrite even an unchanged ID from a potentially stale profile.
+        changes.pop("national_id")
     if "passport_number" in changes:
         changes["passport_number"] = clean_optional_string(changes["passport_number"])
 
@@ -185,7 +195,11 @@ def update_person(
 
     for field, value in changes.items():
         setattr(person, field, value)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Identity information conflicts with an existing record") from error
     db.refresh(person)
     return person
 
