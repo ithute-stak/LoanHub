@@ -139,3 +139,32 @@ def test_stages_only_new_profile_fields_and_delegates_encrypted_banking_and_debt
     assert debts.call_args.kwargs["borrower"] is borrower
     db.flush.assert_called_once()
     db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("changes,reason", [
+    ({"has_existing_loans": False, "existing_loan_total": Decimal("100")},
+     "Outstanding debt total"),
+    ({"has_existing_loans": True, "existing_loan_total": Decimal("100"),
+      "external_debts": [{"creditor": "Synthetic creditor",
+                          "current_balance": Decimal("100"), "status": "settled"}]},
+     "Settled debt cannot"),
+])
+def test_contradictory_debt_capture_rejected_before_any_database_write(changes, reason):
+    payload = request(**changes)
+    db = MagicMock()
+    with pytest.raises(FullNewOnlyStagingUnavailable, match=reason):
+        stage_full_new_only_client_details(
+            db, payload=payload, staged=staged_ids(payload.branch_id),
+            actor_user_id=uuid4(), approved_internal_call=True,
+        )
+    assert not db.mock_calls
+
+
+def test_consistent_positive_external_debt_capture_is_supported():
+    payload = request(
+        has_existing_loans=True, existing_loan_total=Decimal("100"),
+        external_debts=[{"creditor": "Synthetic creditor", "current_balance": Decimal("100"),
+                         "status": "active", "installment_amount": Decimal("10"),
+                         "remaining_installments": 10}],
+    )
+    _reject_unsafe_fields(payload)
