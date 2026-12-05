@@ -73,6 +73,54 @@ jobs:
           assert post("/auth/change-password", {"current_password":"sandox123","new_password":"NotAllowed123"}, token)[0] == 403
           assert post("/auth/mfa/enroll", {}, token)[0] == 403
           PY
+      - name: Rehearse registration closure through application image replacement
+        working-directory: deploy/sandbox
+        run: |
+          set -euo pipefail
+          # All images and credentials in this rehearsal are disposable. Never
+          # publish the temporary enabled image or use a production Compose project.
+          docker network inspect loanhub-sandbox_isolated --format '{{.Internal}}' | grep -x true
+          compose=(docker compose --env-file sandbox.env --profile verified)
+          db_id="$("${compose[@]}" ps -q db)"
+          test -n "$db_id"
+          "${compose[@]}" exec -T db psql -X -At -v ON_ERROR_STOP=1 -U sandbox_owner -d loanhub_sandbox -c "SELECT current_database()" | grep -x loanhub_sandbox
+          # Preserve a nonempty, real synthetic client population, not just a
+          # successful restart or an empty-table comparison.
+          "${compose[@]}" exec -T db psql -X -At -v ON_ERROR_STOP=1 -U sandbox_owner -d loanhub_sandbox -c "SELECT count(*) > 0 FROM company_borrower_accounts" | grep -x t
+          snapshot() {
+            "${compose[@]}" exec -T db psql -X -At -v ON_ERROR_STOP=1 -U sandbox_owner -d loanhub_sandbox <<'SQL'
+          SELECT 'accounts', count(*), md5(coalesce(string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text), '')) FROM company_borrower_accounts t;
+          SELECT 'borrowers', count(*), md5(coalesce(string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text), '')) FROM borrowers t;
+          SELECT 'people', count(*), md5(coalesce(string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text), '')) FROM people t;
+          SELECT 'bank', count(*), md5(coalesce(string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text), '')) FROM borrower_bank_accounts t;
+          SELECT 'debt', count(*), md5(coalesce(string_agg(to_jsonb(t)::text, chr(10) ORDER BY to_jsonb(t)::text), '')) FROM borrower_debt_obligations t;
+          SQL
+          }
+          before="$(snapshot)"
+          # Derived local image changes the gate only; no source or release
+          # artifact is altered. Sandbox network has no external connectivity.
+          docker build --network=none --pull=false -t sandbox-cert-registration-enabled:local -f - . <<'DOCKER'
+          FROM sandbox-cert-backend:local
+          RUN python -c 'from pathlib import Path; p=Path("/app/routers/batlokoa_new_only_registration_production.py"); s=p.read_text(); old="    return False"+chr(10); assert s.count(old)==1; p.write_text(s.replace(old,"    return True"+chr(10),1))'
+          DOCKER
+          printf '\nNEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET=%s\n' "$(openssl rand -hex 32)" >> sandbox.env
+          SANDBOX_BACKEND_IMAGE=sandbox-cert-registration-enabled:local "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 180 backend
+          enabled_id="$("${compose[@]}" ps -q backend)"
+          test -n "$enabled_id"
+          "${compose[@]}" exec -T backend python -c 'from routers.batlokoa_new_only_registration_production import production_registration_ready; assert production_registration_ready() is True'
+          test "$before" = "$(snapshot)"
+          # Forward closure replacement, preserving DB and other services.
+          SANDBOX_BACKEND_IMAGE=sandbox-cert-backend:local "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 180 backend
+          closed_id="$("${compose[@]}" ps -q backend)"
+          test -n "$closed_id"
+          test "$enabled_id" != "$closed_id"
+          test "$db_id" = "$("${compose[@]}" ps -q db)"
+          test "$(docker inspect -f '{{.Config.Image}}' "$closed_id")" = sandbox-cert-backend:local
+          "${compose[@]}" exec -T backend python -c 'from routers.batlokoa_new_only_registration_production import production_registration_ready; assert production_registration_ready() is False'
+          test "$before" = "$(snapshot)"
+          "${compose[@]}" exec -T backend python -c 'import json,urllib.request; r=urllib.request.Request("http://127.0.0.1:8000/api/v1/auth/login",data=json.dumps(dict(phone="sandbox@loanhub.co.ls",password="sandox123")).encode(),headers={"Content-Type":"application/json"}); assert urllib.request.urlopen(r,timeout=15).status==200'
+          test "$before" = "$(snapshot)"
+          echo "PASS: isolated image replacement closed registration, retained database container and synthetic client records, and restored healthy login."
       - name: Restore demo state and verify login again
         working-directory: deploy/sandbox
         run: |
