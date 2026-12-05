@@ -101,7 +101,7 @@ jobs:
           # artifact is altered. Sandbox network has no external connectivity.
           docker build --network=none --pull=false -t sandbox-cert-registration-enabled:local -f - . <<'DOCKER'
           FROM sandbox-cert-backend:local
-          RUN python -c 'from pathlib import Path; p=Path("/app/routers/batlokoa_new_only_registration_production.py"); s=p.read_text(); old="    return False\\n"; assert s.count(old)==1; p.write_text(s.replace(old,"    return True\\n",1))'
+          RUN python -c 'from pathlib import Path; p=Path("/app/routers/batlokoa_new_only_registration_production.py"); s=p.read_text(); old="    return False"+chr(10); assert s.count(old)==1; p.write_text(s.replace(old,"    return True"+chr(10),1))'
           DOCKER
           printf '\nNEW_CLIENT_REGISTRATION_FINGERPRINT_SECRET=%s\n' "$(openssl rand -hex 32)" >> sandbox.env
           SANDBOX_BACKEND_IMAGE=sandbox-cert-registration-enabled:local "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate --wait --wait-timeout 180 backend
