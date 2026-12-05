@@ -1072,6 +1072,56 @@ def test_offline_http_registration_saves_replays_and_reads_back_in_sandbox(
                 SELECT count(*) FROM {schema}.{table_name}
             """)).scalar_one() == 2
 
+    # A recovery closure must reject genuinely new requests as well as
+    # retries, and preserve all committed identity, bank and debt rows.
+    # Each production gate is independently sufficient to stop creation.
+    if through_gateway == "production-gateway":
+        closure_body = full_capture_with_bank(
+            branch, national_id="SYN-OFFLINE-HTTP-CLOSURE-004",
+            phone="59007884",
+        ).model_dump(mode="json")
+        closure_headers = {"Idempotency-Key": "offline-http-closure-004"}
+
+        def committed_snapshot():
+            # Synthetic schema only: compare entire rows, including the
+            # encrypted credentials, debt events and idempotency records.
+            with engine.connect() as conn:
+                return {
+                    table: conn.execute(text(f"""
+                        SELECT to_jsonb(t)::text FROM {schema}.{table} t
+                        ORDER BY to_jsonb(t)::text
+                    """)).scalars().all()
+                    for table in (
+                        "people", "users", "borrowers",
+                        "company_borrower_accounts", "borrower_bank_accounts",
+                        "borrower_debt_obligations",
+                        "borrower_debt_obligation_events",
+                    )
+                }
+
+        before_closure = committed_snapshot()
+        for close_backend, close_gateway in (
+            (True, False), (False, True), (True, True),
+        ):
+            with monkeypatch.context() as closure:
+                if close_backend:
+                    closure.setattr(production, "production_release_approved", lambda: False)
+                if close_gateway:
+                    closure.setattr(production_gateway, "production_registration_approved", lambda: False)
+                denied_new = client.post(url, json=closure_body, headers=closure_headers)
+                assert denied_new.status_code == 503
+                assert "SYN-OFFLINE-HTTP-CLOSURE-004" not in denied_new.text
+                assert client.post(url, json=body, headers=headers).status_code == 503
+                assert totals(engine, schema) == (2, 2, 2, 2, 2, 2)
+                assert committed_snapshot() == before_closure
+
+        # The test-only reopen proves neither a blocked request nor a
+        # blocked retry altered the original committed receipt.
+        after_closure = client.post(url, json=body, headers=headers)
+        assert after_closure.status_code == 201
+        assert after_closure.json() == replay.json()
+        assert committed_snapshot() == before_closure
+
     # A previously authenticated staff context is not authority after
     # persisted membership revocation. The atomic writer checks the DB again.
     with engine.begin() as conn:
