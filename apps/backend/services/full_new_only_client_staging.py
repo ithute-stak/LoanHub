@@ -58,6 +58,10 @@ def _reject_unsafe_fields(payload: FullNewOnlyClientCapture) -> None:
         raise FullNewOnlyStagingUnavailable(
             "Only new, unverified bank account details can be staged"
         )
+    if not payload.has_existing_loans and payload.existing_loan_total != 0:
+        raise FullNewOnlyStagingUnavailable(
+            "Outstanding debt total requires an existing-loan declaration"
+        )
     if payload.has_existing_loans and not payload.external_debts:
         raise FullNewOnlyStagingUnavailable(
             "Existing obligations require structured debt details"
@@ -78,6 +82,10 @@ def _reject_unsafe_fields(payload: FullNewOnlyClientCapture) -> None:
         # Preserve the explicit submitted loan lifecycle status. The shared
         # legacy helper changes zero-balance rows to settled; do not allow
         # this writer to silently reinterpret applicant-supplied status.
+        if item.current_balance > 0 and item.status == "settled":
+            raise FullNewOnlyStagingUnavailable(
+                "Settled debt cannot have an outstanding balance"
+            )
         if item.current_balance <= 0 and item.status != "settled":
             raise FullNewOnlyStagingUnavailable(
                 "Zero-balance debt status requires independent review"
