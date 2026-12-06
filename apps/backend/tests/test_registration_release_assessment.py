@@ -163,3 +163,103 @@ def test_inconsistent_breakdown_never_claims_confirmed_links():
     assert outcome.confirmed_linked_national_id_groups is None
     assert outcome.unresolved_national_id_groups is None
     assert outcome.registration_enabled is False
+
+
+from services.registration_release_assessment import (
+    RESTRICTED_REQUIRED_CERTIFICATIONS,
+    assess_restricted_new_client_release,
+)
+
+
+def restricted_report(**updates):
+    data = report(
+        report_version=5,
+        collision_groups=dict.fromkeys(("national_id", "passport", "phone", "email"), 0),
+        blank_identity_rows=dict.fromkeys(("national_id", "passport", "phone", "email"), 0),
+        candidate_index_names=[],
+        legacy_cross_source_counts={
+            "national_id_overlap_groups": 7,
+            "passport_overlap_groups": 2,
+            "repeated_legacy_passport_groups": 1,
+        },
+        legacy_linkage_review={
+            "matching_identity_groups": 7,
+            "linked_only_groups": 4,
+            "mixed_linkage_groups": 2,
+            "unlinked_only_groups": 1,
+            "unresolved_identity_groups": 3,
+        },
+        operator_review_candidate=False,
+        requires_manual_legacy_reconciliation=True,
+    )
+    data.update(updates)
+    return data
+
+
+def restricted(audit=None, *, approvals=None, certs=None, scope=True):
+    return assess_restricted_new_client_release(
+        audit_report=restricted_report() if audit is None else audit,
+        approvals=all_true(REQUIRED_APPROVALS) if approvals is None else approvals,
+        certifications=(all_true(RESTRICTED_REQUIRED_CERTIFICATIONS)
+                        if certs is None else certs),
+        scope_change_approved=scope,
+    )
+
+
+def test_restricted_scope_only_allows_review_not_actual_release():
+    outcome = restricted()
+    assert outcome.reviewable is True
+    assert outcome.aggregate_audit_valid is True
+    assert outcome.historical_reconciliation_pending is True
+    assert outcome.registration_enabled is False
+    assert outcome.authorization_to_deploy is False
+    assert outcome.automatic_migration_allowed is False
+    assert assess(restricted_report()).reviewable is False
+
+
+def test_restricted_scope_requires_explicit_scope_approval():
+    for invalid in (False, None, 1, "yes"):
+        outcome = restricted(scope=invalid)
+        assert outcome.reviewable is False
+        assert outcome.scope_change_approved is False
+
+
+def test_restricted_scope_does_not_remove_any_approval_or_certification():
+    for key in REQUIRED_APPROVALS:
+        approvals = all_true(REQUIRED_APPROVALS)
+        approvals.pop(key)
+        outcome = restricted(approvals=approvals)
+        assert outcome.reviewable is False and key in outcome.missing_approvals
+    for key in RESTRICTED_REQUIRED_CERTIFICATIONS:
+        certs = all_true(RESTRICTED_REQUIRED_CERTIFICATIONS)
+        certs.pop(key)
+        outcome = restricted(certs=certs)
+        assert outcome.reviewable is False and key in outcome.missing_certifications
+
+
+def test_restricted_scope_still_rejects_incomplete_or_unsafe_audits():
+    for audit in (
+        {},
+        restricted_report(report_version=True),
+        restricted_report(collision_groups={"national_id": 0}),
+        restricted_report(collision_groups={"national_id": 1, "passport": 0,
+                                            "phone": 0, "email": 0}),
+        restricted_report(blank_identity_rows={"national_id": 0, "passport": 0,
+                                                "phone": 0, "email": True}),
+        restricted_report(candidate_index_names=["missing"]),
+        restricted_report(legacy_cross_source_audit_complete=False),
+        restricted_report(legacy_linkage_review_complete=False),
+        restricted_report(legacy_cross_source_counts=None),
+        restricted_report(legacy_linkage_review=None),
+        restricted_report(legacy_linkage_review={
+            **restricted_report()["legacy_linkage_review"], "linked_only_groups": 99,
+        }),
+        restricted_report(safe_to_execute=True),
+        restricted_report(production_approved=True),
+        restricted_report(registration_enabled=True),
+    ):
+        outcome = restricted(audit)
+        assert outcome.reviewable is False
+        assert outcome.aggregate_audit_valid is False
+        assert outcome.registration_enabled is False
+        assert outcome.authorization_to_deploy is False
