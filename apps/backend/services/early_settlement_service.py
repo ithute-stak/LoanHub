@@ -685,6 +685,15 @@ def finalize_early_settlement_payment(
     return quote
 
 
+def validate_cash_settlement_evidence(quote, confirmed, received_amount, reference):
+    if confirmed is not True or received_amount is None:
+        raise HTTPException(422, "Confirm actual cash receipt separately from borrower acknowledgement")
+    if received_amount != money(quote.settlement_amount):
+        raise HTTPException(422, "Actual cash received must equal the settlement amount")
+    if not 5 <= len((reference or "").strip()) <= 160:
+        raise HTTPException(422, "Enter the supporting cash receipt or original cash-book reference")
+
+
 def initiate_early_settlement_payment(
     db: Session,
     *,
@@ -698,6 +707,9 @@ def initiate_early_settlement_payment(
     idempotency_key: str | None,
     gateway_provider: str | None = None,
     gateway_customer_phone: str | None = None,
+    cash_received_confirmed: bool = False,
+    cash_received_amount: Decimal | None = None,
+    cash_evidence_reference: str | None = None,
 ) -> PaymentTransaction:
     quote_id = quote.id
     quote = (
@@ -778,12 +790,18 @@ def initiate_early_settlement_payment(
             detail="Historical legacy settlements must be recorded as Cash",
         )
 
+    if payment_method == PaymentMethod.CASH:
+        validate_cash_settlement_evidence(quote, cash_received_confirmed, cash_received_amount, cash_evidence_reference)
+
     quote.borrower_acknowledged = True
     quote.agreement_note = agreement_note.strip()
     quote.agreement_reference = (agreement_reference or "").strip() or None
     quote.status = "processing"
     db.add(quote)
-    db.commit()
+    # Keep cash settlement, evidence and closure in one transaction. Gateway
+    # initiation retains its existing committed processing state.
+    if payment_method == PaymentMethod.LELEFAPAYGATE:
+        db.commit()
 
     integration_context = {
         "early_settlement_id": str(quote.id),
@@ -846,12 +864,16 @@ def initiate_early_settlement_payment(
         currency="LSL",
         idempotency_key=key,
         provider_reference=reference,
+        proof_reference=cash_evidence_reference.strip(),
         verified_by_user_id=initiated_by_user_id,
         verified_at=now,
         completed_at=effective_completed_at,
         provider_payload={
             **integration_context,
             "method": "cash",
+            "cash_received_confirmed": True,
+            "cash_received_amount": str(cash_received_amount),
+            "cash_evidence_reference": cash_evidence_reference.strip(),
             "agreement_note": quote.agreement_note,
             "agreement_reference": quote.agreement_reference,
             "notes": notes,
@@ -866,7 +888,7 @@ def initiate_early_settlement_payment(
             handled_by_user_id=initiated_by_user_id,
             direction=PaymentDirection.INBOUND,
             cash_reference=reference,
-            tendered_amount=payment.amount,
+            tendered_amount=cash_received_amount,
             applied_amount=payment.amount,
             change_amount=0,
             forward_amount=0,

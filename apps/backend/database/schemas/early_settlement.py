@@ -19,6 +19,9 @@ class EarlySettlementPayCreate(BaseModel):
     gateway_provider: str | None = Field(default=None, min_length=2, max_length=30, pattern=r"^[a-zA-Z0-9_]+$")
     gateway_customer_phone: str | None = Field(default=None, min_length=8, max_length=20)
     borrower_acknowledged: bool
+    cash_received_confirmed: bool = False
+    cash_received_amount: Decimal | None = Field(default=None, gt=0, max_digits=15, decimal_places=2)
+    cash_evidence_reference: str | None = Field(default=None, max_length=160)
     agreement_note: str = Field(min_length=3, max_length=2000)
     agreement_reference: str | None = Field(default=None, max_length=160)
     notes: str | None = Field(default=None, max_length=1000)
