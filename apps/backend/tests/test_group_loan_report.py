@@ -68,3 +68,32 @@ def test_excel_preserves_account_and_folio_and_neutralizes_formula():
 
 def test_empty_report_totals():
     assert totals_row([])[7:] == [Decimal("0.00")] * 3
+
+
+def test_options_and_exports_use_same_folio_group_and_bank(monkeypatch):
+    from services import group_loan_report as report
+
+    borrower = SimpleNamespace(bank_name="Fallback Bank", user=None,
+                               employer_name="Different employer")
+    loans = [
+        SimpleNamespace(borrower=borrower, borrower_id=1, folio_group_code="FORCE",
+                        folio_number="ABC-FORCE-00001", disbursed_at=date(2026, 1, 1),
+                        principal_amount=Decimal("100"), amount_paid=Decimal("20"),
+                        balance=Decimal("80")),
+        SimpleNamespace(borrower=borrower, borrower_id=2, folio_group_code="CIVIL"),
+    ]
+    from datetime import datetime
+    loans[0].disbursed_at = datetime(2026, 1, 1)
+    account = SimpleNamespace(bank_name="Nedbank", account_number_encrypted="encrypted")
+    monkeypatch.setattr(report, "report_loans_and_accounts", lambda *args: (loans, {1: account}))
+    def forbidden_decrypt(*args):
+        raise AssertionError("Options must never decrypt accounts")
+    monkeypatch.setattr(report, "decrypt_credential", forbidden_decrypt)
+    args = (None, context(), date(2026, 1, 1), date(2026, 1, 31))
+    assert report.report_options(*args) == {"groups": ["CIVIL", "FORCE"],
+                                            "banks": ["Fallback Bank", "Nedbank"]}
+    monkeypatch.setattr(report, "decrypt_credential", lambda value: "000123")
+    rows = report.collect_rows(*args, "force", "nedbank")
+    assert len(rows) == 1
+    assert rows[0][2:5] == ["FORCE", "Nedbank", "000123"]
+    assert report.collect_rows(*args, "Different employer", "") == []

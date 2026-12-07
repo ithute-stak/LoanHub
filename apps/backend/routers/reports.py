@@ -771,3 +771,17 @@ def export_group_loans(
     """Confidential current loan snapshot, filtered by borrowing date."""
     from services.group_loan_report import export_group_report
     return export_group_report(db, context, period_start, period_end, group, bank, format)
+
+
+@router.get("/group-loan-options")
+def group_loan_options(
+    response: Response,
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_user_context),
+):
+    """Tenant-scoped filter values; never decrypt or return account numbers."""
+    from services.group_loan_report import report_options
+    response.headers["Cache-Control"] = "no-store, private"
+    return report_options(db, context, period_start, period_end)
