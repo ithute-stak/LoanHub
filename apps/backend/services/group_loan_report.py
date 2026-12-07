@@ -17,12 +17,12 @@ from database.models.origination import BorrowerBankAccount
 from database.models.user import User
 from services.credential_service import decrypt_credential
 
-HEADERS = ("No.", "Full names", "Group", "Bank", "Bank account", "Folio",
+HEADERS = ("No.", "Full names", "Folio group", "Bank", "Bank account", "Folio",
            "Date borrowed", "Borrowed (M)", "Paid (M)", "Owed (M)")
 ROLES = {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}
 
 
-def collect_rows(db, context, start, end, group, bank):
+def report_loans_and_accounts(db, context, start, end):
     # Bulk disclosure is more sensitive than an individual profile reveal.
     if context.is_platform_admin or context.role not in ROLES or not context.company_id:
         raise HTTPException(403, "Company owner or administrator required")
@@ -31,7 +31,6 @@ def collect_rows(db, context, start, end, group, bank):
         raise HTTPException(400, "Select a valid borrowing period of at most 367 days")
     query = db.query(Loan).options(
         joinedload(Loan.borrower).joinedload(Borrower.user).joinedload(User.person),
-        joinedload(Loan.borrower).joinedload(Borrower.employer_group),
     ).filter(
         Loan.company_id == context.company_id,
         Loan.disbursed_at >= datetime.combine(start, time.min),
@@ -54,17 +53,37 @@ def collect_rows(db, context, start, end, group, bank):
     selected = {}
     for account in accounts:
         selected.setdefault(account.borrower_id, account)
+    return loans, selected
+
+
+def folio_group(loan):
+    return (loan.folio_group_code or "Unassigned").strip()
+
+
+def report_bank(loan, account):
+    return ((account.bank_name if account else loan.borrower.bank_name) or "Not recorded").strip()
+
+
+def report_options(db, context, start, end):
+    loans, selected = report_loans_and_accounts(db, context, start, end)
+    def unique(values):
+        return sorted({value.casefold(): value for value in values}.values(), key=str.casefold)
+    return {
+        "groups": unique(folio_group(loan) for loan in loans),
+        "banks": unique(report_bank(loan, selected.get(loan.borrower_id)) for loan in loans),
+    }
+
+
+def collect_rows(db, context, start, end, group, bank):
+    loans, selected = report_loans_and_accounts(db, context, start, end)
     rows = []
     for loan in loans:
         borrower = loan.borrower
-        employer = borrower.employer_group
-        name = employer.name if employer else borrower.employer_name or "Unassigned"
-        if group.strip() and group.strip().casefold() not in {
-            name.casefold(), employer.code.casefold() if employer else ""
-        }:
+        name = folio_group(loan)
+        if group.strip() and group.strip().casefold() != name.casefold():
             continue
         account = selected.get(loan.borrower_id)
-        bank_name = account.bank_name if account else borrower.bank_name or "Not recorded"
+        bank_name = report_bank(loan, account)
         if bank.strip() and bank.strip().casefold() != bank_name.casefold():
             continue
         number = decrypt_credential(account.account_number_encrypted) if account else "Unavailable"
@@ -149,7 +168,7 @@ def export_group_report(db, context, start, end, group, bank, format):
         raise HTTPException(400, "Select PDF or Excel")
     rows = collect_rows(db, context, start, end, group, bank)
     metadata = ["Group Loan Report", f"Borrowed: {start} to {end}",
-                f"Group: {group or 'All'} | Bank: {bank or 'All'}",
+                f"Folio group: {group or 'All'} | Bank: {bank or 'All'}",
                 f"Generated: {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
                 "Current recorded principal, cumulative paid and outstanding balance; not historical closing balances.",
                 "Current salary/preferred bank account, not necessarily the original disbursement account. Confidential."]
