@@ -29,6 +29,7 @@ from utils.convex import (
     current_ip_address,
     current_request_id,
     current_user_agent,
+    current_session_fingerprint,
     current_user_id,
 )
 
@@ -856,7 +857,7 @@ def persist_transparency_events(session: Session, flush_context) -> None:
                 before_data=before_data,
                 after_data=after_data,
                 changed_fields=changed_fields,
-                event_data={"automatic": True, "impersonated_by": current_impersonator_id.get()},
+                event_data={"automatic": True, "impersonated_by": current_impersonator_id.get(), "session_fingerprint": current_session_fingerprint.get()},
                 request_id=current_request_id.get(),
                 ip_address=current_ip_address.get(),
                 user_agent=current_user_agent.get(),
