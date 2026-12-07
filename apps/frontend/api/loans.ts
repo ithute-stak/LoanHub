@@ -349,6 +349,9 @@ export async function payEarlySettlement(
     gateway_provider?: string | null;
     gateway_customer_phone?: string | null;
     borrower_acknowledged: boolean;
+    cash_received_confirmed?: boolean;
+    cash_received_amount?: string;
+    cash_evidence_reference?: string;
     agreement_note: string;
     agreement_reference?: string | null;
     notes?: string | null;

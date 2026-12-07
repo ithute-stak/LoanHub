@@ -83,6 +83,9 @@ export function EarlySettlementDialog({
   const [quoting, setQuoting] = useState(false);
   const [paying, setPaying] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
+  const [cashConfirmed, setCashConfirmed] = useState(false);
+  const [cashAmount, setCashAmount] = useState("");
+  const [cashReference, setCashReference] = useState("");
   const [agreementNote, setAgreementNote] = useState("");
   const [agreementReference, setAgreementReference] = useState("");
   const [evidence, setEvidence] = useState<PaymentEvidence>(EMPTY_PAYMENT_EVIDENCE);
@@ -111,6 +114,9 @@ export function EarlySettlementDialog({
     setSettlementDate(localDateValue());
     setQuote(null);
     setAcknowledged(false);
+    setCashConfirmed(false);
+    setCashAmount("");
+    setCashReference("");
     setAgreementNote("");
     setAgreementReference("");
     setEvidence(EMPTY_PAYMENT_EVIDENCE);
@@ -126,6 +132,9 @@ export function EarlySettlementDialog({
         valid_for_days: 3,
       });
       setQuote(result);
+      setCashConfirmed(false);
+      setCashAmount("");
+      setCashReference("");
       setIdempotencyKey(createIdempotencyKey(`early-settlement-${loan.id}-${result.id}`));
       toast.success(
         isHistoricalLegacySettlement ? "Historical settlement quote calculated" : "Settlement quote calculated",
@@ -160,6 +169,10 @@ export function EarlySettlementDialog({
       return;
     }
 
+    if (paymentMethod === "cash" && (!cashConfirmed || !cashAmount || Number(cashAmount) !== Number(quote.settlement_amount) || cashReference.trim().length < 5)) {
+      toast.warning("Confirm the cash received, enter the exact amount and supporting receipt reference.");
+      return;
+    }
     setPaying(true);
     try {
       const result = await payEarlySettlement(loan.id, quote.id, {
@@ -167,6 +180,7 @@ export function EarlySettlementDialog({
         gateway_provider: paymentMethod === "lelefapaygate" ? evidence.gateway_provider || null : null,
         gateway_customer_phone: paymentMethod === "lelefapaygate" ? evidence.gateway_customer_phone.trim() || null : null,
         borrower_acknowledged: acknowledged,
+        ...(paymentMethod === "cash" ? { cash_received_confirmed: cashConfirmed, cash_received_amount: cashAmount, cash_evidence_reference: cashReference.trim() } : {}),
         agreement_note: agreementNote.trim(),
         agreement_reference: agreementReference.trim() || null,
         notes: evidence.proof_notes.trim() || null,
@@ -324,6 +338,17 @@ export function EarlySettlementDialog({
                   />
                 )}
 
+                {(isHistoricalLegacySettlement || evidence.payment_method === "cash") && (
+                  <div className="space-y-3 rounded-2xl border border-amber-500/30 p-4">
+                    <p className="font-semibold">Cash receipt verification — not a quotation</p>
+                    <p className="text-sm text-muted-foreground">Only proceed if the money was actually received or the historical receipt has been verified. This closes the loan and waives future interest.</p>
+                    <Label htmlFor="settlement-cash-amount">Actual cash received (LSL)</Label>
+                    <Input id="settlement-cash-amount" type="number" min="0.01" step="0.01" value={cashAmount} disabled={paying} onChange={e => {setCashAmount(e.target.value); setCashConfirmed(false);}} />
+                    <Label htmlFor="settlement-cash-reference">Supporting receipt or cash-book reference</Label>
+                    <Input id="settlement-cash-reference" value={cashReference} disabled={paying} onChange={e => {setCashReference(e.target.value); setCashConfirmed(false);}} />
+                    <label className="flex gap-3 text-sm"><input type="checkbox" checked={cashConfirmed} disabled={paying} onChange={e => setCashConfirmed(e.target.checked)} />I separately confirm the actual cash receipt and supporting record.</label>
+                  </div>
+                )}
                 <div className="space-y-2">
                   <Label htmlFor="settlement-agreement">Settlement agreement / acknowledgement</Label>
                   <Textarea
@@ -382,11 +407,11 @@ export function EarlySettlementDialog({
             <LoadingButton
               loading={paying}
               loadingText={isHistoricalLegacySettlement ? "Recording historical settlement…" : "Securing settlement…"}
-              disabled={!acknowledged || agreementNote.trim().length < 3 || quote.settlement_amount <= 0}
+              disabled={!acknowledged || agreementNote.trim().length < 3 || quote.settlement_amount <= 0 || ((isHistoricalLegacySettlement || evidence.payment_method === "cash") && (!cashConfirmed || !cashAmount || Number(cashAmount) !== Number(quote.settlement_amount) || cashReference.trim().length < 5))}
               onClick={() => void settle()}
             >
               <CircleDollarSign className="h-4 w-4" />
-              {isHistoricalLegacySettlement ? "Record" : "Settle"} {formatMoney(quote.settlement_amount)}
+              {isHistoricalLegacySettlement ? "Record verified cash" : evidence.payment_method === "cash" ? "Confirm cash & close" : "Request payment"} {formatMoney(quote.settlement_amount)}
             </LoadingButton>
           ) : null}
         </DialogFooter>

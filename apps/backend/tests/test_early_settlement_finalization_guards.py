@@ -62,3 +62,23 @@ def test_finalization_rejects_unconfirmed_payment_before_loan_mutation(monkeypat
     assert error.value.status_code == 409
     assert db.query_calls == 1
     assert quote.status == "processing"
+
+
+@pytest.mark.parametrize("confirmed,amount,reference", [
+    (False, Decimal("2700.00"), "BOOK-001"),
+    (True, None, "BOOK-001"),
+    (True, Decimal("2699.99"), "BOOK-001"),
+    (True, Decimal("2700.01"), "BOOK-001"),
+    (True, Decimal("2700.00"), "   "),
+    (True, Decimal("2700.00"), "x" * 161),
+])
+def test_cash_settlement_rejects_missing_or_incorrect_receipt_evidence(confirmed, amount, reference):
+    quote = SimpleNamespace(settlement_amount=Decimal("2700.00"))
+    with pytest.raises(HTTPException) as error:
+        service.validate_cash_settlement_evidence(quote, confirmed, amount, reference)
+    assert error.value.status_code == 422
+
+
+def test_cash_settlement_accepts_exact_cash_and_explicit_receipt_evidence():
+    quote = SimpleNamespace(settlement_amount=Decimal("2700.00"))
+    service.validate_cash_settlement_evidence(quote, True, Decimal("2700.00"), "BOOK-001")
