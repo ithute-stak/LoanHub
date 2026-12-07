@@ -149,6 +149,7 @@ def test_real_postgres_revocation_state_and_jti_are_enforced(monkeypatch):
         user_id = Column(UUID(as_uuid=True), nullable=False)
         jti = Column(__import__("sqlalchemy").String(120), nullable=False)
         revoked = Column(Boolean, nullable=False)
+        created_at = Column(__import__("sqlalchemy").DateTime, nullable=False, server_default=text("clock_timestamp()"))
 
     try:
         with engine.connect() as conn:
@@ -159,7 +160,7 @@ def test_real_postgres_revocation_state_and_jti_are_enforced(monkeypatch):
                 ) ON COMMIT DROP"""))
                 conn.execute(text("""CREATE TEMP TABLE phase47_tokens (
                     id uuid PRIMARY KEY, user_id uuid NOT NULL,
-                    jti varchar(120) NOT NULL, revoked boolean NOT NULL
+                    jti varchar(120) NOT NULL, revoked boolean NOT NULL, created_at timestamp NOT NULL DEFAULT clock_timestamp()
                 ) ON COMMIT DROP"""))
                 conn.execute(SecurityRow.__table__.insert(), [
                     {"user_id": user_id, "session_version": 1},
@@ -190,6 +191,14 @@ def test_real_postgres_revocation_state_and_jti_are_enforced(monkeypatch):
                         "UPDATE phase47_tokens SET revoked = FALSE WHERE jti = :jti"
                     ), {"jti": jti})
                     assert security._current_local_user("dummy-signed-token", db) is actor
+
+                    # A newer session invalidates the old one, even if the newer session logs out.
+                    newer = str(uuid4())
+                    conn.execute(text("INSERT INTO phase47_tokens (id,user_id,jti,revoked,created_at) VALUES (:id,:uid,:jti,TRUE,clock_timestamp() + interval '1 second')"), {"id": uuid4(), "uid": user_id, "jti": newer})
+                    with pytest.raises(HTTPException) as exc:
+                        security._current_local_user("dummy-signed-token", db)
+                    assert exc.value.status_code == 401
+                    conn.execute(text("DELETE FROM phase47_tokens WHERE jti = :jti"), {"jti": newer})
 
                     # Session-version rotation revokes all old access tokens.
                     conn.execute(text(

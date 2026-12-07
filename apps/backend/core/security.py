@@ -8,6 +8,7 @@ from jwt import ExpiredSignatureError, InvalidTokenError
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session, selectinload
 
+from database.config.config import settings
 from database.models.enums import UserRole
 from database.models.user import RefreshToken, User
 from database.models.governance_control import UserSecurityState
@@ -51,6 +52,21 @@ def _load_user(db: Session, user_id: UUID) -> User | None:
     )
 
 
+def enforce_latest_local_session(db: Session, user: User, session_jti: str) -> None:
+    """Reject older sessions, including those issued before the policy rollout."""
+    if settings.SANDBOX_MODE and getattr(user, "phone", None) == settings.SANDBOX_LOGIN_PHONE:
+        return
+    latest = (
+        db.query(RefreshToken.jti)
+        .filter(RefreshToken.user_id == user.id)
+        .order_by(RefreshToken.created_at.desc(), RefreshToken.id.desc())
+        .first()
+    )
+    # Include revoked rows in the ordering: logging out must never reactivate an older session.
+    if not latest or latest.jti != session_jti:
+        raise HTTPException(status_code=401, detail="Session replaced by a newer sign-in")
+
+
 def _current_local_user(token: str, db: Session) -> User:
     payload = decode_token(token)
     raw_user_id = payload.get("user_id")
@@ -74,6 +90,7 @@ def _current_local_user(token: str, db: Session) -> User:
         ).first()
         if not active_session:
             raise HTTPException(status_code=401, detail="Session has been revoked")
+        enforce_latest_local_session(db, user, token_session_jti)
     setattr(user, "_auth_source", "loanhub")
     return user
 

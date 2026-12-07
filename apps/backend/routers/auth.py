@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, selectinload
 from starlette.responses import JSONResponse
 
 from core.access_control import get_current_active_user, require_platform_admin
-from core.security import DUMMY_PASSWORD_HASH, authenticate_user, get_current_local_user, hash_password, oauth2_scheme, verify_password
+from core.security import DUMMY_PASSWORD_HASH, authenticate_user, enforce_latest_local_session, get_current_local_user, hash_password, oauth2_scheme, verify_password
 from database.config.config import settings
 from database.models.audit_log import AuditLog
 from database.models.company_staff import CompanyStaff
@@ -109,6 +109,8 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         identifier = settings.SANDBOX_LOGIN_PHONE
     user = load_user_by_phone(db, identifier)
     if user:
+        # Serialize first login, replacement and refresh on the same account row.
+        db.query(User.id).filter(User.id == user.id).with_for_update().one()
         ensure_not_locked(db, user)
     password_valid = verify_password(
         payload.password,
@@ -163,6 +165,9 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         raise HTTPException(status_code=401, detail="Additional verification is required")
 
     state = register_login_success(db, user)
+    replaced_sessions = 0
+    if not (settings.SANDBOX_MODE and user.phone == settings.SANDBOX_LOGIN_PHONE):
+        replaced_sessions = revoke_all_sessions(db, user)
     refresh_token, jti, expires_at = create_refresh_token(
         {
             "user_id": str(user.id),
@@ -174,6 +179,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     ip_value = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip() or (request.client.host if request.client else "unknown")
     db.add(RefreshToken(
         jti=jti,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         user_id=user.id,
         expires_at=expires_at,
         session_version=str(state.session_version or 1),
@@ -187,7 +193,7 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
         request=request,
         action="auth.login_succeeded",
         description="The user signed in successfully.",
-        event_data={"session_expires_at": expires_at.isoformat()},
+        event_data={"session_expires_at": expires_at.isoformat(), "replaced_sessions": replaced_sessions},
     )
     db.commit()
 
@@ -763,10 +769,20 @@ def refresh_token(request: Request, db: Session = Depends(get_db)):
     if payload.get("token_type") != "refresh":
         raise HTTPException(status_code=401, detail="Invalid refresh token type")
 
+    # Acquire the same account lock before reading the refresh row, so an
+    # old refresh cannot resurrect a session revoked by a concurrent login.
+    try:
+        refresh_user_id = UUID(str(payload.get("user_id")))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=401, detail="Invalid refresh identity")
+    if not db.query(User.id).filter(User.id == refresh_user_id).with_for_update().first():
+        raise HTTPException(status_code=401, detail="User is unavailable")
     db_token = (
         db.query(RefreshToken)
         .filter(
             RefreshToken.jti == payload.get("jti"),
+            RefreshToken.user_id == refresh_user_id,
+            RefreshToken.expires_at > datetime.now(timezone.utc),
             RefreshToken.revoked.is_(False),
         )
         .first()
@@ -781,6 +797,7 @@ def refresh_token(request: Request, db: Session = Depends(get_db)):
     if int(payload.get("session_version", 1)) != int(state.session_version or 1):
         raise HTTPException(status_code=401, detail="Session has been revoked")
 
+    enforce_latest_local_session(db, user, db_token.jti)
     db_token.revoked = True
     db_token.last_used_at = datetime.now(timezone.utc)
     new_refresh, new_jti, new_exp = create_refresh_token(
@@ -793,6 +810,7 @@ def refresh_token(request: Request, db: Session = Depends(get_db)):
     access_token = authenticate_user(user, session_version=int(state.session_version or 1), session_jti=new_jti)
     db.add(RefreshToken(
         jti=new_jti,
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
         user_id=user.id,
         expires_at=new_exp,
         session_version=str(state.session_version or 1),

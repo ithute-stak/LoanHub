@@ -1263,6 +1263,7 @@ def download_bank_submissions(
 @router.post("/{loan_id}/processing-acknowledgement")
 def acknowledge_loan_processing(
     loan_id: UUID,
+    request: Request,
     context: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
@@ -1297,6 +1298,8 @@ def acknowledge_loan_processing(
         status="success",
         severity="info",
         event_data={"loan_reference": loan.loan_reference},
+        user_agent=(request.headers.get("user-agent") or "")[:500] or None,
+        ip_address=request.client.host if request.client else None,
     )
     db.add(event)
     db.commit()
@@ -1380,11 +1383,25 @@ def get_loan_activity(
 ):
     """Loan-scoped, non-invented actor timeline from durable audit and workflow fields."""
     loan = _tenant_loan_or_404(db, context, loan_id)
+    settlements = (
+        db.query(LoanEarlySettlement)
+        .filter(LoanEarlySettlement.company_id == loan.company_id, LoanEarlySettlement.loan_id == loan.id)
+        .all()
+    )
+    payments = (
+        db.query(PaymentTransaction)
+        .options(joinedload(PaymentTransaction.initiated_by).joinedload(User.person),
+                 joinedload(PaymentTransaction.verified_by).joinedload(User.person))
+        .filter(PaymentTransaction.company_id == loan.company_id, PaymentTransaction.loan_id == loan.id)
+        .all()
+    )
+    include_device = context.role in (COMPANY_MANAGEMENT_ROLES | FINANCE_ROLES | LENDING_ROLES)
+    related_ids = [loan.id, *(item.id for item in settlements), *(item.id for item in payments)]
     events = (
         db.query(AuditLog)
         .options(joinedload(AuditLog.user).joinedload(User.person))
-        .filter(AuditLog.company_id == context.company_id, AuditLog.record_id == loan.id)
-        .order_by(AuditLog.created_at.asc())
+        .filter(AuditLog.company_id == context.company_id, AuditLog.record_id.in_(related_ids))
+        .order_by(AuditLog.created_at.desc())
         .limit(500)
         .all()
     )
@@ -1400,6 +1417,20 @@ def get_loan_activity(
             "description": event.description, "actor_name": actor,
             "actor_role": event.actor_role, "occurred_at": event.created_at.isoformat() if event.created_at else None,
             "source": "audit", "status": event.status,
+            "device_user_agent": event.user_agent if include_device else None,
+            "ip_address": event.ip_address if include_device else None,
+            "request_id": event.request_id if include_device else None,
+            "entity_type": event.entity_type,
+            "changed_fields": event.changed_fields or [],
+            "changes": [
+                {"field": field, "before": (event.before_data or {}).get(field), "after": (event.after_data or {}).get(field)}
+                for field in (event.changed_fields or [])
+                if field in {"status", "balance", "amount_paid", "total_repayable", "amount", "payment_method", "direction", "purpose", "settlement_amount", "unearned_interest_rebate"}
+                and all(isinstance(value, (str, int, float, bool, type(None))) for value in (
+                    (event.before_data or {}).get(field), (event.after_data or {}).get(field)))
+            ],
+            "session_fingerprint": (event.event_data or {}).get("session_fingerprint") if include_device else None,
+            "impersonated_by": (event.event_data or {}).get("impersonated_by") if include_device else None,
         })
     # First-class approval/disbursement columns provide trustworthy fallbacks.
     for action, at, user in (
@@ -1412,6 +1443,28 @@ def get_loan_activity(
                 "id": action.lower(), "action": action, "description": None,
                 "actor_name": actor, "actor_role": None,
                 "occurred_at": at.isoformat(), "source": "loan_record", "status": "recorded",
+            })
+    # Explicit financial records are independent of generic audit wording.
+    # Historical device details remain unknown unless an audit event recorded them.
+    payment_by_id = {payment.id: payment for payment in payments}
+    for quote in settlements:
+        payment = payment_by_id.get(quote.payment_id)
+        if quote.settled_at:
+            actor = payment.initiated_by if payment and payment.initiated_by_user_id == quote.settled_by_user_id else db.get(User, quote.settled_by_user_id) if quote.settled_by_user_id else None
+            items.append({
+                "id": f"settled-{quote.id}", "action": "EARLY_SETTLEMENT_RECORDED",
+                "description": f"Settlement amount LSL {quote.settlement_amount}; original balance LSL {quote.original_balance}; interest waived LSL {quote.unearned_interest_rebate}. "
+                    + (f"Payment method: {payment.payment_method.value}; payment status: {payment.status.value}; reference: {payment.provider_reference or 'not recorded'}." if payment else "Linked payment unavailable."),
+                "actor_name": actor.person.full_name if actor and actor.person else (actor.email or actor.phone if actor else None),
+                "actor_role": None, "occurred_at": quote.settled_at.isoformat(),
+                "source": "settlement_record", "status": quote.status,
+            })
+        if quote.reversed_at:
+            items.append({
+                "id": f"reversed-{quote.id}", "action": "EARLY_SETTLEMENT_REVERSED",
+                "description": "The settlement record was reversed; see associated audit events for the actor.",
+                "actor_name": None, "actor_role": None, "occurred_at": quote.reversed_at.isoformat(),
+                "source": "settlement_record", "status": "reversed",
             })
     items.sort(key=lambda event: event["occurred_at"] or "")
     return {"loan_id": str(loan.id), "loan_reference": loan.loan_reference, "items": items,

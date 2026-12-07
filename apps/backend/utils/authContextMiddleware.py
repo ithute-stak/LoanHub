@@ -1,4 +1,5 @@
 from uuid import uuid4
+from hashlib import sha256
 
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -9,6 +10,7 @@ from utils.convex import (
     current_request_id,
     current_user_agent,
     current_user_id,
+    current_session_fingerprint,
 )
 from utils.decode_encode_token import decode_token
 
@@ -17,9 +19,10 @@ class AuthContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         request_id = request.headers.get('X-Request-ID') or uuid4().hex
         client_ip = request.client.host if request.client else None
-        user_agent = request.headers.get('user-agent')
+        user_agent = (request.headers.get('user-agent') or '')[:500] or None
 
         tokens = [
+            (current_session_fingerprint, current_session_fingerprint.set(None)),
             (current_user_id, current_user_id.set(None)),
             (current_impersonator_id, current_impersonator_id.set(None)),
             (current_request_id, current_request_id.set(request_id)),
@@ -32,6 +35,9 @@ class AuthContextMiddleware(BaseHTTPMiddleware):
                 token = auth_header.partition(' ')[2].strip()
                 try:
                     payload = decode_token(token)
+                    session_jti = payload.get('session_jti')
+                    if session_jti:
+                        current_session_fingerprint.set(sha256(str(session_jti).encode()).hexdigest()[:16])
                     user_id = payload.get('user_id')
                     if user_id:
                         current_user_id.set(str(user_id))
