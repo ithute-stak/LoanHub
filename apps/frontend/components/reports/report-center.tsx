@@ -183,6 +183,14 @@ export function ReportCenter({
                 </Link>
             )}
 
+            {mode === "company" && (
+                <Link href="/company/reports/group-loans" className="flex items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-sm hover:bg-muted/40">
+                    <div><h2 className="text-lg font-bold">Group Loan Report</h2>
+                    <p className="text-sm text-muted-foreground">Filter by employer group, bank and borrowing date; download confidential PDF or Excel.</p></div>
+                    <FileChartColumn className="h-6 w-6 shrink-0 text-primary" />
+                </Link>
+            )}
+
             {summary && (
                 <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                     {Object.entries(summary.metrics).slice(0, 8).map(([key, value]) => (
