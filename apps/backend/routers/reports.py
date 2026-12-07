@@ -756,3 +756,18 @@ def delete_schedule(
     db.delete(schedule)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/group-loans.{format}")
+def export_group_loans(
+    format: str,
+    period_start: date = Query(...),
+    period_end: date = Query(...),
+    group: str = "",
+    bank: str = "",
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_user_context),
+):
+    """Confidential current loan snapshot, filtered by borrowing date."""
+    from services.group_loan_report import export_group_report
+    return export_group_report(db, context, period_start, period_end, group, bank, format)
