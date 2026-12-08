@@ -138,3 +138,103 @@ def assess_registration_release(
         unresolved_national_id_groups=unresolved,
         passport_review_groups=passport_review,
     )
+
+
+# The restricted release has its own review path. The strict assessment above
+# remains unchanged; historical reconciliation is never marked complete here.
+RESTRICTED_REQUIRED_CERTIFICATIONS = REQUIRED_CERTIFICATIONS + (
+    "global_historical_matches_rejected_transactionally",
+    "legacy_writer_contention_reviewed",
+    "off_host_key_recovery_verified",
+    "restricted_gateway_ui_and_field_fidelity_reviewed",
+)
+
+
+@dataclass(frozen=True)
+class RestrictedNewClientReleaseAssessment:
+    reviewable: bool
+    missing_approvals: tuple[str, ...]
+    missing_certifications: tuple[str, ...]
+    scope_change_approved: bool
+    aggregate_audit_valid: bool
+    historical_reconciliation_pending: bool
+    registration_enabled: bool = False
+    authorization_to_deploy: bool = False
+    automatic_migration_allowed: bool = False
+
+
+def assess_restricted_new_client_release(
+    *,
+    audit_report: Mapping[str, object] | None,
+    approvals: Mapping[str, bool],
+    certifications: Mapping[str, bool],
+    scope_change_approved: bool = False,
+) -> RestrictedNewClientReleaseAssessment:
+    """Review-only criteria for a separately approved genuinely-new-only scope.
+
+    Historical overlaps can remain open only if every matching applicant is
+    rejected transactionally. Never use this result as a runtime gate, data
+    repair authorization, or substitute for independent reviewer attestations.
+    """
+    strict = assess_registration_release(
+        audit_report=audit_report, approvals=approvals, certifications=certifications,
+    )
+    report = audit_report if isinstance(audit_report, Mapping) else {}
+    missing_certifications = tuple(
+        key for key in RESTRICTED_REQUIRED_CERTIFICATIONS
+        if certifications.get(key) is not True
+    )
+    normalized_fields = ("national_id", "passport", "phone", "email")
+    legacy_fields = ("national_id_overlap_groups", "passport_overlap_groups",
+                     "repeated_legacy_passport_groups")
+    counts = report.get("legacy_cross_source_counts")
+    triage = report.get("legacy_linkage_review")
+    def valid_counts(value: object, fields: tuple[str, ...]) -> bool:
+        return isinstance(value, Mapping) and all(
+            type(value.get(key)) is int and value[key] >= 0 for key in fields
+        )
+
+    def zero_normalized(field: str) -> bool:
+        value = report.get(field)
+        return valid_counts(value, normalized_fields) and all(
+            value[key] == 0 for key in normalized_fields
+        )
+
+    legacy_valid = (
+        report.get("legacy_cross_source_audit_complete") is True
+        and valid_counts(counts, legacy_fields)
+        and report.get("legacy_linkage_review_complete") is True
+        and valid_counts(triage, ("matching_identity_groups", "linked_only_groups",
+                                 "mixed_linkage_groups", "unlinked_only_groups",
+                                 "unresolved_identity_groups"))
+        and triage["matching_identity_groups"] == counts["national_id_overlap_groups"]
+        and triage["linked_only_groups"] + triage["mixed_linkage_groups"]
+            + triage["unlinked_only_groups"] == triage["matching_identity_groups"]
+        and triage["unresolved_identity_groups"] <= triage["matching_identity_groups"]
+    )
+    audit_valid = bool(
+        type(report.get("report_version")) is int and report["report_version"] == 5
+        and zero_normalized("collision_groups")
+        and zero_normalized("blank_identity_rows")
+        and report.get("candidate_index_names") == []
+        and legacy_valid
+        and report.get("safe_to_execute") is False
+        and report.get("production_approved") is False
+        and report.get("registration_enabled") is False
+    )
+    # Even a valid zero-overlap snapshot cannot authorize data repair. A
+    # positive or incomplete historical audit stays visibly pending.
+    historical_pending = bool(
+        not legacy_valid or any(counts[key] > 0 for key in legacy_fields)
+        or triage["unresolved_identity_groups"] > 0
+        or report.get("requires_manual_legacy_reconciliation") is not False
+    )
+    return RestrictedNewClientReleaseAssessment(
+        reviewable=bool(scope_change_approved is True and audit_valid
+                        and not strict.missing_approvals and not missing_certifications),
+        missing_approvals=strict.missing_approvals,
+        missing_certifications=missing_certifications,
+        scope_change_approved=scope_change_approved is True,
+        aggregate_audit_valid=audit_valid,
+        historical_reconciliation_pending=historical_pending,
+    )
