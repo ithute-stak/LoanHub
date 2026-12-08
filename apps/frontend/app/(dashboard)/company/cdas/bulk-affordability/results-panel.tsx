@@ -7,7 +7,7 @@ import {getErrorMessage} from "@/utils/apiError";
 type Result = {account_id:string; account_reference:string; employee_number:string; status:string; affordability?:string; reference?:string};
 type Snapshot = {items:Result[]; completed:number; environment:string; execution_enabled:boolean};
 
-export function ResultsPanel({draftId, environment}: {draftId:string;environment:string}) {
+export function ResultsPanel({draftId, environment, mode, onBusyChange}: {draftId:string;environment:string;mode:"execute"|"reports";onBusyChange?:(busy:boolean)=>void}) {
   const path="/cdas/bulk-affordability/drafts/"+draftId;
   const [data,setData]=useState<Snapshot|null>(null);
   const [error,setError]=useState("");
@@ -26,8 +26,8 @@ export function ResultsPanel({draftId, environment}: {draftId:string;environment
     const r=await api.get<Snapshot>(path+"/results");setData(r.data);return r.data;
   }
   async function run(){
-    if(!confirmed||!data?.execution_enabled||busy)return;
-    setBusy(true);setError("");stop.current=false;
+    if(mode!=="execute"||!confirmed||!data?.execution_enabled||busy)return;
+    setBusy(true);onBusyChange?.(true);setError("");stop.current=false;
     const ids=[...selection];
     try{
       for(let i=0;i<ids.length&&!stop.current;i++){
@@ -38,7 +38,7 @@ export function ResultsPanel({draftId, environment}: {draftId:string;environment
         setSelection(prev=>prev.filter(id=>id!==ids[i]));
       }
     }catch(e){setError(getErrorMessage(e,"Batch paused. Refresh results before continuing."));}
-    finally{setBusy(false);setConfirmed(false);setProgress("");}
+    finally{setBusy(false);onBusyChange?.(false);setConfirmed(false);setProgress("");}
   }
   async function download(){
     try{
@@ -48,19 +48,20 @@ export function ResultsPanel({draftId, environment}: {draftId:string;environment
       setTimeout(()=>URL.revokeObjectURL(url),1000);
     }catch(e){setError(getErrorMessage(e,"PDF download failed."));}
   }
-  return <section className="space-y-3 rounded-lg border p-4">
-    <h4 className="font-semibold">Assessment results</h4>
+  return <section className="space-y-4 rounded-xl border bg-card p-5">
+    <div><h2 className="text-lg font-semibold">{mode==="execute"?"Run assessments":"Assessment reports"}</h2><p className="text-sm text-muted-foreground">{mode==="execute"?"Select reviewed clients and explicitly confirm the batch.":"Review recorded outcomes and download the consolidated PDF."}</p></div>
     {error&&<p role="alert" className="text-destructive">{error}</p>}
-    {data&&!data.execution_enabled&&<p className="text-sm text-muted-foreground">Live bulk execution is not enabled for this company.</p>}
+    {mode==="execute"&&data&&!data.execution_enabled&&<p className="text-sm text-muted-foreground">Live bulk execution is not enabled for this company.</p>}
     <div className="flex flex-wrap gap-2">
       <Button variant="outline" disabled={busy} onClick={()=>refresh().catch(e=>setError(getErrorMessage(e,"Refresh failed.")))}>Refresh results</Button>
-      <Button variant="outline" disabled={!data||busy} onClick={download}>Download consolidated PDF</Button>
+      {mode==="reports"&&<Button disabled={!data||busy} onClick={download}>Download consolidated PDF</Button>}
     </div>
+    {!data&&!error&&<p role="status" className="text-sm text-muted-foreground">Loading assessment results…</p>}
     {data&&<>
-      <p className="text-sm">{data.completed} of {data.items.length} completed. Pending or uncertain results are not zero affordability.</p>
-      <div className="max-h-80 overflow-auto"><table className="w-full text-left text-sm"><thead><tr><th>Select</th><th>Client</th><th>Employee</th><th>Status</th><th>Affordability</th></tr></thead>
-      <tbody>{data.items.map(r=><tr className="border-b" key={r.account_id}><td><input type="checkbox" aria-label={"Select "+r.account_reference} disabled={busy||!data.execution_enabled||r.status!=="pending"} checked={selection.includes(r.account_id)&&r.status==="pending"} onChange={e=>setSelection(prev=>e.target.checked?[...prev,r.account_id]:prev.filter(id=>id!==r.account_id))}/></td><td className="p-2">{r.account_reference}</td><td>{r.employee_number}</td><td>{r.status}</td><td>{r.status==="completed"?"M "+r.affordability:"—"}</td></tr>)}</tbody></table></div>
-      {data.execution_enabled&&<><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={()=>setSelection(data.items.filter(r=>r.status==="pending").map(r=>r.account_id))}>Select pending</Button><Button variant="outline" disabled={busy} onClick={()=>setSelection([])}>Clear</Button></div>
+      <div className="grid gap-3 sm:grid-cols-3">{[["Completed",data.completed],["Pending",data.items.filter(r=>r.status==="pending").length],["Needs attention",data.items.filter(r=>!["completed","pending"].includes(r.status)).length]].map(([label,count])=><div key={label} className="rounded-lg border bg-background p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="text-2xl font-semibold">{count}</p></div>)}</div><p className="text-sm text-muted-foreground">Pending or uncertain results are not zero affordability.</p>
+      <div className="max-h-[65vh] overflow-auto rounded-lg border"><table className="w-full text-left text-sm"><thead className="sticky top-0 bg-muted"><tr>{mode==="execute"&&<th className="p-3">Select</th>}<th className="p-3">Client</th><th className="p-3">Employee</th><th className="p-3">Status</th><th className="p-3">Affordability</th></tr></thead>
+      <tbody>{data.items.map(r=><tr className="border-b" key={r.account_id}>{mode==="execute"&&<td className="p-3"><input type="checkbox" aria-label={"Select "+r.account_reference} disabled={busy||!data.execution_enabled||r.status!=="pending"} checked={selection.includes(r.account_id)&&r.status==="pending"} onChange={e=>setSelection(prev=>e.target.checked?[...prev,r.account_id]:prev.filter(id=>id!==r.account_id))}/></td>}<td className="p-3">{r.account_reference}</td><td>{r.employee_number}</td><td>{r.status}</td><td>{r.status==="completed"?"M "+r.affordability:"—"}</td></tr>)}</tbody></table></div>
+      {mode==="execute"&&data.execution_enabled&&<><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={()=>setSelection(data.items.filter(r=>r.status==="pending").map(r=>r.account_id))}>Select pending</Button><Button variant="outline" disabled={busy} onClick={()=>setSelection([])}>Clear</Button></div>
       <label className="flex gap-2 text-sm"><input type="checkbox" checked={confirmed} disabled={busy} onChange={e=>setConfirmed(e.target.checked)}/>I confirm these {environment} assessments are authorized and consent has been reviewed.</label>
       <Button disabled={busy||!confirmed||!selection.length} onClick={run}>Run selected {environment} assessments ({selection.length})</Button>
       {busy&&<Button variant="outline" onClick={()=>{stop.current=true;setProgress("Stopping after current client…");}}>Pause after current client</Button>}
