@@ -25,10 +25,12 @@ from core.access_control import (
     require_tenant_roles,
 )
 from database.models.audit_log import AuditLog
-from database.models.cdas_bulk import CdasBulkDraft, CdasBulkConsent
+from database.models.cdas_bulk import CdasBulkDraft, CdasBulkConsent, CdasBulkResult
+from services.cdas_bulk_summary_pdf import build_bulk_summary_pdf
 from database.models.file_management import ManagedFile
 from services.cdas_affordability_managed_consent_integrity import verify_managed_cdas_consent_bytes
-from services.cdas_affordability_consent_policy import PURPOSE
+from services.cdas_affordability_consent_policy import PURPOSE, consent_evidence_blockers
+from types import SimpleNamespace
 from database.models.company_staff import CompanyStaff
 from database.models.company_client import CompanyBorrowerAccount
 from services.company_client_service import company_client_or_404
@@ -817,6 +819,144 @@ def list_bulk_consent(draft_id: UUID, account_id: UUID, page: int = Query(1, ge=
     rows = _consent_events(db, context, draft_id, account_id).order_by(
         CdasBulkConsent.created_at.desc(), CdasBulkConsent.id.desc()).offset((page-1)*25).limit(25).all()
     return {"items": [_consent_payload(row) for row in rows], "execution_enabled": False}
+
+
+
+
+class BulkExecuteRequest(BaseModel):
+    confirmed: Literal[True]
+
+
+def _approved_bulk_consent(db, context, draft, account, item):
+    row = _consent_events(db, context, draft.id, account.id).order_by(
+        CdasBulkConsent.created_at.desc(), CdasBulkConsent.id.desc()).first()
+    if row is None:
+        raise HTTPException(409, "Approved consent required")
+    e = row.evidence
+    try:
+        evidence = SimpleNamespace(
+            company_id=row.company_id, borrower_id=UUID(e["borrower_id"]),
+            employee_number=e["employee_number"], reference=str(row.id), purpose=e["purpose"],
+            status=e["status"], document_id=UUID(e["managed_file_id"]),
+            document_sha256=e["document_sha256"], verified_at=datetime.fromisoformat(e["verified_at"]),
+            expires_at=datetime.fromisoformat(e["expires_at"]),
+            submitted_by_user_id=UUID(e["submitted_by_user_id"]),
+            verified_by_user_id=UUID(e["verified_by_user_id"]),
+            borrower_authorization_confirmed=e["borrower_authorization_confirmed"] is True,
+        )
+    except (KeyError, ValueError, TypeError):
+        raise HTTPException(409, "Consent is missing required approval evidence")
+    blockers = consent_evidence_blockers(evidence=evidence, company_id=context.company_id,
+        borrower_id=account.borrower_id, employee_number=item["employee_number"],
+        reference=str(row.id), operator_user_id=context.user.id)
+    if blockers:
+        raise HTTPException(409, {"message": "Consent is not valid for execution", "blockers": blockers})
+    _consent_file_digest(db, account, evidence.document_id, evidence.document_sha256)
+    return row
+
+
+@router.post("/bulk-affordability/drafts/{draft_id}/clients/{account_id}/execute")
+async def execute_bulk_client(draft_id: UUID, account_id: UUID, payload: BulkExecuteRequest,
+                              context: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
+    """One explicit request per client; durable reservation prevents unsafe replay."""
+    _require_company_manager(context)
+    draft, account, item = _consent_scope(db, context, draft_id, account_id)
+    existing = db.query(CdasBulkResult).filter(CdasBulkResult.draft_id == draft.id,
+        CdasBulkResult.account_id == account.id, CdasBulkResult.company_id == context.company_id).first()
+    if existing:
+        return {"status": existing.status, "outcome": existing.outcome, "replayed": True}
+    consent = _approved_bulk_consent(db, context, draft, account, item)
+    environment = draft.environment
+    if _company_cdas_environment(db, context.company_id) != environment:
+        raise HTTPException(409, "CDAS environment changed; create a new draft")
+    # First release permits test execution only, until connected certification.
+    if environment != "test":
+        raise HTTPException(409, "Live bulk execution is not enabled")
+    budget = get_cdas_request_budget_status(db, company_id=context.company_id, environment=environment)
+    if planned_capacity(int(budget["remaining"]), 1) < 1:
+        raise HTTPException(409, "Insufficient remaining CDAS request capacity")
+    consent_id = consent.id
+    row = CdasBulkResult(company_id=context.company_id, branch_id=draft.branch_id,
+        draft_id=draft.id, account_id=account.id, actor_user_id=context.user.id,
+        consent_id=consent_id, status="reserved", outcome={})
+    db.add(row)
+    db.flush()
+    result_id = row.id
+    db.commit()
+    def recheck():
+        current_draft, current_account, current_item = _consent_scope(db, context, draft_id, account_id)
+        current = _approved_bulk_consent(db, context, current_draft, current_account, current_item)
+        if current.id != consent_id or _company_cdas_environment(db, context.company_id) != environment:
+            raise HTTPException(409, "Consent or environment changed during assessment")
+    def finish(outcome):
+        row = db.query(CdasBulkResult).filter(CdasBulkResult.id == result_id,
+            CdasBulkResult.company_id == context.company_id).one()
+        row.status = "completed"
+        row.outcome = outcome
+    try:
+        recheck()
+        outcome = await _issue_client_cdas_affordability_report(account_id, context, db,
+            _bulk_recheck=recheck, _expected_environment=environment,
+            _expected_employee_number=item["employee_number"], _bulk_finish=finish)
+        return {"status": "completed", "outcome": outcome, "replayed": False}
+    except Exception:
+        db.rollback()
+        outcome = {"message": "Assessment interrupted; provider or document outcome requires review"}
+        status = "uncertain"
+    row = db.query(CdasBulkResult).filter(CdasBulkResult.id == result_id,
+        CdasBulkResult.company_id == context.company_id).one()
+    if row.status != "reserved":
+        return {"status": row.status, "outcome": row.outcome, "replayed": True}
+    row.status = status
+    row.outcome = outcome
+    db.commit()
+    return {"status": status, "outcome": outcome, "replayed": False}
+
+
+def _bulk_result_snapshot(db, context, draft):
+    rows = db.query(CdasBulkResult).filter(
+        CdasBulkResult.company_id == context.company_id,
+        CdasBulkResult.draft_id == draft.id,
+        CdasBulkResult.branch_id.is_not_distinct_from(draft.branch_id),
+    ).all()
+    by_account = {str(r.account_id): r for r in rows}
+    items = []
+    for item in draft.items:
+        row = by_account.get(item["account_id"])
+        result = {"account_id": item["account_id"], "account_reference": item["account_reference"],
+                  "employee_number": item["employee_number"], "status": row.status if row else "pending"}
+        if row and row.status == "completed":
+            result.update({key: row.outcome.get(key) for key in
+                           ("affordability", "reference", "file_id", "assessed_at", "deduction_count")})
+        items.append(result)
+    return items
+
+
+@router.get("/bulk-affordability/drafts/{draft_id}/results")
+def list_bulk_results(draft_id: UUID, context: TenantContext = Depends(get_tenant_context),
+                      db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    draft = _draft_query(db, context).filter(CdasBulkDraft.id == draft_id).first()
+    if draft is None:
+        raise HTTPException(404, "Draft not found")
+    items = _bulk_result_snapshot(db, context, draft)
+    return {"draft_id": str(draft.id), "environment": draft.environment, "items": items,
+            "completed": sum(item["status"] == "completed" for item in items)}
+
+
+@router.get("/bulk-affordability/drafts/{draft_id}/summary.pdf")
+def download_bulk_summary(draft_id: UUID, context: TenantContext = Depends(get_tenant_context),
+                          db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    draft = _draft_query(db, context).filter(CdasBulkDraft.id == draft_id).first()
+    if draft is None:
+        raise HTTPException(404, "Draft not found")
+    items = _bulk_result_snapshot(db, context, draft)
+    content = build_bulk_summary_pdf(draft_reference=str(draft.id), environment=draft.environment,
+                                     generated_at=datetime.now(timezone.utc), items=items)
+    return Response(content=content, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="CDAS-bulk-{draft.id}.pdf"',
+                             "Cache-Control": "no-store"})
 
 
 def _loan_registration_context(
@@ -2778,6 +2918,11 @@ async def issue_client_cdas_affordability_report(
     Never accept the employee number or affordability amount from the browser.
     All reads use the selected company profile and existing CDAS billing gates.
     """
+    return await _issue_client_cdas_affordability_report(account_id, context, db)
+
+
+async def _issue_client_cdas_affordability_report(account_id, context, db, *,
+        _bulk_recheck=None, _expected_environment=None, _expected_employee_number=None, _bulk_finish=None):
     _require_lending_user(context)
     account = company_client_or_404(
         db, account_id=account_id, company_id=context.company_id,
@@ -2798,10 +2943,17 @@ async def issue_client_cdas_affordability_report(
     # is the authoritative link; CDAS itself is re-verified below before issue.
 
     employee_no = str(profile.employee_number).strip()
-    client = get_company_cdas_client(db, context.company_id)
+    if _expected_employee_number is not None and employee_no != _expected_employee_number.strip():
+        raise HTTPException(409, "Payroll identity changed")
+    if _bulk_recheck:
+        _bulk_recheck()
+    client = (get_company_cdas_client(db, context.company_id, expected_environment=_expected_environment)
+              if _expected_environment is not None else get_company_cdas_client(db, context.company_id))
     environment = _prepare_cdas_business_operation(
         db, company_id=context.company_id, operation_type="employee_verification",
     )
+    if _expected_environment is not None and environment != _expected_environment:
+        raise HTTPException(409, "CDAS environment changed")
     try:
         employee = await client.get_employee_details(employee_no)
     except CdasError as exc:
@@ -2814,9 +2966,13 @@ async def issue_client_cdas_affordability_report(
         operation_type="employee_verification", source_reference=employee_no,
     )
 
+    if _bulk_recheck:
+        _bulk_recheck()
     affordability_environment = _prepare_cdas_business_operation(
         db, company_id=context.company_id, operation_type="affordability",
     )
+    if _expected_environment is not None and affordability_environment != _expected_environment:
+        raise HTTPException(409, "CDAS environment changed")
     try:
         affordability = Decimal(str(await client.check_affordability(employee_no)))
     except CdasError as exc:
@@ -2828,9 +2984,13 @@ async def issue_client_cdas_affordability_report(
         operation_type="affordability", source_reference=employee_no,
     )
 
+    if _bulk_recheck:
+        _bulk_recheck()
     deduction_environment = _prepare_cdas_business_operation(
         db, company_id=context.company_id, operation_type="deduction_lookup",
     )
+    if _expected_environment is not None and deduction_environment != _expected_environment:
+        raise HTTPException(409, "CDAS environment changed")
     try:
         deductions = await client.view_all_deductions(employee_no)
     except CdasError as exc:
@@ -2842,6 +3002,8 @@ async def issue_client_cdas_affordability_report(
     if not isinstance(deductions, list):
         raise HTTPException(status_code=502, detail="CDAS returned an unexpected deduction response")
 
+    if _bulk_recheck:
+        _bulk_recheck()
     person = account.borrower.user.person
     name = " ".join(part for part in (
         person.first_name, person.middle_name, person.last_name,
@@ -2869,9 +3031,7 @@ async def issue_client_cdas_affordability_report(
         linked_entity_id=str(account.id),
         is_confidential=True,
     )
-    db.commit()
-    db.refresh(record)
-    return {
+    result = {
         "ok": True,
         "file_id": str(record.id),
         "reference": report_ref,
@@ -2880,6 +3040,10 @@ async def issue_client_cdas_affordability_report(
         "affordability": str(affordability),
         "deduction_count": len(deductions),
     }
+    if _bulk_finish:
+        _bulk_finish(result)
+    db.commit()
+    return result
 
 
 @router.post("/employees/affordability")
