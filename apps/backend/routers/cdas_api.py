@@ -69,6 +69,7 @@ from services.cdas_operation_ledger import (
     reconcile_provider_operation,
 )
 from services.cdas_request_budget import get_cdas_request_budget_status
+from services.cdas_bulk_affordability import discover_candidates, planned_capacity, REQUEST_RESERVE, REQUESTS_PER_FULL_REPORT
 from services.cdas_roster_intelligence import latest_roster_snapshot, sync_company_roster
 from services.cdas_operations_kpis import build_cdas_operations_kpis
 from services.cdas_operation_ledger import UNRESOLVED_OPERATION_STATES
@@ -581,6 +582,26 @@ def get_cdas_request_budget(
     row = get_configuration(db, context.company_id)
     environment = str(row.environment or "test").strip().lower() if row else "test"
     return get_cdas_request_budget_status(db, company_id=context.company_id, environment=environment)
+
+
+
+@router.get("/bulk-affordability/preview")
+def preview_bulk_affordability(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=100),
+    context: TenantContext = Depends(get_tenant_context),
+    db: Session = Depends(get_db),
+):
+    """Management-only planning; no external provider call or assessment."""
+    _require_company_manager(context)
+    environment = _company_cdas_environment(db, context.company_id)
+    budget = get_cdas_request_budget_status(db, company_id=context.company_id, environment=environment)
+    result = discover_candidates(db, company_id=context.company_id, branch_id=context.branch_id,
+                                 page=page, page_size=page_size)
+    return {**result, "environment": environment, "budget": budget,
+            "estimated_capacity": planned_capacity(int(budget["remaining"]), result["unique_candidates"]),
+            "requests_per_report": REQUESTS_PER_FULL_REPORT, "request_reserve": REQUEST_RESERVE,
+            "execution_enabled": False}
 
 
 def _loan_registration_context(

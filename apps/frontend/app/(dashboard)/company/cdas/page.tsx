@@ -791,6 +791,13 @@ export default function CdasWorkspacePage() {
 
             {canManage && (
                 <div className="grid gap-4 md:grid-cols-2">
+                    <Card>
+                        <CardHeader>
+                            <CardTitle className="flex items-center gap-2 text-base"><ListChecks className="h-5 w-5" /> Bulk affordability</CardTitle>
+                            <CardDescription>Discover eligible client accounts, review duplicate payroll numbers and plan against the daily CDAS request allowance.</CardDescription>
+                        </CardHeader>
+                        <CardContent><Button asChild variant="outline"><Link href="/company/cdas/bulk-affordability">Open bulk assessment planning</Link></Button></CardContent>
+                    </Card>
                     <Card className="border-destructive/20">
                         <CardHeader>
                             <CardTitle className="flex items-center gap-2 text-base"><ShieldAlert className="h-5 w-5 text-destructive" /> Deduction management</CardTitle>
