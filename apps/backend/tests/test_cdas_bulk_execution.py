@@ -24,8 +24,8 @@ def fixture(monkeypatch, environment="test", existing=None):
     provider=AsyncMock()
     monkeypatch.setattr(api, "_issue_client_cdas_affordability_report", provider)
     def execute():
-        return asyncio.run(api.execute_bulk_client(draft.id, account.id, api.BulkExecuteRequest(confirmed=True), context, db))
-    return SimpleNamespace(api=api, db=db, provider=provider, execute=execute)
+        return asyncio.run(api.execute_bulk_client(draft.id, account.id, api.BulkExecuteRequest(confirmed=True, environment=environment), context, db))
+    return SimpleNamespace(api=api, db=db, provider=provider, execute=execute, context=context)
 
 
 def test_existing_reservation_never_repeats_provider(monkeypatch):
@@ -67,3 +67,14 @@ def test_reservation_committed_before_provider_and_uncertainty_retained(monkeypa
     assert result["status"]=="uncertain"
     assert row.status=="uncertain"
     assert env.db.commit.call_count==2
+
+
+def test_live_enabled_only_for_allowlisted_company(monkeypatch):
+    env=fixture(monkeypatch, environment="live")
+    monkeypatch.setattr(env.api.settings, "CDAS_BULK_LIVE_COMPANY_IDS", str(env.context.company_id))
+    row=SimpleNamespace(id=uuid4(),status="reserved",outcome={})
+    monkeypatch.setattr(env.api,"CdasBulkResult", MagicMock(return_value=row))
+    env.provider.return_value={"reference":"synthetic"}
+    assert env.execute()["status"]=="completed"
+    assert env.provider.call_args.kwargs["_expected_environment"]=="live"
+    assert not env.api._bulk_execution_enabled(uuid4(), "live")

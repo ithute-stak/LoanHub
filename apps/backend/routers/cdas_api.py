@@ -49,6 +49,7 @@ from database.models.origination import BorrowerEmploymentProfile
 from database.models.professional_lending import DirectLoanApplication
 from database.models.platform_cdas import PlatformCdasTransaction
 from database.session import get_db
+from database.config.config import settings
 from integrations.cdas import CdasClient, CdasError, cdas_error_semantics
 from integrations.cdas_contracts import (
     CdasLifecyclePayload,
@@ -825,6 +826,13 @@ def list_bulk_consent(draft_id: UUID, account_id: UUID, page: int = Query(1, ge=
 
 class BulkExecuteRequest(BaseModel):
     confirmed: Literal[True]
+    environment: Literal["test", "live"] = "test"
+
+
+def _bulk_execution_enabled(company_id, environment):
+    return environment == "test" or (environment == "live" and str(company_id) in {
+        value.strip().lower() for value in settings.CDAS_BULK_LIVE_COMPANY_IDS.split(",")
+    })
 
 
 def _approved_bulk_consent(db, context, draft, account, item):
@@ -869,9 +877,10 @@ async def execute_bulk_client(draft_id: UUID, account_id: UUID, payload: BulkExe
     environment = draft.environment
     if _company_cdas_environment(db, context.company_id) != environment:
         raise HTTPException(409, "CDAS environment changed; create a new draft")
-    # First release permits test execution only, until connected certification.
-    if environment != "test":
-        raise HTTPException(409, "Live bulk execution is not enabled")
+    if payload.environment != environment:
+        raise HTTPException(409, "Confirm the current CDAS environment")
+    if not _bulk_execution_enabled(context.company_id, environment):
+        raise HTTPException(409, "Live bulk execution is not enabled for this company")
     budget = get_cdas_request_budget_status(db, company_id=context.company_id, environment=environment)
     if planned_capacity(int(budget["remaining"]), 1) < 1:
         raise HTTPException(409, "Insufficient remaining CDAS request capacity")
@@ -886,7 +895,8 @@ async def execute_bulk_client(draft_id: UUID, account_id: UUID, payload: BulkExe
     def recheck():
         current_draft, current_account, current_item = _consent_scope(db, context, draft_id, account_id)
         current = _approved_bulk_consent(db, context, current_draft, current_account, current_item)
-        if current.id != consent_id or _company_cdas_environment(db, context.company_id) != environment:
+        if (current.id != consent_id or _company_cdas_environment(db, context.company_id) != environment
+                or not _bulk_execution_enabled(context.company_id, environment)):
             raise HTTPException(409, "Consent or environment changed during assessment")
     def finish(outcome):
         row = db.query(CdasBulkResult).filter(CdasBulkResult.id == result_id,
@@ -941,6 +951,7 @@ def list_bulk_results(draft_id: UUID, context: TenantContext = Depends(get_tenan
         raise HTTPException(404, "Draft not found")
     items = _bulk_result_snapshot(db, context, draft)
     return {"draft_id": str(draft.id), "environment": draft.environment, "items": items,
+            "execution_enabled": _bulk_execution_enabled(context.company_id, draft.environment),
             "completed": sum(item["status"] == "completed" for item in items)}
 
 
