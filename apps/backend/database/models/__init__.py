@@ -336,4 +336,4 @@ from database.models.wacom_execution_authorization import WacomExecutionAuthoriz
 from database.models.wacom_execution_receipt import WacomExecutionReceipt
 
 from database.models.wacom_execution_ceremony_challenge import WacomExecutionCeremonyChallenge
-from database.models.cdas_bulk import CdasBulkDraft
+from database.models.cdas_bulk import CdasBulkDraft, CdasBulkConsent
