@@ -25,6 +25,7 @@ from core.access_control import (
     require_tenant_roles,
 )
 from database.models.audit_log import AuditLog
+from database.models.cdas_bulk import CdasBulkDraft
 from database.models.company_staff import CompanyStaff
 from database.models.company_client import CompanyBorrowerAccount
 from services.company_client_service import company_client_or_404
@@ -602,6 +603,73 @@ def preview_bulk_affordability(
             "estimated_capacity": planned_capacity(int(budget["remaining"]), result["unique_candidates"]),
             "requests_per_report": REQUESTS_PER_FULL_REPORT, "request_reserve": REQUEST_RESERVE,
             "execution_enabled": False}
+
+
+class BulkDraftRequest(BaseModel):
+    account_ids: list[UUID] = Field(default_factory=list, max_length=500)
+    all_eligible: bool = False
+
+
+def _draft_payload(row: CdasBulkDraft, include_items: bool = False):
+    result = {"id": str(row.id), "created_at": row.created_at,
+              "environment": row.environment, "count": len(row.items),
+              "status": "requires_consent_review", "execution_enabled": False}
+    if include_items:
+        result["items"] = row.items
+    return result
+
+
+def _draft_query(db, context):
+    query = db.query(CdasBulkDraft).filter(CdasBulkDraft.company_id == context.company_id)
+    if context.branch_id is not None:
+        query = query.filter(CdasBulkDraft.branch_id == context.branch_id)
+    return query
+
+
+@router.post("/bulk-affordability/drafts", status_code=201)
+def create_bulk_draft(payload: BulkDraftRequest, context: TenantContext = Depends(get_tenant_context),
+                      db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    if payload.all_eligible == bool(payload.account_ids):
+        raise HTTPException(422, "Select account IDs or all eligible clients, not both")
+    ids = set(payload.account_ids)
+    if len(ids) != len(payload.account_ids):
+        raise HTTPException(422, "Duplicate account IDs")
+    result = discover_candidates(db, company_id=context.company_id, branch_id=context.branch_id,
+                                 page=1, page_size=501, account_ids=None if payload.all_eligible else ids,
+                                 unique_only=True)
+    items = result["items"]
+    if not items or len(items) > 500 or result["total"] > 500:
+        raise HTTPException(422, "A draft must contain 1–500 eligible accounts; select a smaller group")
+    if not payload.all_eligible and {str(i) for i in ids} != {i["account_id"] for i in items}:
+        raise HTTPException(409, "Selection contains unavailable or duplicate payroll accounts; refresh preview")
+    row = CdasBulkDraft(company_id=context.company_id, branch_id=context.branch_id,
+                        actor_user_id=context.user.id, environment=_company_cdas_environment(db, context.company_id),
+                        items=items)
+    db.add(row)
+    db.flush()
+    db.refresh(row)
+    result = _draft_payload(row, True)
+    db.commit()
+    return result
+
+
+@router.get("/bulk-affordability/drafts")
+def list_bulk_drafts(page: int = Query(1, ge=1), context: TenantContext = Depends(get_tenant_context),
+                     db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    rows = _draft_query(db, context).order_by(CdasBulkDraft.created_at.desc(), CdasBulkDraft.id).offset((page-1)*25).limit(25).all()
+    return {"items": [_draft_payload(row) for row in rows]}
+
+
+@router.get("/bulk-affordability/drafts/{draft_id}")
+def get_bulk_draft(draft_id: UUID, context: TenantContext = Depends(get_tenant_context),
+                  db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    row = _draft_query(db, context).filter(CdasBulkDraft.id == draft_id).first()
+    if row is None:
+        raise HTTPException(404, "Draft not found")
+    return _draft_payload(row, True)
 
 
 def _loan_registration_context(
