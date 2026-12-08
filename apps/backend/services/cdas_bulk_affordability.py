@@ -14,7 +14,7 @@ def planned_capacity(remaining: int, candidates: int) -> int:
     return min(max(candidates, 0), max(remaining - REQUEST_RESERVE, 0) // REQUESTS_PER_FULL_REPORT)
 
 
-def discover_candidates(db: Session, *, company_id, branch_id, page: int, page_size: int):
+def discover_candidates(db: Session, *, company_id, branch_id, page: int, page_size: int, account_ids=None, unique_only=False):
     account = CompanyBorrowerAccount
     profile = CDASPayrollProfile
     # Match payroll identity within the same company, including duplicate detection
@@ -38,6 +38,10 @@ def discover_candidates(db: Session, *, company_id, branch_id, page: int, page_s
     )
     if branch_id is not None:
         query = query.filter(account.branch_id == branch_id)
+    if account_ids is not None:
+        query = query.filter(account.id.in_(account_ids))
+    if unique_only:
+        query = query.filter(counts.c.matches == 1)
     total = query.count()
     unique_count = query.filter(counts.c.matches == 1).count()
     rows = query.order_by(account.account_reference, account.id).offset((page - 1) * page_size).limit(page_size).all()
