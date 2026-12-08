@@ -4,6 +4,7 @@ import {useEffect, useState} from "react";
 import Link from "next/link";
 import {api} from "@/lib/api";
 import {Button} from "@/components/ui/button";
+import {ConsentPanel} from "./consent-panel";
 import {getErrorMessage} from "@/utils/apiError";
 
 type Preview = {
@@ -17,6 +18,7 @@ type Preview = {
 type Draft = {id: string; created_at: string; environment: string; count: number; items?: Preview["items"]};
 
 export default function BulkAffordabilityPage() {
+  const [consentAccount, setConsentAccount] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -33,14 +35,14 @@ export default function BulkAffordabilityPage() {
     setSaving(true); setError("");
     try {
       const r = await api.post<Draft>("/cdas/bulk-affordability/drafts", {account_ids: all ? [] : selected, all_eligible: all});
-      setDraft(r.data); setSelected([]);
+      setDraft(r.data); setConsentAccount(""); setSelected([]);
       const list = await api.get<{items: Draft[]}>("/cdas/bulk-affordability/drafts", {params: {page: 1}});
       setDraftPage(1); setDrafts(list.data.items);
     } catch(e) {setError(getErrorMessage(e, "Could not save or refresh draft."));}
     finally {setSaving(false);}
   }
   async function openDraft(id: string) {
-    try {setDraft((await api.get<Draft>("/cdas/bulk-affordability/drafts/"+id)).data);}
+    try {setConsentAccount("");setDraft((await api.get<Draft>("/cdas/bulk-affordability/drafts/"+id)).data);}
     catch(e) {setError(getErrorMessage(e, "Could not open draft."));}
   }
   const [page, setPage] = useState(1);
@@ -85,7 +87,7 @@ export default function BulkAffordabilityPage() {
       <h2 className="text-lg font-semibold">Saved drafts</h2>
       {drafts.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2"><span>{new Date(d.created_at).toLocaleString()} · {d.count} clients · {d.environment.toUpperCase()}</span><Button variant="outline" onClick={() => openDraft(d.id)}>Open draft</Button></div>)}
       <div className="flex gap-2"><Button variant="outline" disabled={draftPage<=1} onClick={() => setDraftPage(p=>p-1)}>Previous drafts</Button><Button variant="outline" disabled={drafts.length<25} onClick={() => setDraftPage(p=>p+1)}>Next drafts</Button></div>
-      {draft && <div className="space-y-2"><h3 className="font-semibold">Draft {draft.id} · {draft.count} clients</h3><p>Consent review required for every client. Execution unavailable.</p><ul className="max-h-64 overflow-auto">{draft.items?.map(i => <li key={i.account_id}>{i.account_reference} · {i.employee_number}</li>)}</ul></div>}
+      {draft && <div className="space-y-2"><h3 className="font-semibold">Draft {draft.id} · {draft.count} clients</h3><p>Consent review required for every client. Execution unavailable.</p><ul className="max-h-64 overflow-auto">{draft.items?.map(i => <li key={i.account_id} className="flex flex-wrap items-center justify-between gap-2 p-2">{i.account_reference} · {i.employee_number}<Button variant="outline" onClick={()=>setConsentAccount(i.account_id)}>Review consent</Button></li>)}</ul>{consentAccount && <ConsentPanel key={draft.id+consentAccount} draftId={draft.id} accountId={consentAccount}/>}</div>}
     </section>
   </main>;
 }

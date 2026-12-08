@@ -14,3 +14,14 @@ class CdasBulkDraft(Base):
     actor_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     environment = Column(String(10), nullable=False)
     items = Column(JSONB, nullable=False)
+
+
+class CdasBulkConsent(Base):
+    """Immutable submission and independent decision events; no provider calls."""
+    __tablename__ = "cdas_bulk_consents"
+    company_id = Column(UUID(as_uuid=True), ForeignKey("loan_companies.id"), nullable=False, index=True)
+    branch_id = Column(UUID(as_uuid=True), ForeignKey("company_branches.id"), nullable=True)
+    draft_id = Column(UUID(as_uuid=True), ForeignKey("cdas_bulk_drafts.id"), nullable=False)
+    account_id = Column(UUID(as_uuid=True), ForeignKey("company_borrower_accounts.id"), nullable=False)
+    actor_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    evidence = Column(JSONB, nullable=False)

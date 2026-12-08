@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import or_, cast, String
+from sqlalchemy import or_, cast, String, text
 
 from core.access_control import (
     COMPANY_MANAGEMENT_ROLES,
@@ -25,7 +25,10 @@ from core.access_control import (
     require_tenant_roles,
 )
 from database.models.audit_log import AuditLog
-from database.models.cdas_bulk import CdasBulkDraft
+from database.models.cdas_bulk import CdasBulkDraft, CdasBulkConsent
+from database.models.file_management import ManagedFile
+from services.cdas_affordability_managed_consent_integrity import verify_managed_cdas_consent_bytes
+from services.cdas_affordability_consent_policy import PURPOSE
 from database.models.company_staff import CompanyStaff
 from database.models.company_client import CompanyBorrowerAccount
 from services.company_client_service import company_client_or_404
@@ -670,6 +673,150 @@ def get_bulk_draft(draft_id: UUID, context: TenantContext = Depends(get_tenant_c
     if row is None:
         raise HTTPException(404, "Draft not found")
     return _draft_payload(row, True)
+
+
+
+class BulkConsentSubmission(BaseModel):
+    managed_file_id: UUID
+    expires_at: datetime
+    borrower_authorization_confirmed: Literal[True]
+
+
+class BulkConsentDecision(BaseModel):
+    submission_id: UUID
+    decision: Literal["approved", "rejected"]
+    reason: str = Field(min_length=3, max_length=500)
+
+
+def _consent_scope(db, context, draft_id, account_id):
+    # Serialize submissions and review decisions per draft, including concurrent requests.
+    draft = _draft_query(db, context).filter(CdasBulkDraft.id == draft_id).first()
+    if draft is None or not any(item["account_id"] == str(account_id) for item in draft.items):
+        raise HTTPException(404, "Draft client not found")
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+               {"key": f"cdas-consent:{draft_id}:{account_id}"})
+    account = db.query(CompanyBorrowerAccount).filter(
+        CompanyBorrowerAccount.id == account_id,
+        CompanyBorrowerAccount.company_id == context.company_id,
+    ).first()
+    if account is None or (draft.branch_id is not None and account.branch_id != draft.branch_id):
+        raise HTTPException(404, "Draft client not found")
+    live = discover_candidates(db, company_id=context.company_id, branch_id=context.branch_id,
+                               page=1, page_size=1, account_ids={account_id}, unique_only=True)
+    item = next(i for i in draft.items if i["account_id"] == str(account_id))
+    if not live["items"] or live["items"][0]["employee_number"] != item["employee_number"]:
+        raise HTTPException(409, "Payroll identity changed; create a new draft")
+    return draft, account, item
+
+
+def _consent_events(db, context, draft_id, account_id):
+    return db.query(CdasBulkConsent).filter(
+        CdasBulkConsent.company_id == context.company_id,
+        CdasBulkConsent.draft_id == draft_id,
+        CdasBulkConsent.account_id == account_id,
+    )
+
+
+def _consent_payload(row):
+    return {"id": str(row.id), "actor_user_id": str(row.actor_user_id),
+            "created_at": row.created_at, "evidence": row.evidence}
+
+
+def _consent_file_digest(db, account, file_id, expected=None):
+    file = db.query(ManagedFile).filter(ManagedFile.id == file_id,
+                                       ManagedFile.company_id == account.company_id).first()
+    if file is None or file.branch_id != account.branch_id:
+        raise HTTPException(404, "Consent file not found")
+    return verify_managed_cdas_consent_bytes(file=file, company_id=account.company_id,
+                                            borrower_id=account.borrower_id, expected_digest=expected)
+
+
+@router.get("/bulk-affordability/drafts/{draft_id}/clients/{account_id}/consent/files")
+def list_bulk_consent_files(draft_id: UUID, account_id: UUID,
+                            context: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    _, account, _ = _consent_scope(db, context, draft_id, account_id)
+    files = db.query(ManagedFile).filter(
+        ManagedFile.company_id == account.company_id,
+        ManagedFile.branch_id.is_not_distinct_from(account.branch_id),
+        ManagedFile.linked_entity_type == "borrower_evaluation",
+        ManagedFile.linked_entity_id == str(account.borrower_id),
+        ManagedFile.is_deleted.is_(False), ManagedFile.scan_status == "clean",
+        ManagedFile.quarantined_reason.is_(None),
+        ManagedFile.mime_type.in_(["application/pdf", "image/png", "image/jpeg"]),
+    ).order_by(ManagedFile.created_at.desc()).limit(100).all()
+    return {"items": [{"id": str(f.id), "name": f.original_name} for f in files]}
+
+
+@router.post("/bulk-affordability/drafts/{draft_id}/clients/{account_id}/consent", status_code=201)
+def submit_bulk_consent(draft_id: UUID, account_id: UUID, payload: BulkConsentSubmission,
+                        context: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    draft, account, item = _consent_scope(db, context, draft_id, account_id)
+    now = datetime.now(timezone.utc)
+    if payload.expires_at.tzinfo is None or not now < payload.expires_at <= now + timedelta(days=365):
+        raise HTTPException(422, "Consent expiry must be timezone-aware and within one year")
+    digest = _consent_file_digest(db, account, payload.managed_file_id)
+    row = CdasBulkConsent(company_id=context.company_id, branch_id=draft.branch_id,
+                          draft_id=draft.id, account_id=account.id, actor_user_id=context.user.id,
+                          evidence={"status": "pending", "purpose": PURPOSE,
+                                    "borrower_id": str(account.borrower_id),
+                                    "employee_number": item["employee_number"],
+                                    "managed_file_id": str(payload.managed_file_id),
+                                    "document_sha256": digest, "expires_at": payload.expires_at.isoformat(),
+                                    "borrower_authorization_confirmed": True})
+    db.add(row)
+    db.flush()
+    db.refresh(row)
+    result = _consent_payload(row)
+    db.commit()
+    return result
+
+
+@router.post("/bulk-affordability/drafts/{draft_id}/clients/{account_id}/consent/review", status_code=201)
+def review_bulk_consent(draft_id: UUID, account_id: UUID, payload: BulkConsentDecision,
+                        context: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    draft, account, item = _consent_scope(db, context, draft_id, account_id)
+    latest = _consent_events(db, context, draft_id, account_id).order_by(
+        CdasBulkConsent.created_at.desc(), CdasBulkConsent.id.desc()).first()
+    if latest is None or latest.id != payload.submission_id or latest.evidence.get("status") != "pending":
+        raise HTTPException(409, "Only the latest pending submission can be reviewed")
+    if latest.actor_user_id == context.user.id:
+        raise HTTPException(403, "An independent reviewer is required")
+    evidence = dict(latest.evidence)
+    now = datetime.now(timezone.utc)
+    if payload.decision == "approved":
+        if datetime.fromisoformat(evidence["expires_at"]) <= now:
+            raise HTTPException(409, "Consent expired")
+        _consent_file_digest(db, account, UUID(evidence["managed_file_id"]), evidence["document_sha256"])
+    reason = payload.reason.strip()
+    if len(reason) < 3:
+        raise HTTPException(422, "A review reason is required")
+    evidence.update(status=payload.decision, reason=reason, submission_id=str(latest.id),
+                    submitted_by_user_id=str(latest.actor_user_id), verified_at=now.isoformat(),
+                    verified_by_user_id=str(context.user.id))
+    row = CdasBulkConsent(company_id=context.company_id, branch_id=draft.branch_id,
+                          draft_id=draft.id, account_id=account.id, actor_user_id=context.user.id,
+                          evidence=evidence)
+    db.add(row)
+    db.flush()
+    db.refresh(row)
+    result = _consent_payload(row)
+    db.commit()
+    return result
+
+
+@router.get("/bulk-affordability/drafts/{draft_id}/clients/{account_id}/consent")
+def list_bulk_consent(draft_id: UUID, account_id: UUID, page: int = Query(1, ge=1),
+                      context: TenantContext = Depends(get_tenant_context), db: Session = Depends(get_db)):
+    _require_company_manager(context)
+    draft = _draft_query(db, context).filter(CdasBulkDraft.id == draft_id).first()
+    if draft is None or not any(item["account_id"] == str(account_id) for item in draft.items):
+        raise HTTPException(404, "Draft client not found")
+    rows = _consent_events(db, context, draft_id, account_id).order_by(
+        CdasBulkConsent.created_at.desc(), CdasBulkConsent.id.desc()).offset((page-1)*25).limit(25).all()
+    return {"items": [_consent_payload(row) for row in rows], "execution_enabled": False}
 
 
 def _loan_registration_context(
