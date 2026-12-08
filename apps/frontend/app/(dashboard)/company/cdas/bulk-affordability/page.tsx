@@ -4,6 +4,7 @@ import {useEffect, useState} from "react";
 import Link from "next/link";
 import {api} from "@/lib/api";
 import {Button} from "@/components/ui/button";
+import {ResultsPanel} from "./results-panel";
 import {ConsentPanel} from "./consent-panel";
 import {getErrorMessage} from "@/utils/apiError";
 
@@ -87,7 +88,7 @@ export default function BulkAffordabilityPage() {
       <h2 className="text-lg font-semibold">Saved drafts</h2>
       {drafts.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2"><span>{new Date(d.created_at).toLocaleString()} · {d.count} clients · {d.environment.toUpperCase()}</span><Button variant="outline" onClick={() => openDraft(d.id)}>Open draft</Button></div>)}
       <div className="flex gap-2"><Button variant="outline" disabled={draftPage<=1} onClick={() => setDraftPage(p=>p-1)}>Previous drafts</Button><Button variant="outline" disabled={drafts.length<25} onClick={() => setDraftPage(p=>p+1)}>Next drafts</Button></div>
-      {draft && <div className="space-y-2"><h3 className="font-semibold">Draft {draft.id} · {draft.count} clients</h3><p>Consent review required for every client. Execution unavailable.</p><ul className="max-h-64 overflow-auto">{draft.items?.map(i => <li key={i.account_id} className="flex flex-wrap items-center justify-between gap-2 p-2">{i.account_reference} · {i.employee_number}<Button variant="outline" onClick={()=>setConsentAccount(i.account_id)}>Review consent</Button></li>)}</ul>{consentAccount && <ConsentPanel key={draft.id+consentAccount} draftId={draft.id} accountId={consentAccount}/>}</div>}
+      {draft && <div className="space-y-2"><h3 className="font-semibold">Draft {draft.id} · {draft.count} clients</h3><p>Consent review required for every client. Test execution only.</p><ul className="max-h-64 overflow-auto">{draft.items?.map(i => <li key={i.account_id} className="flex flex-wrap items-center justify-between gap-2 p-2">{i.account_reference} · {i.employee_number}<Button variant="outline" onClick={()=>setConsentAccount(i.account_id)}>Review consent</Button></li>)}</ul>{consentAccount && <ConsentPanel key={draft.id+consentAccount} draftId={draft.id} accountId={consentAccount}/>}<ResultsPanel key={draft.id} draftId={draft.id} environment={draft.environment}/></div>}
     </section>
   </main>;
 }

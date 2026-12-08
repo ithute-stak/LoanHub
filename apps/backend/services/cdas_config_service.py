@@ -342,10 +342,12 @@ def _shared_session_broker(
     )
 
 
-def get_company_cdas_client(db: Session, company_id: UUID) -> CdasClient:
+def get_company_cdas_client(db: Session, company_id: UUID, *, expected_environment: str | None = None) -> CdasClient:
     require_approved_subscription(db, company_id=company_id)
     row = _configuration_row(db, company_id)
     environment = selected_environment(row)
+    if expected_environment is not None and environment != expected_environment:
+        raise CdasConfigurationError(409, "CDAS environment changed")
     credentials = _credentials_from_profile(db, company_id=company_id, environment=environment)
     signature = _client_signature(credentials)
     key = str(company_id)

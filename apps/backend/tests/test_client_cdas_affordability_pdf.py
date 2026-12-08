@@ -182,3 +182,27 @@ def test_cdas_pdf_missing_payroll_identity_does_not_contact_provider(monkeypatch
     env.provider.get_employee_details.assert_not_awaited()
     assert env.stored == []
     env.db.commit.assert_not_called()
+
+
+def test_bulk_report_blocks_changed_employee_before_provider(monkeypatch):
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    env = _report_runtime_fixture(monkeypatch)
+    with pytest.raises(HTTPException):
+        asyncio.run(env.api._issue_client_cdas_affordability_report(
+            env.account.id, env.context, env.db, _expected_employee_number="DIFFERENT"))
+    env.provider.get_employee_details.assert_not_awaited()
+    assert not env.stored
+
+
+def test_bulk_report_finishes_result_with_document_commit(monkeypatch):
+    import asyncio
+    env = _report_runtime_fixture(monkeypatch)
+    events = []
+    env.db.commit.side_effect = lambda: events.append("commit")
+    result = asyncio.run(env.api._issue_client_cdas_affordability_report(
+        env.account.id, env.context, env.db, _bulk_recheck=lambda: events.append("recheck"),
+        _bulk_finish=lambda outcome: events.append(outcome["file_id"])))
+    assert events == ["recheck"]*4 + [result["file_id"], "commit"]
+    assert len(env.stored)==1
