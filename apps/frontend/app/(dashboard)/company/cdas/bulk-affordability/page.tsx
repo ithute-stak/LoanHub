@@ -6,6 +6,7 @@ import {api} from "@/lib/api";
 import {Button} from "@/components/ui/button";
 import {Tabs, TabsList, TabsTrigger, TabsContent} from "@/components/ui/tabs";
 import {ResultsPanel} from "./results-panel";
+import {RecordedAuthorizationPanel} from "./recorded-authorization-panel";
 import {ConsentPanel} from "./consent-panel";
 import {getErrorMessage} from "@/utils/apiError";
 
@@ -115,6 +116,7 @@ export default function BulkAffordabilityPage() {
       <TabsContent value="consent" className="space-y-4">
         {draft && <>
           <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Borrower consent review</h2><p className="text-sm text-muted-foreground">Choose a client to review their evidence. Approval is required before assessment.</p></div><Button onClick={()=>setTab("execute")}>Continue to assessments</Button></div>
+          <RecordedAuthorizationPanel key={draft.id} draftId={draft.id} items={draft.items || []}/>
           <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(260px,1fr)_minmax(0,2fr)]">
             <section className="min-w-0 rounded-xl border bg-card p-4 space-y-3">
               <label className="block text-sm font-medium">Find client<input className="mt-1 block w-full rounded-lg border bg-background px-3 py-2" placeholder="Client reference or employee number" value={consentSearch} onChange={e=>setConsentSearch(e.target.value)}/></label>
