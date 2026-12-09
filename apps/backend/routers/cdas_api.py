@@ -685,6 +685,41 @@ class BulkConsentSubmission(BaseModel):
     borrower_authorization_confirmed: Literal[True]
 
 
+class BulkRecordedAuthorization(BaseModel):
+    account_ids: list[UUID] = Field(min_length=1, max_length=500)
+    method: Literal["verbal", "written"]
+    borrower_authorization_confirmed: Literal[True]
+    expires_at: datetime
+
+
+@router.post("/bulk-affordability/drafts/{draft_id}/recorded-authorization", status_code=201)
+def record_bulk_authorization(draft_id: UUID, payload: BulkRecordedAuthorization,
+                              context: TenantContext = Depends(get_tenant_context),
+                              db: Session = Depends(get_db)):
+    """Capture actual authorization; this does not approve or unlock live CDAS."""
+    _require_company_manager(context)
+    now = datetime.now(timezone.utc)
+    if payload.expires_at.tzinfo is None or not now < payload.expires_at <= now + timedelta(days=365):
+        raise HTTPException(422, "Consent expiry must be timezone-aware and within one year")
+    ids = sorted(set(payload.account_ids), key=str)
+    if len(ids) != len(payload.account_ids):
+        raise HTTPException(422, "Duplicate accounts")
+    rows = []
+    for account_id in ids:
+        draft, account, item = _consent_scope(db, context, draft_id, account_id)
+        if _consent_events(db, context, draft_id, account_id).first() is not None:
+            raise HTTPException(409, "Existing authorization history must be reviewed individually")
+        rows.append(CdasBulkConsent(company_id=context.company_id, branch_id=draft.branch_id,
+            draft_id=draft.id, account_id=account.id, actor_user_id=context.user.id,
+            evidence={"status": "recorded_pending_policy", "purpose": PURPOSE,
+                      "borrower_id": str(account.borrower_id), "employee_number": item["employee_number"],
+                      "method": payload.method, "expires_at": payload.expires_at.isoformat(),
+                      "borrower_authorization_confirmed": True}))
+    db.add_all(rows)
+    db.commit()
+    return {"recorded": len(rows), "execution_enabled": False}
+
+
 class BulkConsentDecision(BaseModel):
     submission_id: UUID
     decision: Literal["approved", "rejected"]
