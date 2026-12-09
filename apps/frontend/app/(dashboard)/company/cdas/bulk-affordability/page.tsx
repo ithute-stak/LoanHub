@@ -4,6 +4,7 @@ import {useEffect, useState} from "react";
 import Link from "next/link";
 import {api} from "@/lib/api";
 import {Button} from "@/components/ui/button";
+import {Tabs, TabsList, TabsTrigger, TabsContent} from "@/components/ui/tabs";
 import {ResultsPanel} from "./results-panel";
 import {ConsentPanel} from "./consent-panel";
 import {getErrorMessage} from "@/utils/apiError";
@@ -19,6 +20,9 @@ type Preview = {
 type Draft = {id: string; created_at: string; environment: string; count: number; items?: Preview["items"]};
 
 export default function BulkAffordabilityPage() {
+  const [tab, setTab] = useState("clients");
+  const [running, setRunning] = useState(false);
+  const [consentSearch, setConsentSearch] = useState("");
   const [consentAccount, setConsentAccount] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
   const [drafts, setDrafts] = useState<Draft[]>([]);
@@ -36,15 +40,17 @@ export default function BulkAffordabilityPage() {
     setSaving(true); setError("");
     try {
       const r = await api.post<Draft>("/cdas/bulk-affordability/drafts", {account_ids: all ? [] : selected, all_eligible: all});
-      setDraft(r.data); setConsentAccount(""); setSelected([]);
+      setDraft(r.data); setConsentAccount(""); setSelected([]); setConsentSearch(""); setTab("consent");
       const list = await api.get<{items: Draft[]}>("/cdas/bulk-affordability/drafts", {params: {page: 1}});
       setDraftPage(1); setDrafts(list.data.items);
     } catch(e) {setError(getErrorMessage(e, "Could not save or refresh draft."));}
     finally {setSaving(false);}
   }
   async function openDraft(id: string) {
-    try {setConsentAccount("");setDraft((await api.get<Draft>("/cdas/bulk-affordability/drafts/"+id)).data);}
+    setSaving(true);
+    try {setError("");setConsentAccount("");setConsentSearch("");setDraft((await api.get<Draft>("/cdas/bulk-affordability/drafts/"+id)).data);setTab("consent");}
     catch(e) {setError(getErrorMessage(e, "Could not open draft."));}
+    finally {setSaving(false);}
   }
   const [page, setPage] = useState(1);
   const [data, setData] = useState<Preview | null>(null);
@@ -63,10 +69,22 @@ export default function BulkAffordabilityPage() {
     <Link href="/company/cdas" className="text-sm text-primary">← CDAS workspace</Link>
     <section className="rounded-2xl border bg-card p-5">
       <h1 className="text-2xl font-bold">Bulk CDAS affordability</h1>
-      <p className="mt-2 text-sm text-muted-foreground">Select clients and save a draft for consent review. No CDAS requests, charges, assessments or PDF results have been generated. Consent review is required before execution.</p>
+      <p className="mt-2 text-sm text-muted-foreground">Create a batch, verify borrower consent, run assessments and export results. Each stage has its own workspace.</p>
     </section>
-    {loading && <p role="status">Loading candidates…</p>}
-    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {error && <p role="alert" className="rounded-lg border border-destructive/40 p-3 text-destructive">{error}</p>}
+    {draft && <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3">
+      <div><p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Active batch</p><p className="font-semibold">{draft.count} clients · {new Date(draft.created_at).toLocaleString()}</p></div>
+      <span className="rounded-full border px-3 py-1 text-xs font-semibold">{draft.environment.toUpperCase()}</span>
+    </div>}
+    <Tabs value={tab} onValueChange={value => {if(!running && !saving){setError("");setTab(value);}}} className="gap-4">
+      <div className="overflow-x-auto rounded-xl border bg-card p-2">
+        <TabsList className="h-auto min-w-full justify-start gap-1 bg-transparent">
+          {[[ "clients", "1. Select clients"], ["drafts", "2. Saved batches"], ["consent", "3. Consent review"], ["execute", "4. Run assessments"], ["reports", "5. Reports"]].map(([value,label]) => <TabsTrigger key={value} value={value} disabled={running||saving||(!draft && ["consent","execute","reports"].includes(value))} className="min-h-10 px-4 data-active:bg-primary data-active:text-primary-foreground">{label}</TabsTrigger>)}
+        </TabsList>
+      </div>
+      <TabsContent value="clients" className="space-y-4">
+        <div><h2 className="text-lg font-semibold">Select payroll clients</h2><p className="text-sm text-muted-foreground">Choose accounts to include in a new assessment batch.</p></div>
+        {loading && <p role="status">Loading candidates…</p>}
     {data && <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {[[ "Candidate accounts", data.total], ["Unique payroll numbers", data.unique_candidates], ["Duplicate candidates", data.duplicate_candidates], ["Estimated daily report capacity", data.estimated_capacity]].map(([label,value]) => <div key={label} className="rounded-xl border bg-card p-4"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-1 text-2xl font-bold">{value}</p></div>)}
@@ -84,11 +102,36 @@ export default function BulkAffordabilityPage() {
       </div>
       <div className="flex flex-wrap items-center gap-3"><Button variant="outline" disabled={page <= 1} onClick={() => setPage(p => p-1)}>Previous</Button><span className="text-sm">Page {page} of {Math.max(1, Math.ceil(data.total/data.page_size))}</span><Button variant="outline" disabled={page*data.page_size >= data.total} onClick={() => setPage(p => p+1)}>Next</Button></div>
     </>}
-    <section className="rounded-xl border bg-card p-4 space-y-3">
-      <h2 className="text-lg font-semibold">Saved drafts</h2>
-      {drafts.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2"><span>{new Date(d.created_at).toLocaleString()} · {d.count} clients · {d.environment.toUpperCase()}</span><Button variant="outline" onClick={() => openDraft(d.id)}>Open draft</Button></div>)}
+      </TabsContent>
+      <TabsContent value="drafts" className="space-y-4">
+      <section className="rounded-xl border bg-card p-4 space-y-3">
+      <h2 className="text-lg font-semibold">Saved batches</h2>
+      <p className="text-sm text-muted-foreground">Open an existing batch to resume consent review or view results.</p>
+      {!drafts.length && <p className="rounded-lg bg-muted p-4 text-sm text-muted-foreground">No saved batches on this page.</p>}
+      {drafts.map(d => <div key={d.id} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2"><span>{new Date(d.created_at).toLocaleString()} · {d.count} clients · {d.environment.toUpperCase()}</span><Button variant="outline" disabled={saving} onClick={() => openDraft(d.id)}>Open draft</Button></div>)}
       <div className="flex gap-2"><Button variant="outline" disabled={draftPage<=1} onClick={() => setDraftPage(p=>p-1)}>Previous drafts</Button><Button variant="outline" disabled={drafts.length<25} onClick={() => setDraftPage(p=>p+1)}>Next drafts</Button></div>
-      {draft && <div className="space-y-2"><h3 className="font-semibold">Draft {draft.id} · {draft.count} clients</h3><p>Consent review required for every client. Test execution only.</p><ul className="max-h-64 overflow-auto">{draft.items?.map(i => <li key={i.account_id} className="flex flex-wrap items-center justify-between gap-2 p-2">{i.account_reference} · {i.employee_number}<Button variant="outline" onClick={()=>setConsentAccount(i.account_id)}>Review consent</Button></li>)}</ul>{consentAccount && <ConsentPanel key={draft.id+consentAccount} draftId={draft.id} accountId={consentAccount}/>}<ResultsPanel key={draft.id} draftId={draft.id} environment={draft.environment}/></div>}
-    </section>
+      </section>
+      </TabsContent>
+      <TabsContent value="consent" className="space-y-4">
+        {draft && <>
+          <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Borrower consent review</h2><p className="text-sm text-muted-foreground">Choose a client to review their evidence. Approval is required before assessment.</p></div><Button onClick={()=>setTab("execute")}>Continue to assessments</Button></div>
+          <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(260px,1fr)_minmax(0,2fr)]">
+            <section className="min-w-0 rounded-xl border bg-card p-4 space-y-3">
+              <label className="block text-sm font-medium">Find client<input className="mt-1 block w-full rounded-lg border bg-background px-3 py-2" placeholder="Client reference or employee number" value={consentSearch} onChange={e=>setConsentSearch(e.target.value)}/></label>
+              <div className="max-h-[60vh] overflow-y-auto space-y-1">
+                {draft.items?.filter(i=>(i.account_reference+" "+i.employee_number).toLowerCase().includes(consentSearch.toLowerCase())).map(i=><button type="button" key={i.account_id} aria-pressed={consentAccount===i.account_id} onClick={()=>setConsentAccount(i.account_id)} className={"block w-full rounded-lg border px-3 py-3 text-left transition-colors "+(consentAccount===i.account_id?"border-primary bg-primary/10":"border-transparent hover:bg-muted")}><span className="block font-medium">{i.account_reference}</span><span className="text-xs text-muted-foreground">Employee {i.employee_number}</span></button>)}
+              </div>
+            </section>
+            {consentAccount ? <ConsentPanel key={draft.id+consentAccount} draftId={draft.id} accountId={consentAccount}/> : <div className="flex min-h-48 items-center justify-center rounded-xl border border-dashed p-6 text-center text-muted-foreground">Select a client to open consent evidence.</div>}
+          </div>
+        </>}
+      </TabsContent>
+      <TabsContent value="execute">
+        {draft && <ResultsPanel key={draft.id} draftId={draft.id} environment={draft.environment} mode="execute" onBusyChange={setRunning}/>}
+      </TabsContent>
+      <TabsContent value="reports">
+        {draft && <ResultsPanel key={draft.id} draftId={draft.id} environment={draft.environment} mode="reports"/>}
+      </TabsContent>
+    </Tabs>
   </main>;
 }
