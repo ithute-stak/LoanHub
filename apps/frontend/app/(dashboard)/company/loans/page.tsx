@@ -1489,7 +1489,7 @@ export default function CompanyLoansPage() {
                 open={scheduleOpen}
                 onOpenChange={setScheduleOpen}
                 title="Repayment schedule"
-                description={selectedLoan ? `${selectedLoan.loan_reference} · Payments are allocated to the oldest unpaid instalment first.` : undefined}
+                description={selectedLoan ? `${selectedLoan.loan_reference} · ${selectedLoan.calculation_breakdown?.early_settlement ? "Early settlement replaced the remaining instalments. Paid above includes the separate settlement payment." : "Payments are allocated to the oldest unpaid instalment first."}` : undefined}
                 contentClassName="sm:max-w-5xl"
             >
                 <div className="space-y-5 p-5 sm:p-8">
@@ -1565,7 +1565,7 @@ export default function CompanyLoansPage() {
                                                     <TableCell>{formatMoney(item.paid_amount)}</TableCell>
                                                     <TableCell>
                                                         <Badge
-                                                            variant={item.status === "paid" ? "default" : "secondary"}>{titleCase(item.status)}</Badge>
+                                                            variant={item.status === "paid" ? "default" : "secondary"}>{item.status === "waived" && item.is_superseded && selectedLoan.calculation_breakdown?.early_settlement ? "Replaced by settlement" : titleCase(item.status)}</Badge>
                                                     </TableCell>
                                                     <TableCell className="whitespace-nowrap text-right">
                                                         <div className="flex justify-end gap-2">
