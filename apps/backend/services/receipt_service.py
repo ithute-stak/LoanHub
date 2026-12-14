@@ -32,6 +32,21 @@ def money(value) -> Decimal:
 
 
 def _allocation_breakdown(db: Session, payment: PaymentTransaction) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    if (payment.provider_payload or {}).get("early_settlement_id"):
+        # Early settlement supersedes the schedule. Use the signed components
+        # instead of treating the entire unallocated payment as principal.
+        from services.early_settlement_service import _quote_from_payment
+
+        quote = _quote_from_payment(db, payment)
+        if not quote or (quote.company_id, quote.loan_id, quote.payment_id) != (
+            payment.company_id, payment.loan_id, payment.id
+        ):
+            raise HTTPException(409, "Settlement receipt requires its linked quote")
+        parts = (money(quote.settlement_principal), money(quote.settlement_interest), money(quote.settlement_fees))
+        if min(parts) < 0 or sum(parts) != money(payment.amount):
+            raise HTTPException(409, "Settlement receipt components do not match payment")
+        return (*parts, money(0))
+
     principal = Decimal("0")
     interest = Decimal("0")
     fees = Decimal("0")

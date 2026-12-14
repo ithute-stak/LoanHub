@@ -99,6 +99,7 @@ export function EarlySettlementDialog({
     )
   );
   const today = localDateValue();
+  const previewOnly = Boolean(quote && quote.settlement_date > today);
   const minimumSettlementDate = isLegacyCashout ? legacySettlementStartDate(loan) : today;
   const isHistoricalLegacySettlement = Boolean(
     isLegacyCashout && settlementDate && settlementDate < today
@@ -150,7 +151,7 @@ export function EarlySettlementDialog({
   }
 
   async function settle() {
-    if (!loan || !quote) return;
+    if (!loan || !quote || previewOnly) return;
     if (!acknowledged) {
       toast.warning("Confirm the borrower's settlement acknowledgement.");
       return;
@@ -278,6 +279,12 @@ export function EarlySettlementDialog({
 
             {quote ? (
               <>
+                {previewOnly && (
+                  <Alert>
+                    <AlertTitle>Estimate only for {formatDate(quote.settlement_date)}</AlertTitle>
+                    <AlertDescription>Select today’s date and calculate a new quote to pay now.</AlertDescription>
+                  </Alert>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge>{interestMethodLabel(quote.calculation_method)}</Badge>
                   <Badge variant="secondary">
@@ -407,7 +414,7 @@ export function EarlySettlementDialog({
             <LoadingButton
               loading={paying}
               loadingText={isHistoricalLegacySettlement ? "Recording historical settlement…" : "Securing settlement…"}
-              disabled={!acknowledged || agreementNote.trim().length < 3 || quote.settlement_amount <= 0 || ((isHistoricalLegacySettlement || evidence.payment_method === "cash") && (!cashConfirmed || !cashAmount || Number(cashAmount) !== Number(quote.settlement_amount) || cashReference.trim().length < 5))}
+              disabled={previewOnly || !acknowledged || agreementNote.trim().length < 3 || quote.settlement_amount <= 0 || ((isHistoricalLegacySettlement || evidence.payment_method === "cash") && (!cashConfirmed || !cashAmount || Number(cashAmount) !== Number(quote.settlement_amount) || cashReference.trim().length < 5))}
               onClick={() => void settle()}
             >
               <CircleDollarSign className="h-4 w-4" />

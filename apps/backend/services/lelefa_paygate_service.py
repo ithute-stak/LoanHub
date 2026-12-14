@@ -573,6 +573,9 @@ def initiate_borrower_settlement_checkout(
     )
     if not locked:
         raise HTTPException(status_code=404, detail="Early-settlement quote not found")
+    from services.early_settlement_service import validate_settlement_posting_date
+
+    validate_settlement_posting_date(locked.settlement_date)
     if locked.status == "processing" and locked.payment_id:
         existing = db.get(PaymentTransaction, locked.payment_id)
         checkout_url = str((existing.provider_payload or {}).get("checkout_url") or "") if existing else ""
