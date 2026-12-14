@@ -161,6 +161,34 @@ def request_payment_adjustment(
     return adjustment
 
 
+def _reverse_cash_settlement(db: Session, payment: PaymentTransaction, checker: UUID, reason: str) -> None:
+    """Participate in the approval transaction. Never commit a partial reversal."""
+    from database.models.enums import TreasuryDirection
+    from database.models.treasury import TreasuryEntry
+    from services.accounting_service import record_reversal_accounting
+    from services.early_settlement_service import _quote_from_payment, reverse_early_settlement
+    from services.treasury_service import void_treasury_entry
+
+    quote = _quote_from_payment(db, payment)
+    if (not quote or quote.status != "settled" or quote.payment_id != payment.id
+            or quote.company_id != payment.company_id or quote.loan_id != payment.loan_id
+            or _money(quote.settlement_amount) != _money(payment.amount)):
+        raise HTTPException(409, "Cash settlement does not match the payment")
+    entries = db.query(TreasuryEntry).filter(
+        TreasuryEntry.company_id == payment.company_id,
+        TreasuryEntry.payment_transaction_id == payment.id,
+    ).with_for_update().all()
+    if (len(entries) != 1 or entries[0].is_voided
+            or entries[0].direction != TreasuryDirection.MONEY_IN
+            or _money(entries[0].amount) != _money(payment.amount)):
+        raise HTTPException(409, "Reconcile the cash settlement treasury entry before reversal")
+    void_treasury_entry(db, entries[0], user_id=checker, reason=reason)
+    if not reverse_early_settlement(db, payment):
+        raise HTTPException(409, "Settlement could not be restored")
+    if record_reversal_accounting(db, payment) is None:
+        raise HTTPException(409, "Settlement journal could not be reversed")
+
+
 def approve_payment_adjustment(
     db: Session,
     *,
@@ -174,7 +202,10 @@ def approve_payment_adjustment(
     if not approval:
         raise HTTPException(status_code=409, detail="Approval record is missing")
     decide_approval(db, approval=approval, user_id=checker_user_id, approved=True, reason=reason)
-    payment = db.get(PaymentTransaction, adjustment.payment_id)
+    payment = db.query(PaymentTransaction).filter(
+        PaymentTransaction.id == adjustment.payment_id,
+        PaymentTransaction.company_id == adjustment.company_id,
+    ).with_for_update().first()
     if not payment or payment.status != PaymentStatus.SUCCEEDED:
         raise HTTPException(status_code=409, detail="The source payment can no longer be adjusted")
     adjustment.approved_by_user_id = checker_user_id
@@ -185,10 +216,13 @@ def approve_payment_adjustment(
         from services.loan_service import reverse_loan_payment
         from services.accounting_service import record_reversal_accounting
 
-        reverse_loan_payment(db, payment)
-        record_reversal_accounting(db, payment)
+        if (payment.provider_payload or {}).get("early_settlement_id"):
+            _reverse_cash_settlement(db, payment, checker_user_id, reason)
+        else:
+            reverse_loan_payment(db, payment)
+            record_reversal_accounting(db, payment)
+            payment.completed_at = _now()
         payment.status = PaymentStatus.REVERSED
-        payment.completed_at = _now()
         adjustment.status = "completed"
         adjustment.completed_at = _now()
         db.add(payment)
