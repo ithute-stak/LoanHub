@@ -32,7 +32,7 @@ function TopUpWorkspace() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const canManage = activeRole === "company_owner" || activeRole === "branch_manager";
+  const canManage = (activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager";
 
   useEffect(() => {
     let current = true;
@@ -74,7 +74,7 @@ function TopUpWorkspace() {
   }, [applicationId, loanId, router]);
 
   async function approveException() {
-    if (!application || activeRole !== "company_owner") return;
+    if (!application || (activeRole !== "company_owner" && activeRole !== "company_owner_copy")) return;
     const reason = await promptAppDialog("Company-owner top-up exception reason (minimum 10 characters):", "", {minLength: 10});
     if (!reason || reason.trim().length < 10) return;
     setSaving(true);
@@ -159,7 +159,7 @@ function TopUpWorkspace() {
             <div className="space-y-2 rounded-xl border border-amber-500/40 p-4">
               <p className="font-semibold">Company-owner top-up exception required</p>
               <p className="text-sm">Repayment threshold exception must be authorised separately; it is not an affordability assessment.</p>
-              {activeRole === "company_owner" ? <Button type="button" disabled={saving} onClick={() => void approveException()}>Approve exception</Button> : <p className="text-sm">Ask the company owner to approve the exception.</p>}
+              {(activeRole === "company_owner" || activeRole === "company_owner_copy") ? <Button type="button" disabled={saving} onClick={() => void approveException()}>Approve exception</Button> : <p className="text-sm">Ask the company owner to approve the exception.</p>}
             </div>
           ) : null}
           <p className="text-sm text-muted-foreground">KYC verification is optional when submitting a top-up for management review. Company policy, verified CDAS payroll requirements when selected, management approval, contract and disbursement controls still apply.</p>

@@ -315,7 +315,7 @@ def _recipient_staff(
         CompanyStaff.company_id == company_id,
         CompanyStaff.is_active.is_(True),
     )
-    rows = query.filter(CompanyStaff.role == UserRole.COMPANY_OWNER).all()
+    rows = query.filter(CompanyStaff.role.in_([UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY])).all()
     if branch_id is not None:
         rows.extend(
             query.filter(
@@ -387,7 +387,7 @@ def _collections_conversation(
                 conversation_id=conversation.id,
                 user_id=user_id,
                 participant_role=role_by_user.get(user_id),
-                is_admin=role_by_user.get(user_id) == UserRole.COMPANY_OWNER.value,
+                is_admin=role_by_user.get(user_id) in {UserRole.COMPANY_OWNER.value, UserRole.COMPANY_OWNER_COPY.value},
                 is_active=True,
                 joined_at=now,
             )

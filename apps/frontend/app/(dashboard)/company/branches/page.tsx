@@ -15,7 +15,7 @@ import {MetricCard} from "@/components/portal/metric-card";
 import {StatusBadge} from "@/components/portal/status-badge";
 import {useAppData} from "@/provider/appDataProvider";
 import {useTenant} from "@/provider/tenantProvider";
-import {COMPANY_MANAGEMENT_ROLES, hasRole} from "@/types/auth";
+import {COMPANY_CONFIGURATION_ROLES, hasRole} from "@/types/auth";
 import {getErrorMessage} from "@/utils/apiError";
 import { CustomDialog } from "@/components/ui/custom-dialog";
 import { SuggestionSearch } from "@/components/ui/suggestion-search";
@@ -28,7 +28,7 @@ export default function CompanyBranchesPage() {
     const [showForm, setShowForm] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [form, setForm] = useState({name: "", district: "", town: "", address: "", phone: "", email: "", is_headquarters: false});
-    const canManage = hasRole(activeRole, COMPANY_MANAGEMENT_ROLES);
+    const canManage = hasRole(activeRole, COMPANY_CONFIGURATION_ROLES);
 
     const filtered = useMemo(() => {
         const query = search.trim().toLowerCase();

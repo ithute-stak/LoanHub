@@ -25,6 +25,7 @@ from services.predictive_intelligence_service import (
 router = APIRouter(prefix="/predictive-intelligence", tags=["Predictive Intelligence"])
 PREDICTIVE_RUN_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.RISK_MANAGER,

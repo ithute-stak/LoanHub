@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     TenantContext,
     assert_company_scope,
     get_current_active_user,
@@ -98,7 +99,7 @@ def create_product(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     company_id = payload.company_id if context.is_platform_admin else context.company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="A company context is required")
@@ -153,7 +154,7 @@ def update_product(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
 
@@ -196,7 +197,7 @@ def activate_product(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     product.is_active = True
@@ -211,7 +212,7 @@ def deactivate_product(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     product.is_active = False
@@ -226,7 +227,7 @@ def delete_product(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     db.delete(product)
@@ -240,6 +241,7 @@ def read_company_arrears_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     if context.company_id is None:
         raise HTTPException(status_code=403, detail="Select a loan company")
     policy = company_policy(db, company_id=context.company_id)
@@ -252,7 +254,7 @@ def save_company_arrears_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if context.company_id is None:
         raise HTTPException(status_code=403, detail="Select a loan company")
     set_company_policy(db, company_id=context.company_id, policy=payload.to_selection())
@@ -266,6 +268,7 @@ def read_product_arrears_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     override = product.arrears_policy_override
@@ -284,7 +287,7 @@ def save_product_arrears_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     set_product_policy(db, company_id=product.company_id, product_id=product.id, policy=payload.to_selection())
@@ -298,7 +301,7 @@ def remove_product_arrears_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     product = product_or_404(db, product_id)
     assert_company_scope(context, product.company_id)
     set_product_policy(db, company_id=product.company_id, product_id=product.id, policy=None)

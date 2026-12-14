@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from core.access_control import (
+    COMPANY_CONFIGURATION_ROLES,
     COMPANY_MANAGEMENT_ROLES,
     LENDING_ROLES,
     TenantContext,
@@ -92,7 +93,7 @@ ORIGINATION_EDIT_ROLES = LENDING_ROLES | {
     UserRole.RISK_MANAGER,
     UserRole.COMPLIANCE_OFFICER,
 }
-ORIGINATION_POLICY_ROLES = COMPANY_MANAGEMENT_ROLES
+ORIGINATION_POLICY_ROLES = COMPANY_CONFIGURATION_ROLES
 ORIGINATION_OVERRIDE_ROLES = COMPANY_MANAGEMENT_ROLES | {UserRole.BRANCH_MANAGER, UserRole.RISK_MANAGER}
 CONTRACT_SIGN_ROLES = COMPANY_MANAGEMENT_ROLES | {UserRole.BRANCH_MANAGER}
 
@@ -406,7 +407,7 @@ def top_up_settlement_preview(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     loan = db.query(ClientCompanyLoan).filter(
         ClientCompanyLoan.id == loan_id,
         ClientCompanyLoan.company_id == context.company_id,
@@ -446,7 +447,7 @@ def top_up_calculation_preview(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     loan = db.query(ClientCompanyLoan).filter(
         ClientCompanyLoan.id == loan_id,
         ClientCompanyLoan.company_id == context.company_id,
@@ -522,7 +523,7 @@ def refresh_draft_top_up(
 
     No loan or payout is created. Only authorized owners/managers can refresh.
     """
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     application = _application(db, context=context, application_id=application_id, lock=True)
     if application.application_type != "top_up" or application.status != "draft" or application.loan_id:
         raise HTTPException(409, "Only an unapproved draft top-up can be refreshed")
@@ -569,7 +570,7 @@ def create_compact_top_up(
     context: TenantContext = Depends(get_user_context),
 ):
     """Owner/branch-manager-only compact top-up; standard credit approvals stay mandatory."""
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     if payload.application_type != "top_up" or payload.parent_loan_id is None:
         raise HTTPException(status_code=422, detail="An existing loan is required")
     return create_application(payload=payload, db=db, context=context)
@@ -732,7 +733,7 @@ def reject_top_up(
     context: TenantContext = Depends(get_user_context),
 ):
     """Reject only an unprocessed top-up, preserving the original loan and audit history."""
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     application = _application(db, context=context, application_id=application_id, lock=True)
     if application.application_type != "top_up" or application.status not in {"draft", "submitted", "under_review"}:
         raise HTTPException(409, "Only an unprocessed top-up can be rejected")
@@ -788,7 +789,7 @@ def delete_draft_top_up(
     Keep the application as an audit record; cancelled drafts no longer
     participate in duplicate-exposure checks or default list views.
     """
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     application = _application(db, context=context, application_id=application_id, lock=True)
     if application.application_type != "top_up" or application.status != "draft":
         raise HTTPException(status_code=409, detail="Only draft top-up applications can be deleted")
@@ -858,7 +859,7 @@ def approve_top_up_exception(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY})
     application = _application(db, context=context, application_id=application_id, lock=True)
     if application.application_type != "top_up" or not application.top_up_exception_requested:
         raise HTTPException(status_code=409, detail="This application does not require a top-up exception")

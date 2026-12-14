@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     TenantContext,
     get_current_active_user,
     get_user_context,
@@ -239,14 +239,11 @@ def record_platform_owner_account_change(
     )
 
 
-def assert_can_manage_company(db: Session, user: User, company_id: UUID) -> None:
-    if user.role == UserRole.SUPERADMIN:
+def assert_can_manage_company(context: TenantContext, company_id: UUID) -> None:
+    if context.user.role == UserRole.SUPERADMIN:
         return
-    membership = membership_for(db, user.id, company_id)
-    if not membership or membership.role not in COMPANY_MANAGEMENT_ROLES:
+    if not context.staff or context.company_id != company_id or context.role not in COMPANY_CONFIGURATION_ROLES:
         raise HTTPException(status_code=403, detail="Company owner or administrator permission is required")
-
-
 
 
 def _branding_file_response(file: ManagedFile | None) -> ManagedFile | None:
@@ -475,10 +472,11 @@ def update_company(
     company_id: UUID,
     payload: LoanCompanyUpdate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user),
+    context: TenantContext = Depends(get_user_context),
 ):
+    assert_can_manage_company(context, company_id)
+    current_user = context.user
     company = company_or_404(db, company_id)
-    assert_can_manage_company(db, current_user, company_id)
 
     changes = payload.model_dump(exclude_unset=True)
     if current_user.role != UserRole.SUPERADMIN:
@@ -553,7 +551,7 @@ async def upload_company_left_logo(
     context: TenantContext = Depends(get_user_context),
 ):
     company = company_or_404(db, company_id)
-    assert_can_manage_company(db, context.user, company_id)
+    assert_can_manage_company(context, company_id)
     existing = db.query(ManagedFile).filter(ManagedFile.company_id == company_id, ManagedFile.is_deleted.is_(False), ManagedFile.category == "company_logo_left").all()
     for item in existing:
         item.is_deleted = True
@@ -581,7 +579,7 @@ async def upload_company_right_logo(
     context: TenantContext = Depends(get_user_context),
 ):
     company = company_or_404(db, company_id)
-    assert_can_manage_company(db, context.user, company_id)
+    assert_can_manage_company(context, company_id)
     existing = db.query(ManagedFile).filter(ManagedFile.company_id == company_id, ManagedFile.is_deleted.is_(False), ManagedFile.category == "company_logo_right").all()
     for item in existing:
         item.is_deleted = True

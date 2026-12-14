@@ -27,7 +27,7 @@ CREATE POLICY document_issuances_tenant_insert ON document_issuances
         current_setting('loanhub.actor_scope', true) = 'tenant'
         AND company_id::text = nullif(current_setting('loanhub.company_id', true), '')
         AND issued_by_user_id::text = nullif(current_setting('loanhub.user_id', true), '')
-        AND current_setting('loanhub.role', true) IN ('company_owner', 'company_admin')
+        AND current_setting('loanhub.role', true) IN ('company_owner', 'company_admin', 'company_owner_copy')
     );
 
 CREATE POLICY document_issuance_events_tenant_select ON document_issuance_events
@@ -41,7 +41,7 @@ CREATE POLICY document_issuance_events_tenant_insert ON document_issuance_events
         current_setting('loanhub.actor_scope', true) = 'tenant'
         AND company_id::text = nullif(current_setting('loanhub.company_id', true), '')
         AND actor_user_id::text = nullif(current_setting('loanhub.user_id', true), '')
-        AND current_setting('loanhub.role', true) IN ('company_owner', 'company_admin')
+        AND current_setting('loanhub.role', true) IN ('company_owner', 'company_admin', 'company_owner_copy')
         AND EXISTS (
             SELECT 1 FROM document_issuances i
             WHERE i.id = issuance_id AND i.company_id = company_id

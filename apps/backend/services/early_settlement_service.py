@@ -70,7 +70,7 @@ def _is_company_owner(
         .filter(
             CompanyStaff.company_id == company_id,
             CompanyStaff.user_id == user_id,
-            CompanyStaff.role == UserRole.COMPANY_OWNER,
+            CompanyStaff.role.in_([UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY]),
             CompanyStaff.is_active.is_(True),
         )
         .first()

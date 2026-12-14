@@ -285,6 +285,7 @@ def _query_payments(
 def _permissions_for_company(role: UserRole) -> dict[str, bool]:
     oversight_roles = {
         UserRole.COMPANY_OWNER,
+        UserRole.COMPANY_OWNER_COPY,
         UserRole.COMPANY_ADMIN,
         UserRole.AUDITOR,
         UserRole.COMPLIANCE_OFFICER,

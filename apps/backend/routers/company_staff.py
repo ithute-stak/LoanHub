@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     PLATFORM_ROLES,
     TenantContext,
     assert_branch_scope,
@@ -35,6 +35,7 @@ router = APIRouter(prefix="/company-staff", tags=["Company Staff"])
 
 ALLOWED_STAFF_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.LOAN_OFFICER,
@@ -72,7 +73,9 @@ def staff_or_404(db: Session, staff_id: UUID) -> CompanyStaff:
     return staff
 
 
-def validate_branch(db: Session, company_id: UUID, branch_id: UUID | None) -> None:
+def validate_branch(db: Session, company_id: UUID, branch_id: UUID | None, role: UserRole) -> None:
+    if role == UserRole.COMPANY_OWNER_COPY and branch_id is not None:
+        raise HTTPException(status_code=400, detail="Owner Copy is company-wide. Leave the branch empty.")
     if not branch_id:
         return
     branch = (
@@ -89,7 +92,7 @@ def validate_branch(db: Session, company_id: UUID, branch_id: UUID | None) -> No
 
 def ensure_manageable_target(context: TenantContext, target: CompanyStaff) -> None:
     assert_company_scope(context, target.company_id)
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if (
         not context.is_platform_admin
         and target.role == UserRole.COMPANY_OWNER
@@ -131,7 +134,7 @@ def assign_existing_user(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     company_id = payload.company_id if context.is_platform_admin else context.company_id
     if not company_id:
         raise HTTPException(status_code=400, detail="Company is required")
@@ -139,7 +142,7 @@ def assign_existing_user(
         raise HTTPException(status_code=400, detail="Invalid company staff role")
     if payload.role == UserRole.COMPANY_OWNER and not context.is_platform_admin:
         raise HTTPException(status_code=403, detail="Only the platform administrator can assign another owner")
-    validate_branch(db, company_id, payload.branch_id)
+    validate_branch(db, company_id, payload.branch_id, payload.role)
 
     user = db.query(User).filter(User.id == payload.user_id).first()
     if not user:
@@ -208,14 +211,14 @@ def create_staff_account(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if not context.company_id:
         raise HTTPException(status_code=400, detail="Select a company before creating staff")
     if payload.role not in ALLOWED_STAFF_ROLES:
         raise HTTPException(status_code=400, detail="Invalid company staff role")
     if payload.role == UserRole.COMPANY_OWNER and not context.is_platform_admin:
         raise HTTPException(status_code=403, detail="Only the platform administrator can create another owner")
-    validate_branch(db, context.company_id, payload.branch_id)
+    validate_branch(db, context.company_id, payload.branch_id, payload.role)
     enforce_company_limit(
         db,
         company_id=context.company_id,
@@ -297,7 +300,7 @@ def update_company_staff_user_status(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if not context.company_id:
         raise HTTPException(status_code=400, detail="Select a company before updating staff access")
 
@@ -363,7 +366,7 @@ def update_company_staff(
             raise HTTPException(status_code=403, detail="Only the platform administrator can assign owner role")
 
     branch_id = changes.get("branch_id", staff.branch_id)
-    validate_branch(db, staff.company_id, branch_id)
+    validate_branch(db, staff.company_id, branch_id, new_role or staff.role)
 
     make_primary = changes.get("is_primary") is True
     if make_primary:

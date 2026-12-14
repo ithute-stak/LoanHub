@@ -3,7 +3,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from core.access_control import COMPANY_MANAGEMENT_ROLES, TenantContext, get_user_context
+from core.access_control import guard_company_configuration
+from core.access_control import COMPANY_CONFIGURATION_ROLES, TenantContext, get_user_context
 from database.models.company import LoanCompany
 from database.models.file_sharing import CompanySocialShareSettings
 from database.models.user import User
@@ -28,7 +29,7 @@ def assert_company_scope(context: TenantContext, company_id: UUID, *, manage: bo
         return
     if context.company_id != company_id or not context.staff:
         raise HTTPException(status_code=403, detail="Cross-company access is not allowed")
-    if manage and context.staff.role not in COMPANY_MANAGEMENT_ROLES:
+    if manage and context.staff.role not in COMPANY_CONFIGURATION_ROLES:
         raise HTTPException(status_code=403, detail="Company owner or administrator permission is required")
 
 
@@ -59,6 +60,7 @@ def get_social_sharing_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_or_404(db, company_id)
     assert_company_scope(context, company_id)
     return settings_for(db, company_id)

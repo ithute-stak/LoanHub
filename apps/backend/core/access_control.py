@@ -43,13 +43,17 @@ PLATFORM_SUPPORT_ROLES: set[UserRole] = {
     UserRole.PLATFORM_OPERATIONS,
 }
 
+COMPANY_CONFIGURATION_ROLES = frozenset({UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+
 COMPANY_MANAGEMENT_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
 }
 
 BRANCH_MANAGEMENT_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.OPERATIONS_OFFICER,
@@ -57,6 +61,7 @@ BRANCH_MANAGEMENT_ROLES: set[UserRole] = {
 
 LENDING_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.LOAN_OFFICER,
@@ -65,6 +70,7 @@ LENDING_ROLES: set[UserRole] = {
 
 FINANCE_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.FINANCE_OFFICER,
     UserRole.TREASURY_OFFICER,
@@ -72,6 +78,7 @@ FINANCE_ROLES: set[UserRole] = {
 
 COLLECTIONS_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.COLLECTIONS_OFFICER,
@@ -95,6 +102,7 @@ READ_ONLY_COMPANY_ROLES: set[UserRole] = {
 
 HR_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.HR_MANAGER,
@@ -102,6 +110,7 @@ HR_ROLES: set[UserRole] = {
 
 PERFORMANCE_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.HR_MANAGER,
@@ -111,6 +120,7 @@ PERFORMANCE_ROLES: set[UserRole] = {
 
 TRANSPARENCY_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.COMPLIANCE_OFFICER,
@@ -424,6 +434,12 @@ def get_optional_tenant_context(
         db,
         resolve_tenant_context(db, current_user, x_company_id, x_active_role),
     )
+
+
+def guard_company_configuration(context: TenantContext) -> None:
+    """Additional restriction for configuration handlers with their own role checks."""
+    if context.role == UserRole.COMPANY_OWNER_COPY:
+        raise HTTPException(status_code=403, detail="Owner Copy cannot access company settings")
 
 
 def require_tenant_roles(

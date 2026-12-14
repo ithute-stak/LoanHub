@@ -77,6 +77,7 @@ class UserRole(str, enum.Enum):
     BORROWER = "borrower"
 
     COMPANY_OWNER = "company_owner"
+    COMPANY_OWNER_COPY = "company_owner_copy"
     COMPANY_ADMIN = "company_admin"
     BRANCH_MANAGER = "branch_manager"
     LOAN_OFFICER = "loan_officer"

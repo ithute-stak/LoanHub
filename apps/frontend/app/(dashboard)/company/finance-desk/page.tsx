@@ -252,7 +252,7 @@ export default function FinanceDeskPage() {
         </>}
       </form>
     </CardContent></Card>
-        {cashSession?.status === "open" && (activeRole === "company_owner" || activeRole === "branch_manager") ? (
+        {cashSession?.status === "open" && ((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager") ? (
           <Card className="rounded-2xl border-primary/20 shadow-sm">
             <CardHeader><CardTitle className="flex items-center gap-2"><PlusCircle className="h-5 w-5 text-primary"/> Top up opening cash</CardTitle>
               <p className="text-sm text-muted-foreground">Add physical cash to this branch without changing the original opening count. Every addition is posted to the ledger and included once in expected closing cash.</p>

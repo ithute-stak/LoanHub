@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import TenantContext, get_tenant_context
 from database.models.audit_log import AuditLog
 from database.models.company import LoanCompany
@@ -63,6 +64,7 @@ GOVERNANCE_WRITE_ROLES = {
 }
 
 ROLE_CATALOG = [
+    (UserRole.COMPANY_OWNER_COPY, "Owner Copy", "institution", "Owner operations without company configuration or settings"),
     (UserRole.COMPANY_OWNER, "Institution owner / board representative", "institution", "Ultimate tenant ownership and board accountability"),
     (UserRole.COMPANY_ADMIN, "Institution administrator", "institution", "Tenant configuration, staff access and delegated administration"),
     (UserRole.BRANCH_MANAGER, "Branch manager", "branch", "Branch operations, staff and portfolio oversight"),
@@ -177,6 +179,7 @@ def get_governance_profile(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     selected = _company_id(context, company_id)
     _company(db, selected)
     return _profile(db, selected)

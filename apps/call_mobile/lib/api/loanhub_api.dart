@@ -82,6 +82,7 @@ class LoanHubApi {
 
   static const callingRoles = <String>{
     'company_owner',
+    'company_owner_copy',
     'company_admin',
     'branch_manager',
     'loan_officer',

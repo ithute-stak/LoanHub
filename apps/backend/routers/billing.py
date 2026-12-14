@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     TenantContext,
     get_tenant_context,
     require_platform_admin,
@@ -187,7 +187,7 @@ def subscription_checkout(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if context.is_platform_admin or not context.company_id:
         raise HTTPException(status_code=400, detail="A company context is required")
 
@@ -228,7 +228,7 @@ def cancel_subscription(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     subscription = (
         db.query(CompanySubscription)
         .options(joinedload(CompanySubscription.plan))

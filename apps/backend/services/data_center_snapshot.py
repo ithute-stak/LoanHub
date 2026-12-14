@@ -42,7 +42,7 @@ class SnapshotUnavailable(RuntimeError):
 def require_snapshot_management(grant: BranchGrant) -> None:
     # The payment and staff projections are management-only. Never create a
     # partly visible six-resource projection for a branch-scoped employee.
-    if not grant.company_wide or grant.role not in {"company_owner", "company_admin"}:
+    if not grant.company_wide or grant.role not in {"company_owner", "company_owner_copy", "company_admin"}:
         raise PermissionError("Company management membership required")
 
 

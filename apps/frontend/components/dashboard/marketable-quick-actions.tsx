@@ -1,7 +1,11 @@
+"use client";
+
+import { useTenant } from "@/provider/tenantProvider";
 import Link from "next/link";
 import { BarChart3, FolderOpen, Globe2, Landmark, MessageCircleMore } from "lucide-react";
 
 export function MarketableQuickActions({ base }: { base: "/company" | "/borrower" | "/superadmin" }) {
+    const { activeRole } = useTenant();
     const documentAction = base === "/company"
         ? { label: "Documents", href: "/company/documents", icon: FolderOpen, description: "Manage folders, reports, contracts, receipts and shared records." }
         : { label: base === "/borrower" ? "My files" : "File centre", href: `${base}/files`, icon: FolderOpen, description: "Store and retrieve organised records." };
@@ -10,7 +14,7 @@ export function MarketableQuickActions({ base }: { base: "/company" | "/borrower
         { label: "Secure chat", href: `${base}/chat`, icon: MessageCircleMore, description: "Message authorised users and share documents." },
         documentAction,
         { label: base === "/borrower" ? "My analytics" : "Analytics", href: `${base}/analytics`, icon: BarChart3, description: "Explore trends, portfolio quality and operational insights." },
-        ...(base === "/company" ? [
+        ...(base === "/company" && activeRole !== "company_owner_copy" ? [
             { label: "Public website", href: "/company/website", icon: Globe2, description: "Build and publish your company loan website from live LoanHub data." },
         ] : []),
         ...(base !== "/borrower" ? [

@@ -1,5 +1,6 @@
 "use client";
 
+import { useTenant } from "@/provider/tenantProvider";
 import Link from "next/link";
 import {confirmAppDialog} from "@/lib/app-dialog";
 
@@ -83,6 +84,7 @@ function statusVariant(value: string) {
 }
 
 export default function LelefaManagedCollectionsPage() {
+  const showConfiguration = useTenant().activeRole !== "company_owner_copy";
   const [settings, setSettings] = useState<LelefaCollectionSettings | null>(null);
   const [rules, setRules] = useState<LelefaCollectionRules>(EMPTY_RULES);
   const [enabled, setEnabled] = useState(false);
@@ -251,7 +253,7 @@ export default function LelefaManagedCollectionsPage() {
       <Tabs defaultValue="candidates" className="space-y-5">
         <TabsList className="h-auto flex-wrap">
           <TabsTrigger value="candidates">Select clients</TabsTrigger>
-          <TabsTrigger value="rules">Switch & rules</TabsTrigger>
+          {showConfiguration && <TabsTrigger value="rules">Switch & rules</TabsTrigger>}
           <TabsTrigger value="referrals">Requests & offers</TabsTrigger>
         </TabsList>
 
@@ -290,7 +292,7 @@ export default function LelefaManagedCollectionsPage() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="rules" className="space-y-4">
+        {showConfiguration && <TabsContent value="rules" className="space-y-4">
           <Card>
             <CardHeader><CardTitle className="flex items-center gap-2"><SlidersHorizontal className="h-5 w-5 text-primary" />Managed collections policy</CardTitle><CardDescription>The switch enables the workflow. These rules only identify candidates; they never auto-send borrowers.</CardDescription></CardHeader>
             <CardContent className="space-y-5">
@@ -313,7 +315,7 @@ export default function LelefaManagedCollectionsPage() {
               <div className="flex justify-end"><Button disabled={saving} onClick={() => void saveSettings()}><BadgeCheck className="h-4 w-4" />{saving ? "Saving…" : "Save policy"}</Button></div>
             </CardContent>
           </Card>
-        </TabsContent>
+        </TabsContent>}
 
         <TabsContent value="referrals" className="space-y-4">
           {referrals.map((referral) => {

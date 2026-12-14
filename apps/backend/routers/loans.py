@@ -125,7 +125,7 @@ def submit_rollover_reversal_request(
 ):
     """Maker must initiate a request before a separate checker can decide."""
     require_tenant_roles(context, {
-        UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+        UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN,
         UserRole.FINANCE_OFFICER, UserRole.COMPLIANCE_OFFICER,
     })
     from services.rollover_reversal_request import record_rollover_reversal_request
@@ -151,7 +151,7 @@ def submit_rollover_checker_decision(
 ):
     """Authenticated and tenant-scoped review; never posts financial reversal."""
     require_tenant_roles(context, {
-        UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+        UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN,
         UserRole.FINANCE_OFFICER, UserRole.COMPLIANCE_OFFICER,
     })
     from services.rollover_checker_decision import record_rollover_checker_decision
@@ -173,7 +173,7 @@ def post_final_rollover_transfer(
     """Management-authorized atomic, non-cash receivable transfer."""
     # Fail closed until ledger/subledger and rollback integration tests are complete.
     raise HTTPException(status_code=503, detail="Final installment rollover posting is disabled pending accounting reconciliation and database transaction certification")
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY})
     loan = _tenant_loan_or_404(db, context, loan_id)
     if not loan:
         raise HTTPException(status_code=404, detail="Loan not found")
@@ -198,7 +198,7 @@ def final_rollover_transfer_plan(
     context: TenantContext = Depends(get_tenant_context),
 ):
     """Validate a signed rollover and show a balanced transfer, without posting."""
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     loan = _tenant_loan_or_404(db, context, loan_id)
     # Parent-to-child rollover must be unique: even the planning endpoint
     # rejects parents that already have a linked facility.
@@ -236,7 +236,7 @@ def preview_final_balance_rollover(
     context: TenantContext = Depends(get_tenant_context),
 ):
     """Read-only proposal for a separately approved child facility."""
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     loan = _tenant_loan_or_404(db, context, loan_id)
     from services.final_installment_rollover_preview import preview_final_installment_rollover
     return preview_final_installment_rollover(loan, installment_id)
@@ -250,7 +250,7 @@ def carry_installment_balance(
     context: TenantContext = Depends(get_tenant_context),
 ):
     """Management-authorised transfer of a partial-payment remainder to the next due date."""
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     loan = (
         db.query(ClientCompanyLoan)
         .filter(ClientCompanyLoan.id == loan_id, ClientCompanyLoan.company_id == context.company_id)
@@ -277,7 +277,7 @@ def get_last_repayment_for_reversal(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     loan = loan_or_404(db, loan_id)
     assert_tenant_loan(context, loan)
     from services.loan_last_payment_reversal import latest_repayment
@@ -291,7 +291,7 @@ def reverse_last_loan_payment(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     loan = loan_or_404(db, loan_id)
     assert_tenant_loan(context, loan)
     from services.loan_last_payment_reversal import reverse_latest_cash_repayment
@@ -505,7 +505,7 @@ def collect_cash_repayment(
         idempotency_key=payload.idempotency_key,
         payment_date=effective_payment_date,
         backdated_by_company_owner=(
-            context.role == UserRole.COMPANY_OWNER
+            context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}
             and effective_payment_date < current_payment_date()
         ),
     )
@@ -694,7 +694,7 @@ def preview_loan_interest_correction(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY})
     loan = _tenant_loan_or_404(db, context, loan_id)
     return _loan_rate_correction_quote(db, loan, proposed_rate)
 
@@ -706,7 +706,7 @@ def apply_loan_interest_correction(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY})
     if not payload.confirm:
         raise HTTPException(status_code=422, detail="Explicit amendment confirmation is required")
     loan = _tenant_loan_or_404(db, context, loan_id)
@@ -791,7 +791,7 @@ def pay_installment(
         idempotency_key=payload.idempotency_key,
         payment_date=effective_payment_date,
         backdated_by_company_owner=(
-            context.role == UserRole.COMPANY_OWNER
+            context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}
             and effective_payment_date < current_payment_date()
         ),
     )
@@ -1507,7 +1507,7 @@ def disbursement_integrity_preview(
     }
     drift = set(report.get("drift") or [])
     owner_override_available = bool(
-        context.role == UserRole.COMPANY_OWNER
+        context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}
         and not report.get("passed")
         and drift
         and drift.issubset(allowed_override_drift)
@@ -1550,7 +1550,7 @@ def cancel_approved_undisbursed_loan(
     A signed agreement requires a separate mutual termination record; cancellation
     does not erase original signatures, PDF, installments or underwriting evidence.
     """
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN})
     if not payload.confirm_no_disbursement:
         raise HTTPException(status_code=422, detail="Confirm that no money has been paid out")
     if len(payload.reason.strip()) < 12 or len(payload.signed_termination_reference.strip()) < 5:
@@ -1656,7 +1656,7 @@ def cash_disburse_loan(
     owner_override_verified = False
     override_reason: str | None = None
 
-    if context.role == UserRole.COMPANY_OWNER and payload.payment_method == PaymentMethod.CASH:
+    if context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY} and payload.payment_method == PaymentMethod.CASH:
         preview = preview_loan_disbursement_integrity(db, loan)
         allowed_override_drift = {
             "Credit Committee clearance is missing for this loan",

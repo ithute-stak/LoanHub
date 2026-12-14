@@ -328,7 +328,7 @@ export default function CompanyLoansPage() {
                     expenseManagementApi.paymentMethods(),
                     listCompanyClients(undefined, { refresh: forceRefresh }),
                     (canManageContracts || canDisburse) ? originationApi.getPolicy() : Promise.resolve(null),
-                    activeRole === "company_owner" || activeRole === "branch_manager"
+                    (activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager"
                         ? originationApi.listApplications()
                         : Promise.resolve([]),
                 ]);
@@ -446,7 +446,7 @@ export default function CompanyLoansPage() {
 
     const signedContractRequired = originationPolicy?.require_signed_contract ?? true;
     const ownerOverrideEligible = Boolean(
-        activeRole === "company_owner"
+        (activeRole === "company_owner" || activeRole === "company_owner_copy")
         && evidence.payment_method === "cash"
         && disbursementIntegrity?.owner_override_available
         && !disbursementIntegrity?.passed
@@ -1581,12 +1581,12 @@ export default function CompanyLoansPage() {
                                                                     Pay installment
                                                                 </Button>
                                                             ) : null}
-                                                            {(activeRole === "company_owner" || activeRole === "company_admin") && repaymentLoan && Number(item.paid_amount) > 0 && installmentOutstanding(item) > 0 && selectedLoan?.installments?.some((next) => !next.is_superseded && next.installment_number > item.installment_number && next.status !== "paid" && next.status !== "waived") ? (
+                                                            {((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "company_admin") && repaymentLoan && Number(item.paid_amount) > 0 && installmentOutstanding(item) > 0 && selectedLoan?.installments?.some((next) => !next.is_superseded && next.installment_number > item.installment_number && next.status !== "paid" && next.status !== "waived") ? (
                                                                 <Button type="button" size="sm" variant="outline" title="Management-approved transfer of the remaining balance to the next installment" onClick={() => void carryForwardInstallment(item)}>
                                                                     Carry balance forward
                                                                 </Button>
                                                             ) : null}
-                                                            {(activeRole === "company_owner" || activeRole === "company_admin") && repaymentLoan && Number(item.paid_amount) > 0 && installmentOutstanding(item) > 0 && selectedLoan?.installments?.filter((row) => !row.is_superseded).at(-1)?.id === item.id ? (
+                                                            {((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "company_admin") && repaymentLoan && Number(item.paid_amount) > 0 && installmentOutstanding(item) > 0 && selectedLoan?.installments?.filter((row) => !row.is_superseded).at(-1)?.id === item.id ? (
                                                                 <Button type="button" size="sm" variant="outline" onClick={() => void previewFinalRollover(item)} title="Preview an approved linked rollover facility without creating credit">
                                                                     Preview final rollover
                                                                 </Button>
@@ -1621,7 +1621,7 @@ export default function CompanyLoansPage() {
                             </div>
                         </>
                     ) : null}
-                    {selectedLoan && activeRole === "company_owner" ? <Button type="button" variant="outline" onClick={() => { setScheduleOpen(false); setCorrectionOpen(true); setCorrectionRate(String(selectedLoan.interest_rate)); setCorrectionQuote(null); setCorrectionConfirmed(false); }}>Correct loan interest rate</Button> : null}
+                    {selectedLoan && (activeRole === "company_owner" || activeRole === "company_owner_copy") ? <Button type="button" variant="outline" onClick={() => { setScheduleOpen(false); setCorrectionOpen(true); setCorrectionRate(String(selectedLoan.interest_rate)); setCorrectionQuote(null); setCorrectionConfirmed(false); }}>Correct loan interest rate</Button> : null}
                     {selectedLoan ? <LoanActivityPanel loanId={selectedLoan.id}/> : null}
                     <DialogFooter className="mx-0 mb-0 flex-wrap">
                         <Button variant="outline" onClick={() => setScheduleOpen(false)}>Close</Button>
@@ -1632,7 +1632,7 @@ export default function CompanyLoansPage() {
                                 Print PDF
                             </Button>
                         ) : null}
-                        {selectedLoan && ["company_owner", "company_admin"].includes(activeRole ?? "") && selectedLoan.status === "approved" && !selectedLoan.disbursed_at ? (
+                        {selectedLoan && ["company_owner", "company_owner_copy", "company_admin"].includes(activeRole ?? "") && selectedLoan.status === "approved" && !selectedLoan.disbursed_at ? (
                             <Button type="button" variant="outline" className="border-destructive/40 text-destructive" onClick={() => {
                                 setCancelLoanReason("");
                                 setCancelLoanReference("");
@@ -1662,7 +1662,7 @@ export default function CompanyLoansPage() {
                                 Top-up {item.status}: {item.application_reference}
                             </Button>
                         ))}
-                        {selectedLoan && (activeRole === "company_owner" || activeRole === "branch_manager") && ["active", "defaulted"].includes(selectedLoan.status) ? (
+                        {selectedLoan && ((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager") && ["active", "defaulted"].includes(selectedLoan.status) ? (
                             <Button onClick={() => {
                                 const existing = pendingTopUps.find((item) => item.parent_loan_id === selectedLoan.id);
                                 setScheduleOpen(false);

@@ -105,7 +105,7 @@ def _company_owner_user_ids(db: Session, company_id: UUID) -> list[UUID]:
             .join(User, User.id == CompanyStaff.user_id)
             .filter(
                 CompanyStaff.company_id == company_id,
-                CompanyStaff.role == UserRole.COMPANY_OWNER,
+                CompanyStaff.role.in_([UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY]),
                 CompanyStaff.is_active.is_(True),
                 User.is_active.is_(True),
             )
@@ -426,6 +426,7 @@ def approve_as_company_owner(
     *,
     row: CompanyClientIdentityChangeRequest,
     owner_user_id: UUID,
+    actor_role: UserRole = UserRole.COMPANY_OWNER,
 ) -> CompanyClientIdentityChangeRequest:
     if expire_request_if_needed(row) or row.status != PENDING_STATUS:
         raise HTTPException(status_code=409, detail="This National ID change request is no longer pending")
@@ -434,7 +435,7 @@ def approve_as_company_owner(
         .filter(
             CompanyStaff.company_id == row.company_id,
             CompanyStaff.user_id == owner_user_id,
-            CompanyStaff.role == UserRole.COMPANY_OWNER,
+            CompanyStaff.role.in_([UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY]),
             CompanyStaff.is_active.is_(True),
         )
         .first()
@@ -448,7 +449,7 @@ def approve_as_company_owner(
             db,
             row=row,
             user_id=owner_user_id,
-            actor_role=UserRole.COMPANY_OWNER.value,
+            actor_role=actor_role.value,
             action="borrower.identity_change.company_owner_approved",
             description="A company owner approved the proposed National ID change.",
         )

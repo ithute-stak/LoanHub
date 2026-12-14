@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES, LENDING_ROLES, TenantContext,
+    COMPANY_CONFIGURATION_ROLES, LENDING_ROLES, TenantContext,
     get_tenant_context, require_tenant_roles,
 )
 from database.models.company_staff import CompanyStaff
@@ -84,7 +84,7 @@ def assign_operator(
     ctx: TenantContext = Depends(get_tenant_context),
 ):
     response.headers["Cache-Control"] = "no-store"
-    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(ctx, COMPANY_CONFIGURATION_ROLES)
     _approved_pc(db, ctx, workstation_id)
     _eligible_staff(db, ctx, payload.employee_user_id)
     existing = db.query(WacomWorkstationOperator).filter(
@@ -120,7 +120,7 @@ def list_operators(
     ctx: TenantContext = Depends(get_tenant_context),
 ):
     response.headers["Cache-Control"] = "no-store"
-    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(ctx, COMPANY_CONFIGURATION_ROLES)
     _approved_pc(db, ctx, workstation_id)
     rows = db.query(WacomWorkstationOperator).filter(
         WacomWorkstationOperator.company_id == ctx.company_id,
@@ -139,7 +139,7 @@ def revoke_operator(
     ctx: TenantContext = Depends(get_tenant_context),
 ):
     response.headers["Cache-Control"] = "no-store"
-    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(ctx, COMPANY_CONFIGURATION_ROLES)
     row = db.query(WacomWorkstationOperator).filter(
         WacomWorkstationOperator.company_id == ctx.company_id,
         WacomWorkstationOperator.workstation_id == workstation_id,

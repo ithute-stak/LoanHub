@@ -167,7 +167,7 @@ export default function LoanDecisionCentrePage() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            {workspace?.application.application_type === "top_up" && workspace.application.status === "draft" && (activeRole === "company_owner" || activeRole === "branch_manager") ? (
+            {workspace?.application.application_type === "top_up" && workspace.application.status === "draft" && ((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager") ? (
               <Button variant="outline" onClick={() => void refreshTopUpDraft()} disabled={refreshingTopUp}>
                 <Calculator className="h-4 w-4"/>{refreshingTopUp ? "Recalculating..." : "Refresh top-up amount and dates"}
               </Button>
@@ -189,7 +189,7 @@ export default function LoanDecisionCentrePage() {
         </div>
       </section>
 
-      {application.application_type === "top_up" && activeRole === "company_owner" ? (
+      {application.application_type === "top_up" && (activeRole === "company_owner" || activeRole === "company_owner_copy") ? (
         <Card className="rounded-3xl border-primary/30">
           <CardHeader>
             <CardTitle>Company owner · Quick top-up workflow</CardTitle>

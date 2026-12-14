@@ -113,6 +113,7 @@ def allowed_directory_ids(db: Session, context: TenantContext) -> set[UUID]:
                 CompanyStaff.is_active.is_(True),
                 CompanyStaff.role.in_({
                     UserRole.COMPANY_OWNER,
+                    UserRole.COMPANY_OWNER_COPY,
                     UserRole.COMPANY_ADMIN,
                     UserRole.BRANCH_MANAGER,
                     UserRole.LOAN_OFFICER,

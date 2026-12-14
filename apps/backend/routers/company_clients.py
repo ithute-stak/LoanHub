@@ -315,7 +315,7 @@ def _profile_permissions(context: TenantContext) -> CompanyClientProfilePermissi
         can_edit_banking=role in LENDING_ROLES,
         can_edit_account_status=role in COMPANY_MANAGEMENT_ROLES,
         can_request_national_id_change=role in LENDING_ROLES,
-        can_approve_national_id_change=role == UserRole.COMPANY_OWNER,
+        can_approve_national_id_change=role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY},
     )
 
 
@@ -703,7 +703,7 @@ def _client_query(db: Session, context: TenantContext):
         )
         .filter(CompanyBorrowerAccount.company_id == context.company_id)
     )
-    if context.branch_id and context.role.value not in {"company_owner", "company_admin"}:
+    if context.branch_id and context.role.value not in {"company_owner", "company_owner_copy", "company_admin"}:
         query = query.filter(CompanyBorrowerAccount.branch_id == context.branch_id)
     return query
 
@@ -737,7 +737,7 @@ def list_company_clients(
     if status_filter:
         query = query.filter(CompanyBorrowerAccount.status == status_filter)
     if branch_id:
-        if context.branch_id and context.role.value not in {"company_owner", "company_admin"}:
+        if context.branch_id and context.role.value not in {"company_owner", "company_owner_copy", "company_admin"}:
             assert_branch_scope(context, branch_id)
         query = query.filter(CompanyBorrowerAccount.branch_id == branch_id)
     if search:
@@ -938,7 +938,7 @@ def list_company_client_case_records(
         )
         .filter(CompanyClientCaseEntry.company_id == context.company_id)
     )
-    if context.branch_id and context.role.value not in {"company_owner", "company_admin"}:
+    if context.branch_id and context.role.value not in {"company_owner", "company_owner_copy", "company_admin"}:
         query = query.filter(CompanyClientCaseEntry.branch_id == context.branch_id)
 
     entries = query.order_by(CompanyClientCaseEntry.created_at.desc()).limit(limit).all()
@@ -1908,7 +1908,7 @@ def decide_company_client_national_id_change_as_owner(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY})
     account = company_client_or_404(db, account_id=account_id, company_id=context.company_id)
     assert_branch_scope(context, account.branch_id)
     row = (
@@ -1924,13 +1924,13 @@ def decide_company_client_national_id_change_as_owner(
     if row is None:
         raise HTTPException(status_code=404, detail="National ID change request not found")
     if payload.approve:
-        approve_as_company_owner(db, row=row, owner_user_id=context.user.id)
+        approve_as_company_owner(db, row=row, owner_user_id=context.user.id, actor_role=context.role)
     else:
         reject_identity_change_request(
             db,
             row=row,
             user_id=context.user.id,
-            actor_role=UserRole.COMPANY_OWNER.value,
+            actor_role=context.role.value,
             reason=payload.reason,
         )
     db.commit()

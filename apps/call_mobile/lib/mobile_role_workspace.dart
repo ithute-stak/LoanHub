@@ -327,7 +327,7 @@ class MobileRoleDefinition {
 
   static MobileRoleDefinition forRole(String value) {
     final role = value.trim().toLowerCase();
-    if (const {'company_owner', 'owner', 'company_admin', 'admin'}
+    if (const {'company_owner', 'company_owner_copy', 'owner', 'company_admin', 'admin'}
         .contains(role)) {
       return const MobileRoleDefinition(
         title: 'Company leadership',
@@ -586,6 +586,7 @@ class MobileRoleDefinition {
 bool _hasPortableOperations(String role) {
   return const {
     'company_owner',
+    'company_owner_copy',
     'owner',
     'company_admin',
     'admin',

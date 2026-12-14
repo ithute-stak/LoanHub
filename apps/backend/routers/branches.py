@@ -3,9 +3,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     BRANCH_MANAGEMENT_ROLES,
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     TenantContext,
     assert_branch_scope,
     assert_company_scope,
@@ -83,7 +84,7 @@ def create_branch(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     company_id = payload.company_id if context.is_platform_admin else context.company_id
     if not company_id or not company_exists(db, company_id):
         raise HTTPException(status_code=404, detail="Company not found")
@@ -132,6 +133,7 @@ def update_branch(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     branch = branch_or_404(db, branch_id)
     assert_company_scope(context, branch.company_id)
     assert_branch_scope(context, branch.id)
@@ -171,7 +173,7 @@ def delete_branch(
 ):
     branch = branch_or_404(db, branch_id)
     assert_company_scope(context, branch.company_id)
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
 
     assigned_staff = (
         db.query(CompanyStaff.id)
@@ -196,7 +198,7 @@ def activate_branch(
 ):
     branch = branch_or_404(db, branch_id)
     assert_company_scope(context, branch.company_id)
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     branch.is_active = True
     db.commit()
     db.refresh(branch)
@@ -211,7 +213,7 @@ def deactivate_branch(
 ):
     branch = branch_or_404(db, branch_id)
     assert_company_scope(context, branch.company_id)
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     if branch.is_headquarters:
         raise HTTPException(status_code=409, detail="Choose another headquarters branch before deactivating this branch")
     branch.is_active = False

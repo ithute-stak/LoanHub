@@ -64,7 +64,7 @@ export function LoanHubDataCenterBridge() {
     useEffect(() => {
         if (!LOANHUB_DATA_CENTER_ENABLED || !authInitialized || !authenticated ||
             !accessToken || !connected || !userId || !activeCompanyId ||
-            (role !== "company_owner" && role !== "company_admin")) {
+            (role !== "company_owner" && role !== "company_owner_copy" && role !== "company_admin")) {
             return;
         }
 

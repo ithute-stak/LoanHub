@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import COMPANY_MANAGEMENT_ROLES, TenantContext, get_user_context
 from database.config.config import settings
 from database.models.borrower import Borrower
@@ -68,7 +69,7 @@ CALL_HOLD_ROLES: set[UserRole] = COMPANY_MANAGEMENT_ROLES | {
     UserRole.COMPLIANCE_OFFICER,
     UserRole.AUDITOR,
 }
-CALL_DELETE_ROLES: set[UserRole] = {UserRole.COMPANY_OWNER}
+CALL_DELETE_ROLES: set[UserRole] = {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}
 ALL_CALL_ROLES = CALL_AGENT_ROLES | CALL_REVIEW_ROLES
 ACTIVE_CALL_STATUSES = {"started", "ringing", "answered"}
 
@@ -972,6 +973,7 @@ def update_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_id = _company_id(context, COMPANY_MANAGEMENT_ROLES)
     policy = get_or_create_policy(db, company_id)
     for field, value in payload.model_dump().items():

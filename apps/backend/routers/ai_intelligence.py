@@ -22,6 +22,7 @@ from services.ai_intelligence_service import (
 router = APIRouter(prefix="/ai-intelligence", tags=["AI Intelligence"])
 AI_RUN_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.RISK_MANAGER,

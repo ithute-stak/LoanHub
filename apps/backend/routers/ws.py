@@ -28,6 +28,7 @@ router = APIRouter(prefix='/ws', tags=['WebSockets'])
 
 COMPANY_WIDE_REALTIME_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
 }
 

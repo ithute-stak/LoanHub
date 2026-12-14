@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COMPANY_MANAGEMENT_ROLES, LENDING_ROLES, TenantContext,
     get_user_context, require_tenant_roles,
@@ -65,6 +66,7 @@ def register_wacom_workstation(
     context: TenantContext = Depends(get_user_context),
 ):
     """An authenticated operator proposes a key; enrollment is not yet trusted."""
+    guard_company_configuration(context)
     require_tenant_roles(context, LENDING_ROLES | COMPANY_MANAGEMENT_ROLES)
     response.headers["Cache-Control"] = "no-store"
     if context.company_id is None:
@@ -97,6 +99,7 @@ def approve_wacom_workstation(
     context: TenantContext = Depends(get_user_context),
 ):
     """Manager approval cannot be performed by the original registrant."""
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     response.headers["Cache-Control"] = "no-store"
     row = _scoped_enrollment(db, context, enrollment_id)
@@ -123,6 +126,7 @@ def revoke_wacom_workstation(
     context: TenantContext = Depends(get_user_context),
 ):
     """Revocation is permanent for the current enrollment and public key."""
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     response.headers["Cache-Control"] = "no-store"
     row = _scoped_enrollment(db, context, enrollment_id)

@@ -14,7 +14,7 @@ from database.models.person import Person
 from database.session import get_db
 
 router = APIRouter(prefix="/integrations/attendance", tags=["Attendance Integration"])
-ROLES = {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN, UserRole.BRANCH_MANAGER,
+ROLES = {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN, UserRole.BRANCH_MANAGER,
          UserRole.LOAN_OFFICER, UserRole.CREDIT_ANALYST}
 
 
@@ -70,7 +70,7 @@ def employees(response: Response, company_id: UUID,
         if len(active_memberships) != 1:
             continue
         role, primary = active_memberships[0]
-        if role not in ROLES or (primary is not True and role != UserRole.COMPANY_OWNER):
+        if role not in ROLES or (primary is not True and role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}):
             continue
         result.append({"company_id": str(company_id), "employee_id": str(uid),
                        "role": role.value, "active": True})

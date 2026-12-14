@@ -167,7 +167,7 @@ def list_offers_by_request(
         context = resolve_tenant_context(db, current_user, x_company_id, x_active_role)
         require_tenant_roles(context, LENDING_ROLES)
         query = query.filter(LoanOffer.company_id == context.company_id)
-        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
             query = query.filter(LoanOffer.branch_id == context.branch_id)
 
     return query.order_by(LoanOffer.created_at.desc()).offset(skip).limit(limit).all()

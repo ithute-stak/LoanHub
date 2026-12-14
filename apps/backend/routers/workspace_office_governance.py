@@ -78,7 +78,7 @@ def _is_company_owner(context: TenantContext) -> bool:
     return bool(
         context.company_id
         and context.staff
-        and context.role == UserRole.COMPANY_OWNER
+        and context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}
     )
 
 

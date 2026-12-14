@@ -663,7 +663,7 @@ def staff_company_context(
         or str(claims.get("user_id")) != str(current_user.id)
     ):
         raise HTTPException(status_code=401, detail="Active local staff session required")
-    roles = {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+    roles = {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN,
              UserRole.BRANCH_MANAGER, UserRole.LOAN_OFFICER, UserRole.CREDIT_ANALYST}
     if (
         current_user.is_active is not True
@@ -697,7 +697,7 @@ def staff_company_context(
             CompanyBranch.is_active.is_(True),
         ).first():
             raise HTTPException(status_code=403, detail="Branch not eligible")
-    elif membership.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+    elif membership.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
         raise HTTPException(status_code=403, detail="Branch required")
     return JSONResponse(
         {"user_id": str(current_user.id), "company_id": str(company_id),

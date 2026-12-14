@@ -53,7 +53,8 @@ export default function OriginationDashboardPage() {
   const scopeKey = [userId, activeCompanyId, activeBranchId, activeRole].join(":");
   const requestSequence = useRef(0);
   const [loadedScope, setLoadedScope] = useState<string | null>(null);
-  const isCompanyOwner = activeRole === "company_owner";
+  const showConfiguration = activeRole !== "company_owner_copy";
+  const isCompanyOwner = (activeRole === "company_owner" || activeRole === "company_owner_copy");
   const [applications, setApplications] = useState<OriginationApplication[]>([]);
   const [policy, setPolicy] = useState<OriginationPolicy | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationConfiguration[]>([]);
@@ -77,7 +78,7 @@ export default function OriginationDashboardPage() {
       const [applicationRows, policyRow, integrationRows] = await Promise.all([
         originationApi.listApplications({ refresh }),
         originationApi.getPolicy({ refresh }),
-        originationApi.listIntegrations({ refresh }),
+        showConfiguration ? originationApi.listIntegrations({ refresh }) : [],
       ]);
       if (sequence !== requestSequence.current) return;
       setApplications(applicationRows);
@@ -96,7 +97,7 @@ export default function OriginationDashboardPage() {
     } finally {
       if (sequence === requestSequence.current) setLoading(false);
     }
-  }, [scopeKey]);
+  }, [scopeKey, showConfiguration]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -204,8 +205,8 @@ export default function OriginationDashboardPage() {
           </div>
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => void load(true)}><RefreshCcw className="h-4 w-4" />Refresh</Button>
-            <Button variant="outline" onClick={() => setPolicyOpen(true)}><Settings2 className="h-4 w-4" />Lending policy</Button>
-            <Button variant="outline" onClick={() => setIntegrationOpen(true)}><PlugZap className="h-4 w-4" />Integrations</Button>
+            {showConfiguration && <><Button variant="outline" onClick={() => setPolicyOpen(true)}><Settings2 className="h-4 w-4" />Lending policy</Button>
+            <Button variant="outline" onClick={() => setIntegrationOpen(true)}><PlugZap className="h-4 w-4" />Integrations</Button></>}
             <Button asChild><Link href="/company/clients"><UserRoundSearch className="h-4 w-4" />Select borrower</Link></Button>
           </div>
         </div>
@@ -237,7 +238,7 @@ export default function OriginationDashboardPage() {
                     <TableCell><StatusBadge value={application.kyc_status ?? "not started"} /></TableCell>
                     
                     <TableCell><StatusBadge value={application.status} /></TableCell>
-                    <TableCell className="text-right"><div className="flex flex-wrap justify-end gap-2">{isCompanyOwner && application.application_type === "top_up" && application.top_up_exception_requested && !application.top_up_exception_approved ? <Button size="sm" variant="secondary" onClick={() => { setExceptionApplication(application); setExceptionReason(application.top_up_exception_reason ?? ""); }}>Approve exception</Button> : null}{(activeRole === "company_owner" || activeRole === "branch_manager") && application.application_type === "top_up" && application.status === "draft" ? <Button size="sm" variant="destructive" onClick={() => setDeleteTopUp(application)}><Trash2 className="mr-1 h-3.5 w-3.5" />Delete</Button> : null}<Button size="sm" variant="outline" asChild><Link href={`/company/origination/decision-centre/${application.id}`}>Decision centre</Link></Button><Button size="sm" asChild><Link href={`/company/origination/new?application=${application.id}`}>Open step form</Link></Button></div></TableCell>
+                    <TableCell className="text-right"><div className="flex flex-wrap justify-end gap-2">{isCompanyOwner && application.application_type === "top_up" && application.top_up_exception_requested && !application.top_up_exception_approved ? <Button size="sm" variant="secondary" onClick={() => { setExceptionApplication(application); setExceptionReason(application.top_up_exception_reason ?? ""); }}>Approve exception</Button> : null}{((activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "branch_manager") && application.application_type === "top_up" && application.status === "draft" ? <Button size="sm" variant="destructive" onClick={() => setDeleteTopUp(application)}><Trash2 className="mr-1 h-3.5 w-3.5" />Delete</Button> : null}<Button size="sm" variant="outline" asChild><Link href={`/company/origination/decision-centre/${application.id}`}>Decision centre</Link></Button><Button size="sm" asChild><Link href={`/company/origination/new?application=${application.id}`}>Open step form</Link></Button></div></TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -269,7 +270,7 @@ export default function OriginationDashboardPage() {
         </div>
       </div>
 
-      <CustomDialog open={policyOpen} onOpenChange={setPolicyOpen} title="Lending and duplicate-loan policy" description="Company management controls independent lending, KYC and top-up rules." contentClassName="sm:max-w-5xl">
+      <CustomDialog open={showConfiguration && policyOpen} onOpenChange={setPolicyOpen} title="Lending and duplicate-loan policy" description="Company management controls independent lending, KYC and top-up rules." contentClassName="sm:max-w-5xl">
         {policyForm ? (
           <form onSubmit={savePolicy} className="space-y-6 p-6 sm:p-8">
             <Alert><ShieldCheck className="h-4 w-4" /><AlertTitle>Safe default</AlertTitle><AlertDescription>Concurrent active loans are blocked unless management explicitly changes the policy.</AlertDescription></Alert>
@@ -315,7 +316,7 @@ export default function OriginationDashboardPage() {
         </form>
       </CustomDialog>
 
-      <CustomDialog open={integrationOpen} onOpenChange={setIntegrationOpen} title="Optional enterprise integrations" description="The core LoanHub workflow remains usable in cash/manual mode. Do not enable a provider before commercial approval and UAT.">
+      <CustomDialog open={showConfiguration && integrationOpen} onOpenChange={setIntegrationOpen} title="Optional enterprise integrations" description="The core LoanHub workflow remains usable in cash/manual mode. Do not enable a provider before commercial approval and UAT.">
         <form onSubmit={saveIntegration} className="space-y-6 p-6 sm:p-8">
           <Tabs value={integrationProvider} onValueChange={setIntegrationProvider}>
             <TabsList className="grid h-auto grid-cols-2 gap-2 bg-muted/50 p-2 sm:grid-cols-3">

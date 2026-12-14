@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COLLECTIONS_ROLES,
     COMPANY_MANAGEMENT_ROLES,
@@ -935,6 +936,7 @@ def create_decision_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_id = require_roles(context, COMPANY_MANAGEMENT_ROLES | {UserRole.RISK_MANAGER, UserRole.COMPLIANCE_OFFICER})
     if payload.status == "active":
         db.query(CreditDecisionPolicy).filter(
@@ -1015,6 +1017,7 @@ def create_workflow_template(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_id = require_roles(context, COMPANY_MANAGEMENT_ROLES | {UserRole.RISK_MANAGER, UserRole.COMPLIANCE_OFFICER})
     if not payload.steps:
         raise HTTPException(status_code=422, detail="A workflow must contain at least one step")

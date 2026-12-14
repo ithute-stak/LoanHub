@@ -23,6 +23,7 @@ from services.portfolio_risk_service import (
 router = APIRouter(prefix="/portfolio-risk", tags=["Portfolio Risk Intelligence"])
 SNAPSHOT_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.RISK_MANAGER,

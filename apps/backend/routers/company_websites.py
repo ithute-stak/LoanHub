@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from core.access_control import COMPANY_MANAGEMENT_ROLES, TenantContext, get_user_context
+from core.access_control import COMPANY_CONFIGURATION_ROLES, TenantContext, get_user_context
 from database.models.company import LoanCompany
 from database.models.company_website import CompanyWebsiteProfile
 from database.models.enums import CompanyStatus
@@ -58,7 +58,7 @@ class CompanyWebsiteReadinessRead(BaseModel):
 def _require_company_manager(context: TenantContext) -> None:
     if not context.company_id or not context.company:
         raise HTTPException(status_code=403, detail="Select a loan company first")
-    if context.role not in COMPANY_MANAGEMENT_ROLES:
+    if context.role not in COMPANY_CONFIGURATION_ROLES:
         raise HTTPException(status_code=403, detail="Only company owners and administrators can customise the public website")
 
 

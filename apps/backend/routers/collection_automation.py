@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COLLECTIONS_ROLES,
     COMPANY_MANAGEMENT_ROLES,
@@ -177,6 +178,7 @@ def put_collections_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     _scope(context)
     require_tenant_roles(context, ACTION_ROLES)
     return _policy_payload(update_policy(db, context, payload.strategy))

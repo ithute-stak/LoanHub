@@ -262,7 +262,12 @@ def test_company_owner_cash_override_is_strictly_scoped_and_audited():
     assert "payment_method == PaymentMethod.CASH" in loan_service
     assert '"owner_committee_override": owner_override_verified' in loan_service
 
-    assert "context.role == UserRole.COMPANY_OWNER and payload.payment_method == PaymentMethod.CASH" in loans_router
+    assert (
+        "context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY} "
+        "and payload.payment_method == PaymentMethod.CASH"
+    ) in loans_router
+    override_audit = loans_router.split('action="loan.disbursement_owner_committee_override"', 1)[1]
+    assert "actor_role=context.role.value" in override_audit.split('status="success"', 1)[0]
     assert '"automatic_role_detection": True' in loans_router
     assert 'action="loan.disbursement_owner_committee_override"' in loans_router
     assert 'severity="critical"' in loans_router

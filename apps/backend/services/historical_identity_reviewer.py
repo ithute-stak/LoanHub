@@ -48,7 +48,7 @@ def require_historical_reviewer(
     ):
         raise denied
     if staff.role not in {
-        UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+        UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN,
         UserRole.COMPLIANCE_OFFICER, UserRole.DATA_PROTECTION_OFFICER,
         UserRole.AUDITOR,
     }:
