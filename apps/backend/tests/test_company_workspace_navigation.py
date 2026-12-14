@@ -102,7 +102,7 @@ def test_owner_consolidated_statement_uses_existing_tenant_scoped_treasury_api()
     )[1].split("}", 1)[0]
     assert 'href: "/company/reports/branch-financial-statement"' in mobile
     assert 'expenseManagementApi.dashboard(businessDate)' in source
-    assert 'activeRole === "company_owner" || activeRole === "company_admin"' in source
+    assert '(activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "company_admin"' in source
     assert "expenseManagementApi.dashboard(businessDate, " not in source
     assert "declared_closing_balance === null" in source
     assert "window.print()" in source
