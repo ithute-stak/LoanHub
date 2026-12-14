@@ -61,6 +61,7 @@ NON_ACTIONABLE_UPDATE_FIELDS: dict[str, set[str]] = {
 
 MANAGEMENT_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
 }
 

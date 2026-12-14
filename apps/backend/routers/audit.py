@@ -89,6 +89,7 @@ def list_audit_events(
         query = query.filter(AuditLog.company_id == context.company_id)
         if context.branch_id and context.role not in {
             UserRole.COMPANY_OWNER,
+            UserRole.COMPANY_OWNER_COPY,
             UserRole.COMPANY_ADMIN,
             UserRole.AUDITOR,
             UserRole.COMPLIANCE_OFFICER,

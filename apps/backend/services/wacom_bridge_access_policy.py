@@ -51,7 +51,7 @@ def decide_bridge_access(facts: BridgeFacts) -> BridgeAccess:
     )):
         return BridgeAccess.DENY
 
-    if facts.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+    if facts.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
         return BridgeAccess.COMPANY_SETUP
 
     if (

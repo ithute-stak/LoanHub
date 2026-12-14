@@ -10,6 +10,7 @@ export type UserRole =
     | "platform_compliance"
     | "borrower"
     | "company_owner"
+    | "company_owner_copy"
     | "company_admin"
     | "branch_manager"
     | "loan_officer"
@@ -96,6 +97,7 @@ export function isPlatformRole(role: UserRole | null | undefined): boolean {
 
 export const COMPANY_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "loan_officer",
@@ -117,13 +119,20 @@ export const COMPANY_ROLES: readonly UserRole[] = [
     "information_security_officer",
 ] as const;
 
+export const COMPANY_CONFIGURATION_ROLES: readonly UserRole[] = [
+    "company_owner",
+    "company_admin",
+] as const;
+
 export const COMPANY_MANAGEMENT_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
 ] as const;
 
 export const LENDING_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "loan_officer",
@@ -132,6 +141,7 @@ export const LENDING_ROLES: readonly UserRole[] = [
 
 export const DIRECT_APPLICATION_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "loan_officer",
@@ -146,6 +156,7 @@ export const DIRECT_APPLICATION_ROLES: readonly UserRole[] = [
 
 export const FINANCE_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "finance_officer",
     "treasury_officer",
@@ -153,6 +164,7 @@ export const FINANCE_ROLES: readonly UserRole[] = [
 
 export const COLLECTIONS_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "collections_officer",
@@ -163,6 +175,7 @@ export const CASHIER_ROLES: readonly UserRole[] = Array.from(new Set([...FINANCE
 
 export const HR_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "hr_manager",
@@ -170,6 +183,7 @@ export const HR_ROLES: readonly UserRole[] = [
 
 export const PERFORMANCE_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "hr_manager",
@@ -179,6 +193,7 @@ export const PERFORMANCE_ROLES: readonly UserRole[] = [
 
 export const TRANSPARENCY_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "compliance_officer",
@@ -211,6 +226,7 @@ export function hasRole(
 
 export const LENDING_OPERATIONS_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "loan_officer",
@@ -227,6 +243,7 @@ export const LENDING_OPERATIONS_ROLES: readonly UserRole[] = [
 
 export const TREASURY_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "finance_officer",
@@ -241,6 +258,7 @@ export const TREASURY_ROLES: readonly UserRole[] = [
 
 export const ACCOUNTING_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "finance_officer",
     "auditor",
@@ -251,6 +269,7 @@ export const ACCOUNTING_ROLES: readonly UserRole[] = [
 
 export const REPORTING_ROLES: readonly UserRole[] = [
     "company_owner",
+    "company_owner_copy",
     "company_admin",
     "branch_manager",
     "finance_officer",

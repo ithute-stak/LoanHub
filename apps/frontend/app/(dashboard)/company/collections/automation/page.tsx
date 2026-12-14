@@ -1,5 +1,6 @@
 "use client";
 
+import { useTenant } from "@/provider/tenantProvider";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -69,6 +70,7 @@ function editableBands(policy: CollectionTreatmentPolicy | null): EditableBand[]
 }
 
 export default function CollectionAutomationPage() {
+  const showConfiguration = useTenant().activeRole !== "company_owner_copy";
   const [data, setData] = useState<CollectionAutomationDashboard | null>(null);
   const [policy, setPolicy] = useState<CollectionTreatmentPolicy | null>(null);
   const [bands, setBands] = useState<EditableBand[]>([]);
@@ -203,7 +205,7 @@ export default function CollectionAutomationPage() {
         </section>
       ) : null}
 
-      <Card>
+      {showConfiguration && <Card>
         <CardHeader className="gap-3 md:flex-row md:items-end md:justify-between">
           <div>
             <CardTitle>DPD treatment strategy</CardTitle>
@@ -234,7 +236,7 @@ export default function CollectionAutomationPage() {
             </Table>
           </div>
         </CardContent>
-      </Card>
+      </Card>}
 
       <section className="grid gap-6 xl:grid-cols-[1fr_340px]">
         <Card>

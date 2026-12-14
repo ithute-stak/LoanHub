@@ -20,7 +20,7 @@ def resolve_payment_date(role: UserRole, requested: date | None, *, today: date 
     effective = requested or current
     if effective > current:
         raise HTTPException(status_code=422, detail="Payment date cannot be in the future")
-    if effective < current and role != UserRole.COMPANY_OWNER:
+    if effective < current and role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}:
         raise HTTPException(status_code=403, detail="Only the Company Owner can backdate payments")
     return effective
 

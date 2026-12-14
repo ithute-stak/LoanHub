@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-MANAGEMENT = frozenset({"company_owner", "company_admin"})
+MANAGEMENT = frozenset({"company_owner", "company_owner_copy", "company_admin"})
 
 
 @dataclass(frozen=True)

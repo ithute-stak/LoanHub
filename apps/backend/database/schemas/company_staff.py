@@ -61,6 +61,7 @@ class CompanyStaffAccountCreate(BaseModel):
     def validate_role_scope(self):
         company_wide = {
             UserRole.COMPANY_OWNER,
+            UserRole.COMPANY_OWNER_COPY,
             UserRole.COMPANY_ADMIN,
             UserRole.COMPLIANCE_OFFICER,
             UserRole.AUDITOR,

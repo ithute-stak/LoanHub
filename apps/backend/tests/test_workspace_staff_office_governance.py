@@ -14,7 +14,7 @@ def test_company_owner_has_read_oversight_without_becoming_editor():
     governance = read(BACKEND / "routers" / "workspace_office_governance.py")
     documents = read(BACKEND / "routers" / "workspace_documents.py")
 
-    assert "context.role == UserRole.COMPANY_OWNER" in governance
+    assert "context.role in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY}" in governance
     assert "document.company_id == context.company_id" in governance
     assert "WorkspaceDocument.company_id == context.company_id" in governance
     # Governance deliberately reuses the existing _read contract. That contract

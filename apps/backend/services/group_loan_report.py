@@ -19,7 +19,7 @@ from services.credential_service import decrypt_credential
 
 HEADERS = ("No.", "Full names", "Folio group", "Bank", "Bank account", "Folio",
            "Date borrowed", "Borrowed (M)", "Paid (M)", "Owed (M)")
-ROLES = {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}
+ROLES = {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}
 
 
 def report_loans_and_accounts(db, context, start, end):

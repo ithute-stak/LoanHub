@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COMPANY_MANAGEMENT_ROLES,
     TenantContext,
@@ -74,6 +75,7 @@ router = APIRouter(prefix="/expense-management", tags=["Expense and Money Manage
 
 TREASURY_READ_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.FINANCE_OFFICER,
@@ -84,12 +86,14 @@ TREASURY_READ_ROLES = {
 }
 TREASURY_WRITE_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.FINANCE_OFFICER,
 }
 TREASURY_TRANSFER_ROLES = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.FINANCE_OFFICER,
@@ -151,6 +155,7 @@ def update_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     settings = get_or_create_settings(db, company_id_from(context))
     # Activation is intentionally not available through routine settings updates:

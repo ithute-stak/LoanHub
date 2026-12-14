@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COMPANY_MANAGEMENT_ROLES,
     TenantContext,
@@ -128,6 +129,7 @@ def update_experian_configuration(
     context: TenantContext = Depends(get_tenant_context),
 ):
     """Save company usage policy only; Experian secrets are Platform Owner data."""
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
 
     preview = company_experian_preview(db, company_id=context.company_id)
@@ -188,6 +190,7 @@ def subscribe_to_experian(
     context: TenantContext = Depends(get_tenant_context),
 ):
     """Request PAYG access. Only the Platform Owner can approve/activate it."""
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     if not context.company_id:
         raise HTTPException(status_code=403, detail="A company-scoped membership is required")

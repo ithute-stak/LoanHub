@@ -624,7 +624,7 @@ function OriginationWizard() {
   }
 
   async function approveTopUpExceptionFromReview() {
-    if (!application || application.application_type !== "top_up" || !application.top_up_exception_requested || application.top_up_exception_approved || activeRole !== "company_owner") return;
+    if (!application || application.application_type !== "top_up" || !application.top_up_exception_requested || application.top_up_exception_approved || (activeRole !== "company_owner" && activeRole !== "company_owner_copy")) return;
     const reason = await promptAppDialog("Approve this early top-up exception as Company Owner. Enter the business reason (at least 10 characters). This records your decision but does not disburse the loan.", application.top_up_exception_reason ?? "", {minLength: 10});
     if (reason === null) return;
     if (reason.trim().length < 10) {
@@ -737,7 +737,7 @@ function OriginationWizard() {
                 <div className="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4">
                   <p className="font-semibold">Early top-up exception requires owner approval</p>
                   <p className="text-sm text-muted-foreground">The normal repayment threshold has not been met. This is a business-risk decision. The Company Owner can approve the exception with a written reason; normal compliance and final loan approval still apply.</p>
-                  {activeRole === "company_owner" ? (
+                  {(activeRole === "company_owner" || activeRole === "company_owner_copy") ? (
                     <Button type="button" disabled={working} onClick={() => void approveTopUpExceptionFromReview()}>Approve top-up exception as owner</Button>
                   ) : <p className="text-sm">Ask the Company Owner to review and approve this exception.</p>}
                 </div>

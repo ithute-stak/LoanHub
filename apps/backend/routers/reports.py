@@ -46,7 +46,7 @@ def resolve_scope(context: TenantContext, scope_type: str, company_id, branch_id
     if not context.company_id:
         raise HTTPException(status_code=403, detail="Company report access is required")
     selected_branch = branch_id
-    if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+    if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
         selected_branch = context.branch_id
     return context.company_id, selected_branch
 
@@ -74,10 +74,10 @@ def daily_issuance_expected_returns(
     # A platform administrator must explicitly select a tenant. Never aggregate
     # all tenants in a financial report.
     if (not context.is_platform_admin and context.branch_id is None
-            and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}):
+            and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}):
         raise HTTPException(status_code=403, detail="A branch assignment is required for this report")
     if (not context.is_platform_admin and context.branch_id is not None
-            and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}
+            and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}
             and branch_id is not None and branch_id != context.branch_id):
         raise HTTPException(status_code=403, detail="Cross-branch reporting is not allowed")
     company_id, branch_id = resolve_scope(context, "company", company_id, branch_id)
@@ -638,7 +638,7 @@ def list_reports(
             query = query.filter(GeneratedReport.company_id == company_id)
     else:
         query = query.filter(GeneratedReport.company_id == context.company_id)
-        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
             query = query.filter(GeneratedReport.branch_id == context.branch_id)
     if branch_id:
         query = query.filter(GeneratedReport.branch_id == branch_id)

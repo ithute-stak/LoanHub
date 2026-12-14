@@ -10,7 +10,7 @@ from database.models.company_staff import CompanyStaff
 from database.models.enums import UserRole
 
 CHECKER_ROLES = frozenset({
-    UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN,
+    UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN,
     UserRole.FINANCE_OFFICER, UserRole.COMPLIANCE_OFFICER,
 })
 

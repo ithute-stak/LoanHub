@@ -120,8 +120,8 @@ export function InternalApplicationsWorkspace() {
     const [calculating, setCalculating] = useState(false);
     const [productDialog, setProductDialog] = useState(false);
 
-    const canReview = Boolean(activeRole && ["company_owner", "company_admin", "branch_manager", "risk_manager"].includes(activeRole));
-    const canApprove = Boolean(activeRole && ["company_owner", "company_admin", "branch_manager"].includes(activeRole));
+    const canReview = Boolean(activeRole && ["company_owner", "company_owner_copy", "company_admin", "branch_manager", "risk_manager"].includes(activeRole));
+    const canApprove = Boolean(activeRole && ["company_owner", "company_owner_copy", "company_admin", "branch_manager"].includes(activeRole));
     const canManageProducts = Boolean(activeRole && ["company_owner", "company_admin"].includes(activeRole));
 
     const load = useCallback(async () => {

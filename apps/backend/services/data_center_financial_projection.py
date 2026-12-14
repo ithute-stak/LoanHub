@@ -33,7 +33,7 @@ def safe_loan_row(row: Any, grant: BranchGrant) -> dict[str, str | None]:
 def require_payment_directory_management(grant: BranchGrant) -> None:
     # Payments lack a direct branch_id, and some have no loan. Do not
     # infer branch authority from another table or publish to all staff.
-    if not grant.company_wide or grant.role not in {"company_owner", "company_admin"}:
+    if not grant.company_wide or grant.role not in {"company_owner", "company_owner_copy", "company_admin"}:
         raise PermissionError("Company management required for payment directory")
 
 

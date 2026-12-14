@@ -22,7 +22,7 @@ export default function ConsolidatedBranchStatementPage() {
   const [report, setReport] = useState<TreasuryDashboard | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const allowed = activeRole === "company_owner" || activeRole === "company_admin";
+  const allowed = (activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "company_admin";
 
   const load = useCallback(async () => {
     if (!activeCompanyId || !allowed) return;

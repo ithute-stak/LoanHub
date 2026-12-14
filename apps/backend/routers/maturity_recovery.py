@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COLLECTIONS_ROLES,
     COMPANY_MANAGEMENT_ROLES,
@@ -88,6 +89,7 @@ def update_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     company_id = _management_company_id(context)
     policy = get_or_create_maturity_policy(db, company_id)
     for key, value in payload.model_dump().items():

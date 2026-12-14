@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session, joinedload
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COLLECTIONS_ROLES,
     COMPANY_MANAGEMENT_ROLES,
@@ -294,6 +295,7 @@ def update_lelefa_collection_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     if not context.company_id:
         raise HTTPException(status_code=403, detail="An active company context is required")

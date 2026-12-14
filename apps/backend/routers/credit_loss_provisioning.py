@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import COMPANY_ROLES, FINANCE_ROLES, TenantContext, get_user_context, require_tenant_roles
 from database.models.credit_loss_provisioning import CreditLossProvisionPolicy, CreditLossProvisionRun
 from database.models.enums import UserRole
@@ -17,8 +18,8 @@ from services.credit_loss_provisioning_service import approve_and_post, generate
 
 
 router = APIRouter(prefix="/credit-loss-provisioning", tags=["Credit Loss Provisioning"])
-RUN_ROLES = FINANCE_ROLES | {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN, UserRole.RISK_MANAGER, UserRole.CREDIT_ANALYST, UserRole.BRANCH_MANAGER}
-APPROVAL_ROLES = FINANCE_ROLES | {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN, UserRole.RISK_MANAGER}
+RUN_ROLES = FINANCE_ROLES | {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN, UserRole.RISK_MANAGER, UserRole.CREDIT_ANALYST, UserRole.BRANCH_MANAGER}
+APPROVAL_ROLES = FINANCE_ROLES | {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN, UserRole.RISK_MANAGER}
 
 
 class GenerateProvisionRequest(BaseModel):
@@ -141,6 +142,7 @@ def update_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     _scope(context)
     require_tenant_roles(context, APPROVAL_ROLES)
     current = get_or_create_policy(db, context)

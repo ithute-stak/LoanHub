@@ -223,7 +223,7 @@ def top_up_daily_cash(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
-    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.BRANCH_MANAGER})
+    require_tenant_roles(context, {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.BRANCH_MANAGER})
     record = db.query(CompanyOperatingRecord).filter(
         CompanyOperatingRecord.id == session_id,
         CompanyOperatingRecord.company_id == resolve_scope(context, None),

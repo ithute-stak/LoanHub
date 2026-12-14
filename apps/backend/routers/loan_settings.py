@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     TenantContext,
     get_user_context,
     require_tenant_roles,
@@ -73,6 +74,7 @@ def get_loan_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     return _response(_get_or_create_settings(db, context.company_id))
 
 
@@ -82,7 +84,7 @@ def update_loan_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     row = _get_or_create_settings(db, context.company_id)
     row.default_contract_template_style = payload.default_contract_template_style
     db.commit()
@@ -114,7 +116,7 @@ def get_legacy_loan_lock_status(
     context: TenantContext = Depends(get_user_context),
 ):
     """Read-only company-scoped lock status; activation remains unavailable."""
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     count = (
         db.query(LegacyLoanCapture)
         .filter(LegacyLoanCapture.company_id == context.company_id)
@@ -135,7 +137,7 @@ def disable_legacy_loan_lock(
     context: TenantContext = Depends(get_user_context),
 ):
     """Authorized emergency unlock; enabling is not yet available."""
-    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    require_tenant_roles(context, COMPANY_CONFIGURATION_ROLES)
     transition_legacy_loan_lock(
         db,
         company_id=context.company_id,

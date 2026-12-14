@@ -93,7 +93,7 @@ def _require_company(context: TenantContext) -> UUID:
 
 
 def _apply_branch_scope(query, model, context: TenantContext):
-    if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+    if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
         branch_column = getattr(model, "branch_id", None)
         if branch_column is not None:
             query = query.filter(branch_column == context.branch_id)

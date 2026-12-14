@@ -98,6 +98,7 @@ def payment_recipient_user_ids(
     if payment.company_id and payment.direction.value == "inbound":
         finance_roles = {
             UserRole.COMPANY_OWNER,
+            UserRole.COMPANY_OWNER_COPY,
             UserRole.COMPANY_ADMIN,
             UserRole.FINANCE_OFFICER,
             UserRole.TREASURY_OFFICER,

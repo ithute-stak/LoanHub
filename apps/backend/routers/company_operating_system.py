@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     BRANCH_MANAGEMENT_ROLES,
     COLLECTIONS_ROLES,
@@ -943,12 +944,14 @@ def reconciliation_summary(db: Session = Depends(get_db), context: TenantContext
 
 @router.get("/api-keys", response_model=list[APIKeyRead])
 def list_api_keys(db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     return db.query(CompanyAPIKey).filter(CompanyAPIKey.company_id == context.company_id).order_by(CompanyAPIKey.created_at.desc()).all()
 
 
 @router.post("/api-keys", response_model=APIKeyIssued, status_code=201)
 def create_api_key(payload: APIKeyCreate, db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     raw = f"lhk_{secrets.token_urlsafe(32)}"
     prefix = raw[:16]
@@ -970,6 +973,7 @@ def create_api_key(payload: APIKeyCreate, db: Session = Depends(get_db), context
 
 @router.post("/api-keys/{key_id}/revoke", response_model=APIKeyRead)
 def revoke_api_key(key_id: UUID, db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     item = db.query(CompanyAPIKey).filter(CompanyAPIKey.id == key_id, CompanyAPIKey.company_id == context.company_id).first()
     if not item:
@@ -982,12 +986,14 @@ def revoke_api_key(key_id: UUID, db: Session = Depends(get_db), context: TenantC
 
 @router.get("/webhooks", response_model=list[WebhookRead])
 def list_webhooks(db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     return db.query(CompanyWebhookEndpoint).filter(CompanyWebhookEndpoint.company_id == context.company_id).order_by(CompanyWebhookEndpoint.created_at.desc()).all()
 
 
 @router.post("/webhooks", response_model=WebhookIssued, status_code=201)
 def create_webhook(payload: WebhookCreate, db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     raw = f"lhwh_{secrets.token_urlsafe(32)}"
     endpoint_url = validate_webhook_url(str(payload.endpoint_url))
@@ -1015,6 +1021,7 @@ def create_webhook(payload: WebhookCreate, db: Session = Depends(get_db), contex
 
 @router.post("/webhooks/{webhook_id}/rotate-secret", response_model=WebhookIssued)
 def rotate_webhook_secret(webhook_id: UUID, db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     item = db.query(CompanyWebhookEndpoint).filter(
         CompanyWebhookEndpoint.id == webhook_id,
@@ -2960,6 +2967,7 @@ def upsert_ftp_policy(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES | FINANCE_ROLES | {UserRole.RISK_MANAGER})
     record = _ftp_policy_record(db, context)
     data = {

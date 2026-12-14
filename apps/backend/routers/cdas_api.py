@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_, cast, String, text
 
+from core.access_control import guard_company_configuration
 from core.access_control import (
     COMPANY_MANAGEMENT_ROLES,
     LENDING_ROLES,
@@ -406,6 +407,7 @@ def get_cdas_configuration(
     context: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
+    guard_company_configuration(context)
     _require_company_manager(context)
     assert context.company_id is not None
     return configuration_summary(
@@ -420,6 +422,7 @@ def subscribe_to_cdas(
     context: TenantContext = Depends(get_tenant_context),
     db: Session = Depends(get_db),
 ):
+    guard_company_configuration(context)
     _require_company_manager(context)
     assert context.company_id is not None
     row = request_cdas_subscription(
@@ -457,6 +460,7 @@ def reject_company_cdas_credentials(
     payload: CdasConfigurationUpdateRequest,
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     _require_company_manager(context)
     raise HTTPException(
         status_code=403,
@@ -471,6 +475,7 @@ def reject_company_cdas_credentials(
 async def reject_company_cdas_test(
     context: TenantContext = Depends(get_tenant_context),
 ):
+    guard_company_configuration(context)
     _require_company_manager(context)
     raise HTTPException(
         status_code=403,

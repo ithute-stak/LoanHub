@@ -1,5 +1,6 @@
 "use client";
 
+import { useTenant } from "@/provider/tenantProvider";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { CalendarClock, CircleAlert, RefreshCcw, RotateCcw, Save, ShieldCheck, StopCircle } from "lucide-react";
 
@@ -20,6 +21,7 @@ import { getErrorMessage } from "@/utils/apiError";
 import { toast } from "@/utils/toast";
 
 export default function MaturityRecoveryPage() {
+  const showConfiguration = useTenant().activeRole !== "company_owner_copy";
   const [data, setData] = useState<MaturityRecoveryOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
@@ -144,7 +146,7 @@ export default function MaturityRecoveryPage() {
         <Metric label="Renewal stopped" value={data?.summary.renewal_stopped ?? 0} />
       </section>
 
-      {policy && <Card className="loanhub-panel">
+      {showConfiguration && policy && <Card className="loanhub-panel">
         <CardHeader><CardTitle>Company renewal policy</CardTitle><CardDescription>Facility-level stop/resume controls override this company default.</CardDescription></CardHeader>
         <CardContent className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
           <label className="flex items-center justify-between gap-4 rounded-2xl border p-4 md:col-span-2 xl:col-span-3">

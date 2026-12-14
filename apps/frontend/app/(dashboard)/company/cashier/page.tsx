@@ -77,8 +77,8 @@ export default function CompanyCashierPage() {
   const { activeRole } = useTenant();
   const canAdjustDueDates = hasRole(activeRole, LENDING_ROLES);
   const canSettleEarly = hasRole(activeRole, FINANCE_ROLES);
-  const canBackdatePayments = activeRole === "company_owner";
-  const canReversePayment = activeRole === "company_owner" || activeRole === "company_admin";
+  const canBackdatePayments = (activeRole === "company_owner" || activeRole === "company_owner_copy");
+  const canReversePayment = (activeRole === "company_owner" || activeRole === "company_owner_copy") || activeRole === "company_admin";
 
   const [loanReference, setLoanReference] = useState("");
   const [loan, setLoan] = useState<Loan | null>(null);

@@ -44,7 +44,7 @@ def list_payments(
     else:
         context = resolve_tenant_context(db, current_user, x_company_id, x_active_role)
         query = query.filter(PaymentTransaction.company_id == context.company_id)
-        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_ADMIN}:
+        if context.branch_id and context.role not in {UserRole.COMPANY_OWNER, UserRole.COMPANY_OWNER_COPY, UserRole.COMPANY_ADMIN}:
             query = query.join(ClientCompanyLoan, ClientCompanyLoan.id == PaymentTransaction.loan_id).filter(
                 ClientCompanyLoan.branch_id == context.branch_id
             )

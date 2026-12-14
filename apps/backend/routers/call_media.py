@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from livekit import api as livekit_api
 from sqlalchemy.orm import Session
 
+from core.access_control import guard_company_configuration
 from core.access_control import TenantContext, get_user_context
 from database.config.config import settings
 from database.models.call_management import ClientCall
@@ -28,6 +29,7 @@ router = APIRouter(prefix="/call-management", tags=["Controlled Call Media"])
 
 DIAL_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
     UserRole.BRANCH_MANAGER,
     UserRole.LOAN_OFFICER,
@@ -37,6 +39,7 @@ DIAL_ROLES: set[UserRole] = {
 }
 MANAGEMENT_ROLES: set[UserRole] = {
     UserRole.COMPANY_OWNER,
+    UserRole.COMPANY_OWNER_COPY,
     UserRole.COMPANY_ADMIN,
 }
 
@@ -139,6 +142,7 @@ def get_sip_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_id = _management_company(context)
     policy = get_or_create_policy(db, company_id)
     db.commit()
@@ -156,6 +160,7 @@ def update_sip_settings(
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
+    guard_company_configuration(context)
     company_id = _management_company(context)
     policy = get_or_create_policy(db, company_id)
     policy.sip_outbound_trunk_id = payload.outbound_trunk_id

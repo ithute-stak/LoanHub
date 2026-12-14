@@ -15,7 +15,7 @@ import { useTenant } from "@/provider/tenantProvider";
 import { useAppDispatch } from "@/store/hooks";
 import { updateCompany } from "@/store/slices/companiesSlice";
 import {
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     hasRole,
 } from "@/types/auth";
 import { getErrorMessage } from "@/utils/apiError";
@@ -91,7 +91,7 @@ export function useCompanySettings() {
 
     const canManage = hasRole(
         activeRole,
-        COMPANY_MANAGEMENT_ROLES,
+        COMPANY_CONFIGURATION_ROLES,
     );
 
     useEffect(() => {

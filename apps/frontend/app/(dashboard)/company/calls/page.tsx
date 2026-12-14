@@ -1,5 +1,6 @@
 "use client";
 
+import { useTenant } from "@/provider/tenantProvider";
 import {confirmAppDialog} from "@/lib/app-dialog";
 
 import { useReduxTableField } from "@/store/hooks/useReduxTableField";
@@ -119,6 +120,7 @@ async function loadLiveKitBrowserSdk(): Promise<LiveKitGlobal> {
 }
 
 export default function CallsAndQAPage() {
+  const showConfiguration = useTenant().activeRole !== "company_owner_copy";
   const [dashboard, setDashboard] = useState<CallDashboard | null>(null);
   const [calls, setCalls] = useState<ClientCall[]>([]);
   const [liveCalls, setLiveCalls] = useState<ClientCall[]>([]);
@@ -578,7 +580,7 @@ export default function CallsAndQAPage() {
           <TabsTrigger value="live">Live calls</TabsTrigger>
           <TabsTrigger value="performance">Employee performance</TabsTrigger>
           <TabsTrigger value="review">Recording & QA</TabsTrigger>
-          <TabsTrigger value="policy">Policy & retention</TabsTrigger>
+          {showConfiguration && <TabsTrigger value="policy">Policy & retention</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="phonebook" className="space-y-4">
@@ -739,9 +741,9 @@ export default function CallsAndQAPage() {
           <Card><CardHeader><CardTitle>Quality score</CardTitle><CardDescription>Audited QA assessment for the selected employee call.</CardDescription></CardHeader><CardContent className="space-y-4"><div><Label htmlFor="qa-score">Score / 100</Label><Input id="qa-score" type="number" min={0} max={100} value={reviewScore} onChange={(event) => setReviewScore(event.target.value)} /></div><div><Label>Compliance</Label><NativeSelect value={complianceStatus} onChange={(event) => setComplianceStatus(event.target.value)}><option value="pass">Pass</option><option value="needs_improvement">Needs improvement</option><option value="fail">Fail</option><option value="not_assessed">Not assessed</option></NativeSelect></div><div><Label>Customer care</Label><NativeSelect value={customerCareStatus} onChange={(event) => setCustomerCareStatus(event.target.value)}><option value="pass">Pass</option><option value="needs_improvement">Needs improvement</option><option value="fail">Fail</option><option value="not_assessed">Not assessed</option></NativeSelect></div><div><Label htmlFor="qa-notes">Review notes</Label><Textarea id="qa-notes" value={reviewNotes} onChange={(event) => setReviewNotes(event.target.value)} rows={6} placeholder="Coaching, compliance or service observations…" /></div><Button className="w-full" disabled={!selectedCall || reviewSaving} onClick={() => void saveReview()}><Save className="mr-2 h-4 w-4" /> Save QA review</Button></CardContent></Card>
         </TabsContent>
 
-        <TabsContent value="policy">
+        {showConfiguration && <TabsContent value="policy">
           <Card><CardHeader><CardTitle>Recording, monitoring & retention policy</CardTitle><CardDescription>Server-side company controls. Playback never extends the deletion date.</CardDescription></CardHeader><CardContent className="space-y-6">{policy ? <><div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">{[["Recording enabled", "recording_enabled"], ["Automatic deletion", "automatic_deletion_enabled"], ["Live monitoring", "live_monitoring_enabled"], ["Legal hold", "legal_hold_enabled"]].map(([label, key]) => <label key={key} className="flex items-center justify-between rounded-xl border p-4 text-sm font-bold">{label}<input type="checkbox" className="h-5 w-5" checked={Boolean(policy[key as keyof CallManagementPolicy])} onChange={(event) => setPolicy({ ...policy, [key]: event.target.checked })} /></label>)}</div><div className="grid gap-4 md:grid-cols-2"><div><Label htmlFor="retention-days">Recording retention days</Label><Input id="retention-days" type="number" min={1} max={3650} value={policy.recording_retention_days} onChange={(event) => setPolicy({ ...policy, recording_retention_days: Number(event.target.value) })} /></div><div><Label htmlFor="metadata-months">Call metadata retention months</Label><Input id="metadata-months" type="number" min={1} max={120} value={policy.call_metadata_retention_months} onChange={(event) => setPolicy({ ...policy, call_metadata_retention_months: Number(event.target.value) })} /></div></div><div><Label htmlFor="recording-notice">Recording notice</Label><Textarea id="recording-notice" rows={4} value={policy.recording_notice ?? ""} onChange={(event) => setPolicy({ ...policy, recording_notice: event.target.value })} /></div><div className="flex items-center justify-between rounded-xl bg-muted/40 p-4"><div className="flex gap-3"><Clock3 className="h-5 w-5 text-primary" /><div><p className="font-bold">Retention is based on recording creation time</p><p className="text-sm text-muted-foreground">Playing a recording does not reset or extend its scheduled deletion.</p></div></div></div><Button onClick={() => void savePolicy()} disabled={savingPolicy}><Save className="mr-2 h-4 w-4" /> Save company policy</Button></> : <p className="text-muted-foreground">Policy settings are unavailable for this active role.</p>}</CardContent></Card>
-        </TabsContent>
+        </TabsContent>}
       </Tabs>
     </div>
   );

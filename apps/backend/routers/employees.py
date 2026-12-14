@@ -115,6 +115,7 @@ def list_employees(
         query = query.filter(CompanyStaff.company_id == context.company_id)
         if context.branch_id and context.role not in {
             UserRole.COMPANY_OWNER,
+            UserRole.COMPANY_OWNER_COPY,
             UserRole.COMPANY_ADMIN,
         }:
             query = query.filter(CompanyStaff.branch_id == context.branch_id)

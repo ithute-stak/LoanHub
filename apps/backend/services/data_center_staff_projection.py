@@ -10,7 +10,7 @@ from services.data_center_branch_projection import BranchGrant, _str
 
 
 def require_staff_directory_management(grant: BranchGrant) -> None:
-    if not grant.company_wide or grant.role not in {"company_owner", "company_admin"}:
+    if not grant.company_wide or grant.role not in {"company_owner", "company_owner_copy", "company_admin"}:
         raise PermissionError("Staff directory requires active company management")
 
 

@@ -40,6 +40,7 @@ COMPANY_SANDBOX_ROLES = tuple(
     if role.value
     in {
         "company_owner",
+        "company_owner_copy",
         "company_admin",
         "branch_manager",
         "loan_officer",
@@ -202,7 +203,7 @@ def ensure_role_memberships(db, user: User, company: LoanCompany, branch: Compan
             CompanyStaff(
                 user_id=user.id,
                 company_id=company.id,
-                branch_id=branch.id,
+                branch_id=None if role == UserRole.COMPANY_OWNER_COPY else branch.id,
                 role=role,
                 is_primary=role == UserRole.COMPANY_OWNER,
                 is_active=True,

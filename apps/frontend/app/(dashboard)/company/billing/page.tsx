@@ -21,7 +21,7 @@ import { StatusBadge } from "@/components/portal/status-badge";
 import { formatDate, formatMoney } from "@/lib/format";
 import { useAppData } from "@/provider/appDataProvider";
 import { useTenant } from "@/provider/tenantProvider";
-import { COMPANY_MANAGEMENT_ROLES, hasRole } from "@/types/auth";
+import { COMPANY_CONFIGURATION_ROLES, hasRole } from "@/types/auth";
 import type { BillingCycle, SubscriptionPlan } from "@/types/billing";
 import { getErrorMessage } from "@/utils/apiError";
 import { toast } from "@/utils/toast";
@@ -41,7 +41,7 @@ export default function CompanyBillingPage() {
     const [paymentEvidence, setPaymentEvidence] = useState<PaymentEvidence>(EMPTY_PAYMENT_EVIDENCE);
     const [submitting, setSubmitting] = useState(false);
     const [cancelling, setCancelling] = useState(false);
-    const canManage = hasRole(activeRole, COMPANY_MANAGEMENT_ROLES);
+    const canManage = hasRole(activeRole, COMPANY_CONFIGURATION_ROLES);
 
     async function handleCheckout(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();

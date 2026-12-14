@@ -19,7 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatDate, formatMoney, titleCase } from "@/lib/format";
 import { useTenant } from "@/provider/tenantProvider";
-import { COMPANY_MANAGEMENT_ROLES, LENDING_ROLES, hasRole } from "@/types/auth";
+import { COMPANY_CONFIGURATION_ROLES, LENDING_ROLES, hasRole } from "@/types/auth";
 import type { CreditBureauDecisionContext, CreditBureauEnquiry, CreditBureauInvoice, CreditBureauUsage, ExperianCompanyConfiguration } from "@/types/creditBureau";
 import type { OriginationApplication } from "@/types/origination";
 import type { LoanProduct } from "@/types/loanProduct";
@@ -30,7 +30,7 @@ const RUN_ROLES = [...LENDING_ROLES, "risk_manager", "compliance_officer"] as co
 
 export default function ExperianCreditBureauPage() {
   const { activeRole } = useTenant();
-  const canConfigure = hasRole(activeRole, COMPANY_MANAGEMENT_ROLES);
+  const canConfigure = hasRole(activeRole, COMPANY_CONFIGURATION_ROLES);
   const canSwitchEnvironment = activeRole === "company_owner";
   const canRun = hasRole(activeRole, RUN_ROLES);
 

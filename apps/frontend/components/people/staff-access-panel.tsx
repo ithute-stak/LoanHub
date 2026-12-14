@@ -31,7 +31,7 @@ import { titleCase } from "@/lib/format";
 import { useAppData } from "@/provider/appDataProvider";
 import { useTenant } from "@/provider/tenantProvider";
 import {
-    COMPANY_MANAGEMENT_ROLES,
+    COMPANY_CONFIGURATION_ROLES,
     hasRole,
     type UserRole,
 } from "@/types/auth";
@@ -44,6 +44,7 @@ const STAFF_ROLES: Array<{
     label: string;
     branchRequired: boolean;
 }> = [
+    { value: "company_owner_copy", label: "Owner Copy", branchRequired: false },
     { value: "company_admin", label: "Company administrator", branchRequired: false },
     { value: "branch_manager", label: "Branch manager", branchRequired: true },
     { value: "loan_officer", label: "Loan officer", branchRequired: true },
@@ -123,7 +124,7 @@ export function StaffAccessPanel({ embedded = false }: { embedded?: boolean }) {
         is_primary: false,
     });
     const [form, setForm] = useState(EMPTY_FORM);
-    const canManage = hasRole(activeRole, COMPANY_MANAGEMENT_ROLES);
+    const canManage = hasRole(activeRole, COMPANY_CONFIGURATION_ROLES);
 
     const staffPeople = useMemo(
         () => groupCompanyStaffByUser(companyStaff),
@@ -788,8 +789,8 @@ export function StaffAccessPanel({ embedded = false }: { embedded?: boolean }) {
                                         onChange={(event) =>
                                             setForm((current) => ({
                                                 ...current,
-                                                role: event.target
-                                                    .value as UserRole,
+                                                role: event.target.value as UserRole,
+                                                branch_id: event.target.value === "company_owner_copy" ? "" : current.branch_id,
                                             }))
                                         }
                                         disabled={submitting}
@@ -816,7 +817,7 @@ export function StaffAccessPanel({ embedded = false }: { embedded?: boolean }) {
                                                 event.target.value,
                                             }))
                                         }
-                                        disabled={submitting}
+                                        disabled={submitting || form.role === "company_owner_copy"}
                                         className="h-11 w-full rounded-xl border bg-background px-3 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60"
                                     >
                                         <option value="">
@@ -959,6 +960,7 @@ export function StaffAccessPanel({ embedded = false }: { embedded?: boolean }) {
                             <Field label="Assigned branch">
                                 <NativeSelect
                                     value={roleForm.branch_id}
+                                    disabled={roleForm.role === "company_owner_copy"}
                                     onChange={(event) =>
                                         setRoleForm((current) => ({
                                             ...current,
