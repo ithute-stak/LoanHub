@@ -25,6 +25,10 @@ type Review = {
   finding: {classification: Classification; received_on: string | null; notes: string; evidence: string};
 };
 type Case = {
+  candidate: boolean; reused: boolean; premature: boolean; proof: string | null; proof_uses: number;
+  next_reference: string | null; next_status: string | null; next_principal: number | null;
+  applied_at: string | null; approved_at: string | null; paid_out_at: string | null;
+  delay_seconds: number | null; same_operator: boolean | null; cash_out: number | null; difference: string | null;
   quote_id: string; reference: string; folio: string | null; amount: string; posted: string;
   disbursed: string | null; effective: string; quote_status: string; later_open: number;
   balance_before: number; current_balance: number; principal: number; interest: number; rebate: number;
@@ -48,6 +52,8 @@ export function SettlementHistory() {
   const [open, setOpen] = useState(false);
   const [rows, setRows] = useState<Case[]>([]);
   const [search, setSearch] = useState("");
+  const [signal, setSignal] = useState("");
+  const [proof, setProof] = useState("");
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState("");
   const [busy, setBusy] = useState(false);
@@ -73,8 +79,11 @@ export function SettlementHistory() {
     if (open) void load();
     return () => { generation.current++; };
   }, [open, load]);
-  const list = rows.filter(r => (!filter || status(r) === filter) &&
-    [r.reference, r.folio, r.receipt, r.journal].some(v => v?.toLowerCase().includes(search.trim().toLowerCase())));
+  const groups = Array.from(new Set(rows.flatMap(r => r.reused && r.proof ? [r.proof.toLowerCase()] : []))).sort();
+  const list = rows.filter(r => (!signal || r[signal as "candidate" | "reused" | "premature"]) &&
+    (!proof || r.proof?.toLowerCase() === proof) && (!filter || status(r) === filter) &&
+    [r.reference, r.folio, r.receipt, r.journal, r.proof, r.next_reference].some(v => v?.toLowerCase().includes(search.trim().toLowerCase())));
+  const funded = list.filter(r => r.cash_out != null);
   const row = list.find(r => r.quote_id === selected) ?? list[0];
   async function save(path: string, data: object, message: string) {
     if (busy) return;
@@ -93,14 +102,26 @@ export function SettlementHistory() {
   return <>
     <Button variant="outline" onClick={() => setOpen(true)}>Settlement reconciliation</Button>
     <CustomDialog open={open} onOpenChange={value => {
-      if (!busy) { setOpen(value); setRows([]); setSelected(""); setSearch(""); setFilter(""); }
+      if (!busy) { setOpen(value); setRows([]); setSelected(""); setSearch(""); setFilter(""); setSignal(""); setProof(""); }
     }} title="Historical settlement reconciliation"
-      description="Cash posted before the quote date. Reviewing a finding does not change the loan balance."
+      description="Review early postings, reused references and possible loan replacements. Findings do not change balances."
       contentClassName="sm:max-w-6xl">
       <div className="space-y-4 p-4 sm:p-6">
         <div className="flex flex-wrap items-center gap-2">
-          <Input aria-label="Search cases" className="min-w-40 flex-1" placeholder="Loan, folio, receipt or journal"
+          <Input aria-label="Search cases" className="min-w-40 flex-1" placeholder="Either loan, folio, receipt, proof or journal"
             disabled={busy} value={search} onChange={e => {setSearch(e.target.value);setSelected("");}} />
+          <select aria-label="Detection filter" className="rounded-lg border bg-background p-2 text-sm"
+            disabled={busy} value={signal} onChange={e=>{setSignal(e.target.value);setSelected("");}}>
+            <option value="">All signals</option>
+            <option value="candidate">Possible replacements</option>
+            <option value="reused">Reused references</option>
+            <option value="premature">Before quote date</option>
+          </select>
+          <select aria-label="Reused supporting reference" className="max-w-48 rounded-lg border bg-background p-2 text-sm"
+            disabled={busy} value={proof} onChange={e=>{setProof(e.target.value);setSelected("");}}>
+            <option value="">All references</option>
+            {groups.map(g=><option key={g} value={g}>{g} · {rows.filter(r=>r.proof?.toLowerCase()===g).length} cases</option>)}
+          </select>
           <select aria-label="Review status" className="rounded-lg border bg-background p-2 text-sm"
             disabled={busy} value={filter} onChange={e => {setFilter(e.target.value);setSelected("");}}>
             <option value="">All statuses</option>
@@ -111,6 +132,11 @@ export function SettlementHistory() {
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <p role="status" className="text-sm font-semibold">{busy ? "Working…" :
           list.length + " of " + rows.length + " cases · " + formatMoney(list.reduce((sum,r) => sum + Math.round(Number(r.amount)*100),0)/100) + " recorded"}</p>
+        {!busy && list.some(r=>r.candidate) && <p className="text-sm">
+          {list.filter(r=>r.candidate).length} possible replacements · {funded.length} linked cash payouts
+          {" ("}{formatMoney(funded.reduce((sum,r)=>sum+Math.round(Number(r.cash_out)*100),0)/100)}{") · "}
+          {list.filter(r=>r.candidate && !r.paid_out_at).length} awaiting disbursement
+        </p>}
         <div className="grid gap-4 lg:grid-cols-[17rem_1fr]">
           <div className="max-h-44 space-y-2 overflow-y-auto lg:max-h-[60vh]">
             {list.map(r => <button key={r.quote_id} disabled={busy} type="button" aria-pressed={r===row}
@@ -118,6 +144,8 @@ export function SettlementHistory() {
               onClick={() => {setSelected(r.quote_id);setError("");}}>
               <strong>{r.reference}</strong> · {formatMoney(Number(r.amount))}
               <span className="block text-xs">{status(r)} · {r.posted.slice(0,10)}</span>
+              {r.candidate && <span className="block text-xs font-medium">Possible replacement · {r.next_reference}</span>}
+              {r.reused && <span className="block break-all text-xs">Reused proof · {r.proof}</span>}
             </button>)}
           </div>
           {row && <CaseDetails key={row.quote_id + (row.history[0]?.id ?? "") + status(row)} row={row} busy={busy} save={save}/>}
@@ -153,6 +181,24 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
       <div>Waived {formatMoney(r.rebate)}</div><div>Later open loans {r.later_open}</div>
       <div>{r.receipt || "Missing receipt"}</div><div>{r.journal || "Missing journal"}</div>
     </div>
+    {r.premature && <p>Posted before the effective quote date.</p>}
+    {r.proof && <p>Supporting reference <strong>{r.proof}</strong>{r.reused && ` · Used for ${r.proof_uses} cash repayments in scope`}</p>}
+    {r.candidate && <section className="space-y-2 rounded-xl border border-amber-500/70 p-3">
+      <h4 className="font-bold">Possible loan replacement · {r.next_reference}</h4>
+      <p>First qualifying new application for this borrower within 24 hours. No formal top-up or rollover link found.</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div>Applied {r.applied_at && stamp(r.applied_at)} (Maseru)</div>
+        <div>After settlement {Math.floor(Number(r.delay_seconds)/60)}m {Number(r.delay_seconds)%60}s</div>
+        <div>Approved {r.approved_at && stamp(r.approved_at)}</div>
+        <div>New principal {formatMoney(Number(r.next_principal))} · {r.next_status}</div>
+        <div>{r.paid_out_at ? "Disbursed " + stamp(r.paid_out_at) : "Awaiting disbursement"}</div>
+        <div>{r.same_operator == null ? "Operator unknown" : r.same_operator ? "Same staff member captured both" : "Different staff captured each"}</div>
+      </div>
+      {r.cash_out != null && r.difference != null ?
+        <p>Recorded cash payout {formatMoney(Number(r.cash_out))} · Payout less settlement <strong>{formatMoney(Number(r.difference))}</strong></p>
+        : <p>No single successful cash payout confirmed. Difference unavailable.</p>}
+      <p>Timing and amounts alone cannot establish an offset. Check the cash book, signed receipt and payout voucher before classifying.</p>
+    </section>}
     <p>{r.has_reference ? "Verify the supporting reference against the original cash book." : "No supporting payment reference recorded."}
       {r.receipt_principal != null && Number(r.receipt_principal)!==Number(r.principal) && " Receipt principal differs from the quote."}</p>
     {r.history.map(h => <div key={h.id} className="space-y-1 rounded-lg border p-3">
@@ -163,7 +209,7 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
       {h.decision && <p>Decision recorded {h.decided && stamp(h.decided)} UTC · {h.checker} · {h.decision}</p>}
     </div>)}
     {locked ? <p>This case is read-only while adjusted or reversed.</p> :
-      pending && (last.own || !r.can_check) ? <p>Another finance user who did not record this payment must review the finding.</p> :
+      pending && (last.own || !r.can_check) ? <p>An independent finance user uninvolved in these transactions must review the finding.</p> :
       <>
         {!pending && last?.status==="approved" && last.finding.classification==="unpaid" && r.can_request &&
           <div className="space-y-2 rounded-xl border border-amber-500 p-3">

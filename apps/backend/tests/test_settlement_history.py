@@ -90,3 +90,57 @@ def test_reversal_requires_latest_approved_unpaid_decision(monkeypatch):
     item.payload["finding"] = {"classification": "unpaid"}
     assert h.request_reversal(row["quote_id"], item.id, ctx, db)["status"] == "pending_approval"
     request.assert_called_once()
+
+
+@pytest.mark.parametrize("role", ["next_operator", "next_approver", "next_disburser"])
+def test_linked_staff_cannot_decide(role):
+    actor = uuid4()
+    assert not h.independent({**case(), role: actor}, SimpleNamespace(requested_by_user_id=uuid4()), actor)
+
+
+@pytest.mark.parametrize("cash,expected", [
+    ("2500.00", "700.00"), ("1800.00", "0.00"), ("1500.00", "-300.00"), (None, None),
+])
+def test_replacement_cash_difference(cash, expected):
+    from decimal import Decimal
+    row = dict(recorded_amount=Decimal("1800.00"), proof_uses=17, next_id=uuid4(),
+               cash_out=Decimal(cash) if cash else None)
+    assert h.detection(row) == {"candidate": True, "reused": True, "difference": expected}
+    assert h.detection({"proof_uses": 1}) == {"candidate": False, "reused": False, "difference": None}
+
+
+def test_previous_review_compatible_and_new_review_binds_payout():
+    original = case()
+    old = SimpleNamespace(payload={"source": h.snapshot(original)})
+    row = dict(original, premature=True, next_id=uuid4(), cash_out=None)
+    assert h.source_matches(row, old)
+    assert not h.source_matches(dict(row, amount="0"), old)
+    new = SimpleNamespace(payload={"source": h.snapshot(row)})
+    assert not h.source_matches(dict(row, cash_out="400"), new)
+    assert not h.source_matches(dict(row, next_id=uuid4()), new)
+
+
+def test_branch_scope_applies_to_detection_and_locked_lookup():
+    db = MagicMock()
+    ctx = SimpleNamespace(role="restricted", company_id=uuid4(), branch_id=uuid4(), is_platform_admin=False)
+    quote = uuid4()
+    h.source(db, ctx, quote)
+    statement, bindings = db.execute.call_args.args
+    assert bindings == {"branch": ctx.branch_id, "company": ctx.company_id, "quote": quote}
+    for alias in ("l", "original", "later", "n", "a"):
+        assert f"{alias}.branch_id=:branch" in str(statement)
+    assert "FOR UPDATE OF p, q, l" in str(statement)
+
+
+def test_queue_keeps_detection_advisory_and_staff_private(monkeypatch):
+    row = dict(case(), next_id=uuid4(), next_operator=uuid4(), proof_uses=17,
+               next_status="approved", cash_out=None, premature=False)
+    ctx = SimpleNamespace(user=SimpleNamespace(id=row["next_operator"]), role="restricted")
+    db = MagicMock()
+    monkeypatch.setattr(h, "source", lambda *_: [row])
+    monkeypatch.setattr(h, "history", lambda *_: SimpleNamespace(all=lambda: []))
+    result, = h.queue(ctx, db)
+    assert result["candidate"] and result["reused"] and not result["can_check"]
+    assert not result["history"] and result["difference"] is None
+    assert not set(h.STAFF).intersection(result)
+    db.commit.assert_not_called()
