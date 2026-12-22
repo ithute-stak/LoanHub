@@ -164,3 +164,10 @@ def apply(payload: Proposal, identity=Depends(member), db: Session = Depends(get
     db.add(row)
     db.commit()
     return dict(company_id=company, borrower_id=borrower, application=summary(row))
+
+
+@router.get("/context")
+def account_context(identity=Depends(member)):
+    """Active client proof also works before a borrower's first loan."""
+    account, user_id = identity
+    return dict(user_id=user_id, company_id=account.company_id, borrower_id=account.borrower_id)

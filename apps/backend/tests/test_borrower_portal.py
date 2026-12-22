@@ -38,3 +38,26 @@ def test_scope_mismatch_stops_before_database_access():
         assert error.value.status_code == 403
     with pytest.raises(ValidationError):
         Proposal(**proposal.model_dump(), status="approved")
+
+
+def test_retry_does_not_create_another_draft():
+    from unittest.mock import MagicMock
+    from routers.borrower_portal import account_context
+    account = Row(company_id=uuid4(), borrower_id=uuid4())
+    user = uuid4()
+    fields = account_context((account, user))
+    assert fields.pop("user_id") == user
+    payload = Proposal(**fields, request_id=uuid4(), product_id=uuid4(), amount_minor=105051,
+                       months=3, first_due=date(2027, 1, 31), purpose="Fees")
+    db = MagicMock()
+    existing = Row(product_id=payload.product_id, requested_amount=Decimal("1050.51"),
+                   term_count=3, first_payment_date=payload.first_due, purpose="Fees",
+                   application_reference="WEB-1", status="draft")
+    db.query.return_value.filter.return_value.one_or_none.return_value = existing
+    assert apply(payload, (account, user), db)["application"]["reference"] == "WEB-1"
+    payload.months = 4
+    with pytest.raises(HTTPException) as error:
+        apply(payload, (account, user), db)
+    assert error.value.status_code == 409
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
