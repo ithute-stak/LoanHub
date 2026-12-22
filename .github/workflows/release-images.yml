@@ -24,8 +24,6 @@ jobs:
       RELEASE_SHA: ${{ github.sha }}
       BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/loanhub-backend
       FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/loanhub-frontend
-      GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
-      GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
 
     steps:
       - name: Require successful CI for exact main commit
@@ -58,18 +56,12 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
 
-      - name: Validate GHCR credentials
-        run: |
-          set -euo pipefail
-          test -n "$GHCR_USERNAME" || { echo 'Missing GHCR_USERNAME repository secret.' >&2; exit 1; }
-          test -n "$GHCR_TOKEN" || { echo 'Missing GHCR_TOKEN repository secret.' >&2; exit 1; }
-
       - name: Log in to GHCR
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
-          username: ${{ env.GHCR_USERNAME }}
-          password: ${{ env.GHCR_TOKEN }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
