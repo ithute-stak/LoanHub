@@ -32,7 +32,12 @@ from database.session import get_db
 from services.origination_service import enforce_duplicate_policy
 from utils.decode_encode_token import decode_token
 
+from routers import borrower_activation
+
 router = APIRouter(prefix="/borrower-portal", tags=["Borrower self-service"])
+
+
+router.include_router(borrower_activation.router)
 
 
 class Proposal(BaseModel):
@@ -59,8 +64,11 @@ def dates(first, months):
 
 
 def member(response: Response, db: Session = Depends(get_db),
-           user=Depends(get_current_local_user), token=Depends(oauth2_scheme)):
+           token=Depends(oauth2_scheme)):
     response.headers["Cache-Control"] = "no-store"
+    if token.startswith("bp1_"):
+        return borrower_activation.grant_member(db, token)
+    user = get_current_local_user(token, db)
     try:
         company = UUID(os.environ["BORROWER_PORTAL_COMPANY_ID"])
     except (KeyError, ValueError):
@@ -255,7 +263,8 @@ def _handle_agreement(db, contract_id, company, user_id, token, *, identity=None
     if staff:
         assert_branch_scope(staff, loan.branch_id)
     pdf = _document(db, c)
-    session = decode_token(token).get("session_jti")
+    session = (borrower_activation.digest(token) if identity and token.startswith("bp1_")
+               else decode_token(token).get("session_jti"))
     if not session:
         raise HTTPException(403, "Verified session required")
     evidence = {"party": party, "version": c.version, "terms_hash": c.contract_hash,
