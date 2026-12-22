@@ -1,0 +1,232 @@
+"""Review cash payments posted before the effective date of their settlement quote."""
+from datetime import date
+from typing import Literal
+from uuid import UUID, uuid4
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from core.access_control import (
+    COMPANY_MANAGEMENT_ROLES, FINANCE_ROLES, TenantContext, get_tenant_context,
+    require_tenant_roles,
+)
+from database.models.governance_control import ApprovalRequest
+from database.models.payment import PaymentTransaction
+from database.session import get_db
+from services.governance_control_service import (
+    create_approval, decide_approval, request_payment_adjustment,
+)
+from utils.payment_dates import current_payment_date
+
+router = APIRouter(prefix="/settlement-history")
+ACTION = "historical_cash_reconciliation"
+RESOURCE = "loan_early_settlement"
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    classification: Literal["verified", "different_date", "replacement", "unpaid", "investigating"]
+    evidence: str = Field(min_length=5, max_length=180)
+    notes: str = Field(min_length=10, max_length=1000)
+    received_on: date | None = None
+    previous_id: UUID | None = None
+    expected_amount: str = Field(max_length=32)
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    approve: bool
+    reason: str = Field(min_length=10, max_length=600)
+    evidence: str = Field(min_length=5, max_length=180)
+
+
+def scope(context: TenantContext = Depends(get_tenant_context)):
+    require_tenant_roles(context, FINANCE_ROLES)
+    if not context.company_id:
+        raise HTTPException(403, "Select an active company")
+    return context
+
+
+# Historical timestamps are UTC without timezone. Use the business date in Lesotho.
+SOURCE = """
+ SELECT q.id AS quote_id, l.id AS loan_id, p.id AS payment_id, l.branch_id,
+        l.loan_reference AS reference, l.folio_number AS folio,
+        timezone('Africa/Maseru',l.disbursed_at AT TIME ZONE 'UTC') AS disbursed,
+        timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS posted,
+        q.settlement_date AS effective, q.settlement_amount AS amount,
+        q.unearned_interest_rebate AS rebate, q.original_balance AS balance_before,
+        q.settlement_principal AS principal, q.settlement_interest AS interest,
+        l.balance AS current_balance, l.status AS loan_status, q.status AS quote_status,
+        p.status AS payment_status, p.amount AS recorded_amount,
+        p.initiated_by_user_id AS poster, p.verified_by_user_id AS verifier,
+        q.settled_by_user_id AS settler,
+        p.provider_payload->>'early_settlement_id' AS linked_quote,
+        p.proof_reference IS NOT NULL AS has_reference,
+        (SELECT count(*) FROM client_company_loan later
+          WHERE later.company_id=l.company_id AND later.borrower_id=l.borrower_id
+            AND later.id<>l.id AND later.disbursed_at>q.settled_at
+            AND later.balance>0) AS later_open,
+        (SELECT r.receipt_number FROM payment_receipts r
+          WHERE r.company_id=p.company_id AND r.payment_id=p.id
+          ORDER BY r.created_at DESC LIMIT 1) AS receipt,
+        (SELECT r.principal_amount FROM payment_receipts r
+          WHERE r.company_id=p.company_id AND r.payment_id=p.id
+          ORDER BY r.created_at DESC LIMIT 1) AS receipt_principal,
+        (SELECT j.entry_number FROM journal_entries j WHERE j.company_id=p.company_id
+          AND j.reference_type='payment_transaction' AND j.reference_id=CAST(p.id AS text)
+          ORDER BY j.created_at DESC LIMIT 1) AS journal,
+        (SELECT adj.status FROM payment_adjustments adj
+          WHERE adj.company_id=p.company_id AND adj.payment_id=p.id
+          ORDER BY adj.created_at DESC LIMIT 1) AS adjustment
+ FROM loan_early_settlements q
+ JOIN client_company_loan l ON l.id=q.loan_id AND l.company_id=q.company_id
+ JOIN payment_transactions p ON p.id=q.payment_id AND p.company_id=q.company_id
+    AND p.loan_id=q.loan_id AND p.borrower_id=l.borrower_id
+ WHERE q.company_id=:company AND p.payment_method='cash'
+   AND q.status IN ('settled','reversed')
+   AND q.settlement_date>CAST(timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS date)
+"""
+
+
+def source(db, ctx, quote_id=None):
+    sql = SOURCE
+    params = {"company": ctx.company_id}
+    if ctx.branch_id and ctx.role not in COMPANY_MANAGEMENT_ROLES and not ctx.is_platform_admin:
+        sql += " AND l.branch_id=:branch"
+        params["branch"] = ctx.branch_id
+    if quote_id:
+        sql += " AND q.id=:quote FOR UPDATE OF p, q, l"
+        params["quote"] = quote_id
+    else:
+        sql += " ORDER BY (CAST(l.disbursed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Maseru' AS date) = CAST(q.settled_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Maseru' AS date)) DESC NULLS LAST, p.proof_reference IS NULL DESC, q.settled_at"
+    return db.execute(text(sql), params).mappings().all()
+
+
+def history(db, ctx, ids):
+    return db.query(ApprovalRequest).filter(
+        ApprovalRequest.company_id == ctx.company_id,
+        ApprovalRequest.action_type == ACTION,
+        ApprovalRequest.resource_type == RESOURCE,
+        ApprovalRequest.resource_id.in_(ids),
+    ).order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+
+
+def independent(row, item, user):
+    return user not in (item.requested_by_user_id, row["poster"], row["verifier"], row["settler"])
+
+
+def snapshot(row):
+    return {k: str(v) if v is not None else None for k, v in row.items() if k != "adjustment"}
+
+
+def check_source(row):
+    if (row["quote_status"] != "settled" or row["payment_status"] != "SUCCEEDED"
+            or row["linked_quote"] != str(row["quote_id"]) or row["amount"] != row["recorded_amount"]
+            or row["current_balance"] != 0 or row["loan_status"].lower() != "completed"
+            or row["adjustment"] not in (None, "rejected")):
+        raise HTTPException(409, "Source payment changed or has an adjustment. Refresh before proceeding.")
+
+
+def locked(db, ctx, quote_id):
+    rows = source(db, ctx, quote_id)
+    if not rows:
+        raise HTTPException(404, "Settlement not found")
+    row = rows[0]
+    latest = history(db, ctx, [str(quote_id)]).with_for_update().first()
+    return row, latest
+
+
+@router.get("")
+def queue(ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
+    rows = source(db, ctx)
+    events = {}
+    for item in history(db, ctx, [str(r["quote_id"]) for r in rows]).all():
+        events.setdefault(item.resource_id, []).append({
+            "id": item.id, "status": item.status, "created": item.created_at,
+            "finding": item.payload["finding"], "decision": item.decision_reason,
+            "decided": item.decided_at, "own": item.requested_by_user_id == ctx.user.id,
+            "requester": item.requested_by_user_id, "checker": item.decided_by_user_id,
+        })
+    result = []
+    for row in rows:
+        trail = events.get(str(row["quote_id"]), [])
+        visible = {k: v for k, v in row.items() if k not in ("poster", "verifier", "settler", "linked_quote")}
+        result.append({**visible, "amount": str(row["amount"]), "history": trail,
+                       "can_check": ctx.user.id not in (row["poster"], row["verifier"], row["settler"]),
+                       "can_request": ctx.role in COMPANY_MANAGEMENT_ROLES})
+    return result
+
+
+def validate(item, row):
+    if item.expected_amount != str(row["amount"]):
+        raise HTTPException(409, "Displayed amount changed")
+    if item.classification in ("verified", "different_date"):
+        if not item.received_on or item.received_on > current_payment_date():
+            raise HTTPException(422, "Enter the actual receipt date, no later than today")
+        if row["disbursed"] and item.received_on < row["disbursed"].date():
+            raise HTTPException(422, "Receipt cannot precede disbursement")
+        if (item.received_on == row["posted"].date()) != (item.classification == "verified"):
+            raise HTTPException(422, "Receipt date conflicts with classification")
+    elif item.received_on:
+        raise HTTPException(422, "Only verified cash findings accept a receipt date")
+
+
+@router.post("/{quote_id}/findings")
+def submit(quote_id: UUID, data: Finding, ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
+    row, latest = locked(db, ctx, quote_id)
+    check_source(row)
+    if data.previous_id != (latest.id if latest else None) or (latest and latest.status == "pending"):
+        raise HTTPException(409, "Review changed or already pending")
+    validate(data, row)
+    item = create_approval(
+        db, company_id=ctx.company_id, branch_id=row["branch_id"], action_type=ACTION,
+        resource_type=RESOURCE, resource_id=str(quote_id), requested_by_user_id=ctx.user.id,
+        payload={"finding": data.model_dump(mode="json"), "source": snapshot(row)},
+        idempotency_key=f"historical-settlement:{quote_id}:{uuid4()}",
+    )
+    result = {"id": item.id}
+    db.commit()
+    return result
+
+
+@router.post("/{quote_id}/findings/{item_id}/decision")
+def decision(quote_id: UUID, item_id: UUID, data: Decision, ctx: TenantContext = Depends(scope),
+             db: Session = Depends(get_db)):
+    row, item = locked(db, ctx, quote_id)
+    if not item or item.id != item_id or item.status != "pending":
+        raise HTTPException(409, "No matching pending review")
+    if not independent(row, item, ctx.user.id):
+        raise HTTPException(403, "An independent reviewer is required")
+    if data.approve:
+        check_source(row)
+        if item.payload["source"] != snapshot(row):
+            raise HTTPException(409, "Source changed. Reject this finding and resubmit.")
+    decide_approval(db, approval=item, user_id=ctx.user.id, approved=data.approve,
+                    reason=f"{data.evidence} — {data.reason}")
+    db.commit()
+    return {"status": "approved" if data.approve else "rejected"}
+
+
+@router.post("/{quote_id}/findings/{item_id}/request-reversal")
+def request_reversal(quote_id: UUID, item_id: UUID, ctx: TenantContext = Depends(scope),
+                     db: Session = Depends(get_db)):
+    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    row, item = locked(db, ctx, quote_id)
+    check_source(row)
+    if (not item or item.id != item_id or item.status != "approved"
+            or item.payload["finding"]["classification"] != "unpaid"
+            or not item.decided_by_user_id or not independent(row, item, item.decided_by_user_id)
+            or item.payload["source"] != snapshot(row)):
+        raise HTTPException(409, "A current independently approved unpaid finding is required")
+    payment = db.get(PaymentTransaction, row["payment_id"])
+    adjustment = request_payment_adjustment(
+        db, company_id=ctx.company_id, branch_id=row["branch_id"], payment=payment,
+        adjustment_type="reversal", amount=row["amount"],
+        reason=f"No cash received. Historical settlement review {item.id}. Check all later loans before approval.",
+        idempotency_key=f"historical-reversal:{item.id}", requested_by_user_id=ctx.user.id,
+    )
+    result = {"id": adjustment.id, "status": adjustment.status}
+    db.commit()
+    return result

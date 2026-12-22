@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from routers.settlement_history import router as history_router
 from core.access_control import (
     CASHIER_ROLES,
     COMPANY_MANAGEMENT_ROLES,
@@ -83,6 +84,7 @@ from utils.payment_dates import current_payment_date, resolve_payment_date
 
 
 router = APIRouter(prefix="/loans", tags=["Company Loans and Recorded Payments"])
+router.include_router(history_router)
 
 
 class LastPaymentReversalRequest(BaseModel):
