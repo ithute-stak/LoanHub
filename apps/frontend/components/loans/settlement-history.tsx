@@ -20,6 +20,8 @@ const labels = {
 };
 type Classification = keyof typeof labels;
 type Review = {
+  can_self_review: boolean;
+  requester_decision?: {outcome: Classification | null; received_on: string | null} | null;
   id: string; status: string; own: boolean; requester: string; checker: string | null;
   created: string; decided: string | null; decision: string | null;
   finding: {classification: Classification; received_on: string | null; notes: string; evidence: string};
@@ -41,6 +43,7 @@ function status(row: Case) {
   const last = row.history[0];
   if (!last) return "Unreviewed";
   if (last.status === "pending") return "Awaiting review";
+  if (last.requester_decision) return last.status === "approved" ? "Requester confirmed" : "Requester rejected";
   if (last.status === "rejected") return "Needs revision";
   return last.finding.classification === "investigating" ? "Investigating" : "Finding approved";
 }
@@ -163,13 +166,15 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
   const [confirmed,setConfirmed] = useState(false);
   const last = r.history[0];
   const pending = last?.status === "pending";
+  const selfReview = pending && last.own && last.can_self_review;
   const needsDate = kind === "different_date" || kind === "verified";
   const path = "/" + r.quote_id + "/findings";
   const disabled = busy || notes.trim().length<10 || evidence.trim().length<5;
   const locked = r.quote_status !== "settled" || (r.adjustment && r.adjustment !== "rejected");
   function decide(approve:boolean) {
-    void save(path+"/"+last.id+"/decision",{approve,reason:notes,evidence},
-      approve ? "Finding approved. No money moved." : "Finding returned for revision.");
+    const outcome = selfReview && approve ? {outcome:kind,received_on:needsDate ? received : null} : {};
+    void save(path+"/"+last.id+"/decision",{approve,reason:notes,evidence,...outcome},
+      approve ? "Review confirmed. No money moved." : "Finding returned for revision.");
   }
   return <section className="min-w-0 space-y-3 break-words text-sm">
     <h3 className="text-lg font-bold">{r.reference} · {r.folio}</h3>
@@ -202,35 +207,52 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
     <p>{r.has_reference ? "Verify the supporting reference against the original cash book." : "No supporting payment reference recorded."}
       {r.receipt_principal != null && Number(r.receipt_principal)!==Number(r.principal) && " Receipt principal differs from the quote."}</p>
     {r.history.map(h => <div key={h.id} className="space-y-1 rounded-lg border p-3">
-      <strong>{labels[h.finding.classification]} · {h.status}</strong>
+      <strong>{labels[h.finding.classification]} · {h.requester_decision ? "Original submission" : h.status}</strong>
       <p>{h.finding.evidence} · {h.finding.notes}</p>
       {h.finding.received_on && <p>Cash date {h.finding.received_on}</p>}
       <p className="text-xs text-muted-foreground">Submitted {stamp(h.created)} UTC · {h.requester}</p>
+      {h.requester_decision && <p className="font-semibold">
+        {h.requester_decision.outcome ? "Requester confirmed · " + labels[h.requester_decision.outcome] : "Requester rejected · revision needed"}
+        {h.requester_decision.received_on && " · " + h.requester_decision.received_on}
+      </p>}
       {h.decision && <p>Decision recorded {h.decided && stamp(h.decided)} UTC · {h.checker} · {h.decision}</p>}
     </div>)}
     {locked ? <p>This case is read-only while adjusted or reversed.</p> :
-      pending && (last.own || !r.can_check) ? <p>An independent finance user uninvolved in these transactions must review the finding.</p> :
+      pending && !selfReview && (last.own || !r.can_check) ? <p>An independent finance user uninvolved in these transactions must review the finding.</p> :
       <>
-        {!pending && last?.status==="approved" && last.finding.classification==="unpaid" && r.can_request &&
+        {!pending && last?.status==="approved" && last.finding.classification==="unpaid" && !last.requester_decision && r.can_request &&
           <div className="space-y-2 rounded-xl border border-amber-500 p-3">
             <p>Review later loans and the original ledger first. A full reversal requires separate payment adjustment approval.</p>
             <label className="block"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/> I reviewed the linked loans and cash evidence.</label>
             <Button disabled={busy || !confirmed} onClick={()=>void save(path+"/"+last.id+"/request-reversal",{},
               "Reversal requested. Awaiting separate approval.")}>Request reversal of {formatMoney(Number(r.amount))}</Button>
           </div>}
-        <h4 className="font-bold">{pending ? "Independent decision" : last ? "Submit a revised finding" : "Record a finding"}</h4>
+        <h4 className="font-bold">{selfReview ? "Review your submission" : pending ? "Independent decision" : last ? "Submit a revised finding" : "Record a finding"}</h4>
+        {selfReview && <div className="space-y-2 rounded-xl border border-amber-500 p-3">
+          <p>This decision will be logged under your account. It cannot reverse a payment or change the loan balance.</p>
+          <label className="block">Outcome to confirm
+            <select className="w-full rounded-lg border bg-background p-2" value={kind} disabled={busy}
+              onChange={e=>{setKind(e.target.value as Classification);setReceived("");}}>
+              <option value="investigating">Select an outcome to confirm</option>
+              {Object.entries(labels).filter(([key])=>key!=="investigating").map(([key,value])=><option key={key} value={key}>{value}</option>)}
+            </select>
+          </label>
+          <p className="text-xs">To reject the submission, enter the evidence reference and reason below. Rejection returns it for revision.</p>
+        </div>}
         {!pending && <select aria-label="Finding" className="w-full rounded-lg border bg-background p-2" value={kind}
           onChange={e=>{setKind(e.target.value as Classification);setReceived("");}}>
           {Object.entries(labels).map(([key,value])=><option key={key} value={key}>{value}</option>)}
         </select>}
-        {!pending && needsDate && <label className="block">Actual receipt date<Input type="date" value={received} onChange={e=>setReceived(e.target.value)}/></label>}
-        <label className="block">{pending ? "Independent evidence reference" : "Evidence or report reference"}
+        {(!pending || selfReview) && needsDate && <label className="block">Actual receipt date<Input type="date" value={received} onChange={e=>setReceived(e.target.value)}/></label>}
+        <label className="block">{pending && !selfReview ? "Independent evidence reference" : "Evidence or report reference"}
           <Input maxLength={180} placeholder="Cash book page or signed report number" value={evidence} onChange={e=>setEvidence(e.target.value)}/></label>
         <label className="block">{pending ? "Decision reason" : "Findings and outstanding checks"}
           <Textarea value={notes} maxLength={pending?600:1000} onChange={e=>setNotes(e.target.value)}/></label>
         <p className="text-xs">Enter at least 5 characters for the reference and 10 for the notes. Exclude personal identifiers.</p>
-        {pending ? <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={disabled} onClick={()=>decide(false)}>Reject</Button>
-          <Button disabled={disabled} onClick={()=>decide(true)}>Approve finding only</Button></div> :
+        {pending ? <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={disabled} onClick={()=>decide(false)}>{selfReview ? "Reject case" : "Reject"}</Button>
+          <Button disabled={disabled || (selfReview && (kind==="investigating" || (needsDate && !received)))} onClick={()=>decide(true)}>
+            {selfReview ? "Confirm outcome" : "Approve finding only"}
+          </Button></div> :
           <Button disabled={disabled || (needsDate && !received)} onClick={()=>void save(path,{
             classification:kind,evidence,notes,received_on:needsDate?received:null,expected_amount:r.amount,previous_id:last?.id??null,
           },"Finding sent for independent review.")}>Submit for review</Button>}

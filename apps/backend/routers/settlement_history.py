@@ -1,5 +1,6 @@
 """Review early cash postings, reused proof references and possible loan replacements."""
-from datetime import date
+import os
+from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -38,6 +39,8 @@ class Finding(BaseModel):
 class Decision(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     approve: bool
+    outcome: Literal["verified", "different_date", "replacement", "unpaid"] | None = None
+    received_on: date | None = None
     reason: str = Field(min_length=10, max_length=600)
     evidence: str = Field(min_length=5, max_length=180)
 
@@ -172,6 +175,40 @@ def can_review(row, user):
     return all(row.get(key) != user for key in STAFF)
 
 
+def requester_allowed(item, user):
+    # A grant is pinned to one tenant, requester and explicit review IDs, never loan IDs.
+    if item.status != "pending" or item.requested_by_user_id != user:
+        return False
+    config = os.getenv("LOANHUB_HISTORICAL_REVIEW_GRANT", "")
+    try:
+        company, requester, ids = config.split(":")
+        allowed = {UUID(value) for value in ids.split(",")}
+        return (item.action_type == ACTION and item.resource_type == RESOURCE
+                and item.company_id == UUID(company) and user == UUID(requester)
+                and item.id in allowed)
+    except ValueError:
+        return False
+
+
+def record_requester_review(db, row, item, user, data):
+    if not requester_allowed(item, user):
+        raise HTTPException(403, "An independent reviewer is required")
+    if data.approve:
+        if not data.outcome:
+            raise HTTPException(422, "Select a verified outcome before confirming")
+        validate(Finding(classification=data.outcome, received_on=data.received_on,
+                         evidence=data.evidence, notes=data.reason, expected_amount=str(row["amount"])), row)
+    elif data.outcome or data.received_on:
+        raise HTTPException(422, "A rejection cannot confirm a settlement outcome")
+    # Preserve the original submission, including the initial investigation status.
+    item.payload = {**item.payload, "requester_decision": data.model_dump(mode="json")}
+    item.status = "approved" if data.approve else "rejected"
+    item.decided_by_user_id = user
+    item.decided_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    item.decision_reason = f"Requester review — {data.evidence} — {data.reason}"
+    db.add(item)
+
+
 def independent(row, item, user):
     return user != item.requested_by_user_id and can_review(row, user)
 
@@ -229,6 +266,8 @@ def queue(ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
     for item in history(db, ctx, [str(r["quote_id"]) for r in rows]).all():
         events.setdefault(item.resource_id, []).append({
             "id": item.id, "status": item.status, "created": item.created_at,
+            "can_self_review": requester_allowed(item, ctx.user.id),
+            "requester_decision": item.payload.get("requester_decision"),
             "finding": item.payload["finding"], "decision": item.decision_reason,
             "decided": item.decided_at, "own": item.requested_by_user_id == ctx.user.id,
             "requester": item.requested_by_user_id, "checker": item.decided_by_user_id,
@@ -281,14 +320,20 @@ def decision(quote_id: UUID, item_id: UUID, data: Decision, ctx: TenantContext =
     row, item = locked(db, ctx, quote_id)
     if not item or item.id != item_id or item.status != "pending":
         raise HTTPException(409, "No matching pending review")
-    if not independent(row, item, ctx.user.id):
+    own = item.requested_by_user_id == ctx.user.id
+    if not independent(row, item, ctx.user.id) and not requester_allowed(item, ctx.user.id):
         raise HTTPException(403, "An independent reviewer is required")
     if data.approve:
         check_source(row)
         if not source_matches(row, item):
             raise HTTPException(409, "Source changed. Reject this finding and resubmit.")
-    decide_approval(db, approval=item, user_id=ctx.user.id, approved=data.approve,
-                    reason=f"{data.evidence} — {data.reason}")
+    if own:
+        record_requester_review(db, row, item, ctx.user.id, data)
+    else:
+        if data.outcome or data.received_on:
+            raise HTTPException(422, "An independent decision cannot change the submitted finding")
+        decide_approval(db, approval=item, user_id=ctx.user.id, approved=data.approve,
+                        reason=f"{data.evidence} — {data.reason}")
     db.commit()
     return {"status": "approved" if data.approve else "rejected"}
 
@@ -300,6 +345,7 @@ def request_reversal(quote_id: UUID, item_id: UUID, ctx: TenantContext = Depends
     row, item = locked(db, ctx, quote_id)
     check_source(row)
     if (not item or item.id != item_id or item.status != "approved"
+            or item.payload.get("requester_decision")
             or item.payload["finding"]["classification"] != "unpaid"
             or not item.decided_by_user_id or not independent(row, item, item.decided_by_user_id)
             or not source_matches(row, item)):
