@@ -217,9 +217,12 @@ export function EarlySettlementDialog({
         idempotency_key: idempotencyKey,
       });
       if ("approval_id" in result) {
+        setCashReference("");
+        setReceipt("");
+        setReason("");
         setReview(result);
         setQuote(null);
-        toast.success("Submitted for independent review. The loan remains open.");
+        toast.success(result.can_confirm ? "Enter the full receipt number to finish." : "Submitted for independent review. The loan remains open.");
         return;
       }
       setQuote(result.settlement);
@@ -260,25 +263,39 @@ export function EarlySettlementDialog({
           <p role="status">{reviewState === "loading" ? "Checking for pending approvals…" : "Could not load approvals. Close and reopen to retry."}</p>
         ) : review ? (
           <section className="space-y-4">
-            <Badge>Awaiting independent cash verification</Badge>
+            <Badge>{review.own_request && review.can_confirm ? "Confirm cash receipt" : "Awaiting cash verification"}</Badge>
             <div className="grid gap-3 sm:grid-cols-2">
               <Stat label="Cash received" value={formatMoney(Number(review.amount))} />
               <Stat label="Interest to waive" value={formatMoney(Number(review.rebate))} />
             </div>
             <p>Settlement date {review.settlement_date} · Receipt ending in {review.receipt_suffix}</p>
             <p className="break-words text-sm">{review.agreement}</p>
-            {review.own_request ? (
-              <p>Ask another finance user to open this loan’s early settlement dialog and check the original receipt. No payment has been posted.</p>
+            <p className="text-sm text-muted-foreground">No payment has been posted. Closing this dialog leaves the request pending.</p>
+            {review.can_confirm ? (
+              <div className="space-y-2">
+                <Label htmlFor="check-receipt">Full receipt number</Label>
+                <Input id="check-receipt" autoComplete="off" maxLength={160} value={receipt}
+                  onChange={e => setReceipt(e.target.value)} disabled={paying} />
+                <p className="text-sm text-muted-foreground">Check the amount against the original receipt. Confirmation posts the payment, waives the displayed interest and closes the loan.</p>
+              </div>
+            ) : review.can_reject ? (
+              <p>Check the settlement date. Reject this request to create a fresh quote.</p>
             ) : (
+              <p>Another finance user must verify the original receipt.</p>
+            )}
+            {(review.can_confirm || review.can_reject) && (
               <>
-                <Label htmlFor="check-receipt">Check the amount against the original cash book and enter its full receipt reference</Label>
-                <Input id="check-receipt" maxLength={160} value={receipt} onChange={e => setReceipt(e.target.value)} disabled={paying} />
-                <Label htmlFor="check-reason">Verification notes or rejection reason</Label>
+                <Label htmlFor="check-reason">{review.own_request ? "Reason (required only for rejection)" : "Verification notes or rejection reason"}</Label>
                 <Textarea id="check-reason" maxLength={500} value={reason} onChange={e => setReason(e.target.value)} disabled={paying} />
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="outline" onClick={() => void decide(false)} disabled={paying || reason.trim().length < 3}>Reject</Button>
-                  <Button onClick={() => void decide(true)} disabled={paying || reason.trim().length < 3 || receipt.trim().length < 5}>Approve and close loan</Button>
+                  {review.can_reject && <Button type="button" variant="outline" className="text-destructive" onClick={() => void decide(false)}
+                    disabled={paying || reason.trim().length < 3}>Reject settlement</Button>}
+                  {review.can_confirm && <Button type="button" onClick={() => void decide(true)}
+                    disabled={paying || (!review.own_request && reason.trim().length < 3) || receipt.trim().length < 5 || !receipt.trim().endsWith(review.receipt_suffix)}>
+                    Confirm and close loan
+                  </Button>}
                 </div>
+                {review.can_reject && <p className="text-xs text-muted-foreground">Rejection requires a reason of at least three characters. It cancels this quote and leaves the loan open.</p>}
               </>
             )}
           </section>
@@ -408,8 +425,8 @@ export function EarlySettlementDialog({
 
                 {(isHistoricalLegacySettlement || evidence.payment_method === "cash") && (
                   <div className="space-y-3 rounded-2xl border border-amber-500/30 p-4">
-                    <p className="font-semibold">Cash receipt verification — not a quotation</p>
-                    <p className="text-sm text-muted-foreground">Only proceed if the money was actually received or the historical receipt has been verified. A second finance user must verify the unique receipt before the loan closes.</p>
+                    <p className="font-semibold">Cash receipt verification</p>
+                    <p className="text-sm text-muted-foreground">Only proceed if the money was actually received or the historical receipt has been verified. The full receipt number must be verified before the loan closes.</p>
                     <Label htmlFor="settlement-cash-amount">Actual cash received (LSL)</Label>
                     <Input id="settlement-cash-amount" type="number" min="0.01" step="0.01" value={cashAmount} disabled={paying} onChange={e => {setCashAmount(e.target.value); setCashConfirmed(false);}} />
                     <Label htmlFor="settlement-cash-reference">Supporting receipt or cash-book reference</Label>
@@ -469,7 +486,7 @@ export function EarlySettlementDialog({
 
         <DialogFooter className="mx-0 mb-0 flex-wrap">
           <Button variant="outline" disabled={paying} onClick={() => onOpenChange(false)}>
-            Cancel
+            {review ? "Close" : "Cancel"}
           </Button>
           {reviewState === "ready" && !review && quote ? (
             <LoadingButton
@@ -479,7 +496,7 @@ export function EarlySettlementDialog({
               onClick={() => void settle()}
             >
               <CircleDollarSign className="h-4 w-4" />
-              {isHistoricalLegacySettlement || evidence.payment_method === "cash" ? "Submit for approval" : "Request payment"} {formatMoney(quote.settlement_amount)}
+              {isHistoricalLegacySettlement || evidence.payment_method === "cash" ? "Submit for verification" : "Request payment"} {formatMoney(quote.settlement_amount)}
             </LoadingButton>
           ) : null}
         </DialogFooter>

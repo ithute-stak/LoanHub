@@ -88,3 +88,59 @@ def test_reference_conflicts(monkeypatch, posted, reserved):
         review.guard_reference(db, loan.company_id, " Receipt 99 ")
     assert error.value.status_code == 409
     db.execute.assert_called_once()
+
+
+@pytest.mark.parametrize("outcome", [
+    "confirm", "reject", "suffix", "wrong_prefix", "no_reason", "historical",
+    "other_company", "expired", "already_used", "day_changed", "stale_reject",
+])
+def test_requester_cash_decision(monkeypatch, outcome):
+    from services import governance_control_service
+
+    db, query, maker, loan, quote = fixture(monkeypatch)
+    monkeypatch.setattr(review, "current_payment_date", service.current_payment_date)
+    monkeypatch.setenv("LOANHUB_SELF_CONFIRM_CASH_COMPANIES",
+                       str(uuid4() if outcome == "other_company" else loan.company_id))
+    monkeypatch.setattr(governance_control_service, "ApprovalRequest", MagicMock(
+        side_effect=lambda **kw: SimpleNamespace(id=uuid4(), status="pending", **kw)))
+    request = submit(db, query, maker, loan, quote)
+    db.commit.reset_mock()
+    query.first.side_effect = [request, quote, quote, None, loan, True if outcome == "already_used" else None, None]
+    if outcome == "historical":
+        request.payload["historical"] = True
+    if outcome in ("day_changed", "stale_reject"):
+        request.payload["date"] = (service.current_payment_date() - timedelta(days=1)).isoformat()
+    if outcome == "expired":
+        quote.quote_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    approve = outcome not in ("reject", "no_reason", "stale_reject")
+    reason = "" if approve or outcome == "no_reason" else "Cash entry incorrect"
+    receipt = {"suffix": "100", "wrong_prefix": "OTHER-100"}.get(outcome, "RCPT-100")
+    monkeypatch.setattr(service, "PaymentTransaction", MagicMock(
+        side_effect=lambda **kw: SimpleNamespace(id=uuid4(), **kw)))
+    monkeypatch.setattr(service, "CashTransaction", MagicMock())
+
+    def act():
+        review.decide(db, loan, request.id, maker, approve, reason, receipt if approve else None)
+
+    if outcome not in ("confirm", "reject", "stale_reject"):
+        with pytest.raises(HTTPException):
+            act()
+        db.commit.assert_not_called()
+        service.finalize_early_settlement_payment.assert_not_called()
+        return
+    act()
+    assert request.decided_by_user_id == maker and request.decided_at
+    db.commit.assert_called_once()
+    if approve:
+        assert request.status == "approved"
+        payment = service.finalize_early_settlement_payment.call_args.args[1]
+        assert payment.verified_by_user_id == payment.initiated_by_user_id == maker
+        assert payment.provider_payload["verification_mode"] == "self_confirmed"
+    else:
+        assert request.status == "rejected" and quote.status == "expired"
+        assert request.decision_reason == reason and loan.balance == 120
+        service.finalize_early_settlement_payment.assert_not_called()
+    query.first.side_effect = [None]
+    with pytest.raises(HTTPException):
+        act()
+    db.commit.assert_called_once()
