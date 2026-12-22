@@ -82,7 +82,7 @@ def test_reversal_requires_latest_approved_unpaid_decision(monkeypatch):
     monkeypatch.setattr(h, "locked", lambda *_: (row, item))
     request = MagicMock(return_value=SimpleNamespace(id=uuid4(), status="pending_approval"))
     monkeypatch.setattr(h, "request_payment_adjustment", request)
-    for kind in ("verified", "different_date", "replacement", "investigating"):
+    for kind in ("verified", "different_date", "replacement", "investigating", "top_up", "reborrowed", "incorrect_entry"):
         item.payload["finding"] = {"classification": kind}
         with pytest.raises(HTTPException):
             h.request_reversal(row["quote_id"], item.id, ctx, db)
@@ -98,15 +98,43 @@ def test_linked_staff_cannot_decide(role):
     assert not h.independent({**case(), role: actor}, SimpleNamespace(requested_by_user_id=uuid4()), actor)
 
 
-@pytest.mark.parametrize("cash,expected", [
-    ("2500.00", "700.00"), ("1800.00", "0.00"), ("1500.00", "-300.00"), (None, None),
-])
-def test_replacement_cash_difference(cash, expected):
-    from decimal import Decimal
-    row = dict(recorded_amount=Decimal("1800.00"), proof_uses=17, next_id=uuid4(),
-               cash_out=Decimal(cash) if cash else None)
-    assert h.detection(row) == {"candidate": True, "reused": True, "difference": expected}
-    assert h.detection({"proof_uses": 1}) == {"candidate": False, "reused": False, "difference": None}
+def test_reborrowing_does_not_trigger_review_or_imply_an_offset():
+    row = dict(recorded_amount="1800.00", proof_uses=1, next_id=uuid4(), cash_out="2500.00")
+    assert h.detection(row) == {"later_application": True, "reused": False}
+    assert h.detection({"proof_uses": 17}) == {"later_application": False, "reused": True}
+    eligibility = h.SOURCE.split("WHERE q.company_id=:company")[-1]
+    assert "candidate.next_id" not in eligibility
+    assert "refs.uses>1" in eligibility and "q.settlement_date>" in eligibility
+    assert "prior.company_id=q.company_id" in eligibility and "prior.resource_id=CAST(q.id AS text)" in eligibility
+
+
+def test_reborrowing_requires_receipt_and_subsequent_disbursement(monkeypatch):
+    monkeypatch.setattr(h, "current_payment_date", lambda: date(2026, 12, 22))
+    row = dict(case(), next_id=uuid4(), paid_out_at=datetime(2026, 11, 6, 12))
+    receipt = finding("reborrowed", date(2026, 11, 6))
+    h.validate(receipt, row)
+    h.validate(finding("verified", receipt.received_on), row)
+    for changed in (dict(row, next_id=None), dict(row, paid_out_at=None),
+                    dict(row, paid_out_at=datetime(2026, 11, 6, 10))):
+        with pytest.raises(HTTPException):
+            h.validate(receipt, changed)
+    for day in (None, date(2026, 11, 5), date(2026, 11, 7)):
+        with pytest.raises(HTTPException):
+            h.validate(finding("reborrowed", day), row)
+
+
+@pytest.mark.parametrize("kind", ["top_up", "incorrect_entry", "investigating"])
+def test_non_cash_findings_do_not_record_receipt_dates(kind):
+    h.validate(finding(kind), case())
+    with pytest.raises(HTTPException):
+        h.validate(finding(kind, date(2026, 11, 6)), case())
+
+
+def test_retired_classification_is_read_only():
+    with pytest.raises(ValueError):
+        finding("replacement")
+    with pytest.raises(ValueError):
+        h.Decision(approve=True, outcome="replacement", reason="Checked both records", evidence="Book 123")
 
 
 def test_previous_review_compatible_and_new_review_binds_payout():
@@ -140,8 +168,8 @@ def test_queue_keeps_detection_advisory_and_staff_private(monkeypatch):
     monkeypatch.setattr(h, "source", lambda *_: [row])
     monkeypatch.setattr(h, "history", lambda *_: SimpleNamespace(all=lambda: []))
     result, = h.queue(ctx, db)
-    assert result["candidate"] and result["reused"] and not result["can_check"]
-    assert not result["history"] and result["difference"] is None
+    assert result["later_application"] and result["reused"] and not result["can_check"]
+    assert not result["history"] and "difference" not in result
     assert not set(h.STAFF).intersection(result)
     db.commit.assert_not_called()
 
@@ -207,3 +235,16 @@ def test_requester_confirmation_requires_current_records_and_outcome(monkeypatch
                        reason="Checked the ledger", evidence="Sheet 234"), ctx, db)
     assert item.status == "pending"
     db.commit.assert_not_called()
+
+@pytest.mark.parametrize("outcome", ["top_up", "incorrect_entry", "reborrowed"])
+def test_new_requester_outcomes_preserve_submission(monkeypatch, outcome):
+    monkeypatch.setattr(h, "current_payment_date", lambda: date(2026, 12, 22))
+    row, item, ctx = configured_review(monkeypatch)
+    row.update(next_id=uuid4(), paid_out_at=datetime(2026, 11, 6, 12))
+    item.payload["source"] = h.snapshot(row)
+    data = h.Decision(approve=True, outcome=outcome, evidence="Sheet 234", reason="Checked both records",
+                      received_on=date(2026, 11, 6) if outcome == "reborrowed" else None)
+    h.decision(row["quote_id"], item.id, data, ctx, MagicMock())
+    assert item.payload["finding"]["classification"] == "investigating"
+    assert item.payload["requester_decision"]["outcome"] == outcome
+    assert item.status == "approved"
