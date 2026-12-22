@@ -2420,3 +2420,29 @@ def verify_client_kyc(
         db.rollback()
         raise HTTPException(409, "Refresh the review") from exc
     return result
+
+
+
+@router.post("/assisted-onboarding", response_model=CompanyClientRead, status_code=201)
+def assisted_onboarding(
+    payload: AssistedCompanyClientCreate,
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    from database.models.branch import CompanyBranch
+
+    require_tenant_roles(context, LENDING_ROLES)
+    if (not payload.consent_to_share_profile or not payload.consent_to_credit_checks
+            or not payload.branch_id or not (payload.national_id or "").strip()
+            or payload.date_of_birth >= date.today()):
+        raise HTTPException(422, "Check identity, branch and borrower consent")
+    assert_branch_scope(context, payload.branch_id)
+    if not db.query(CompanyBranch.id).filter_by(
+        id=payload.branch_id, company_id=context.company_id, is_active=True
+    ).first():
+        raise HTTPException(403, "Active company branch required")
+    # No credential is disclosed to staff. Borrower access requires separate verification.
+    data = payload.model_copy(update={"temporary_password": secrets.token_urlsafe(32)})
+    return _client_read(create_assisted_company_client(
+        db, payload=data, context=context, preserve_existing=True,
+    ))

@@ -1255,10 +1255,11 @@ def underwriting_review(application_id: UUID, db: Session = Depends(get_db),
             id=app.affordability_assessment_id, application_id=app.id,
             company_id=context.company_id, borrower_id=app.borrower_id,
         ).first()
-        if assessment:
+        if assessment and (app.affordability_snapshot or {}).get("review_decision_id"):
             decision = db.query(CreditDecision).filter_by(
                 company_id=context.company_id, application_id=app.id, borrower_id=app.borrower_id,
-            ).filter(CreditDecision.input_snapshot["assessment_id"].astext == str(assessment.id),
+            ).filter(CreditDecision.id == UUID(app.affordability_snapshot["review_decision_id"]),
+                     CreditDecision.input_snapshot["assessment_id"].astext == str(assessment.id),
                      CreditDecision.input_snapshot["source"].astext == "reviewed_budget").order_by(
                          CreditDecision.created_at.asc()).first()
             if decision:
@@ -1302,7 +1303,11 @@ def assess_budget(application_id: UUID, payload: ReviewedBudget, db: Session = D
         reviewed_totals=totals, commit=False,
     )
     bureau = assessment.input_snapshot["credit_bureau"]
-    if not bureau["fresh"] or bureau["score"] is None:
+    from database.models.lending_operations import CreditBureauEnquiry
+
+    report = db.get(CreditBureauEnquiry, UUID(bureau["enquiry_id"])) if bureau.get("enquiry_id") else None
+    if (not bureau["fresh"] or bureau["score"] is None or not report or not report.consent_confirmed
+            or (report.expires_at and report.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None))):
         raise HTTPException(409, "Fresh bureau score required")
     decision = evaluate_credit_decision(
         db, company_id=context.company_id, borrower_id=app.borrower_id, application_id=app.id,
@@ -1313,6 +1318,7 @@ def assess_budget(application_id: UUID, payload: ReviewedBudget, db: Session = D
                            "monthly_obligations": str(assessment.existing_debt_installments),
                            "credit_score": str(bureau["score"])}, commit=False,
     )
+    app.affordability_snapshot = {**app.affordability_snapshot, "review_decision_id": str(decision.id)}
     if assessment.decision != "eligible" and decision.decision == "approve":
         decision.decision = "refer"
         decision.reasons = [*decision.reasons, "Affordability requires review"]

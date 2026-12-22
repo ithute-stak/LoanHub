@@ -591,7 +591,7 @@ def company_client_or_404(db: Session, *, account_id: UUID, company_id: UUID) ->
     return item
 
 
-def create_assisted_company_client(db: Session, *, payload, context: TenantContext) -> CompanyBorrowerAccount:
+def create_assisted_company_client(db: Session, *, payload, context: TenantContext, preserve_existing: bool = False) -> CompanyBorrowerAccount:
     """Open or link a borrower account for the active lending company.
 
     A national-ID match reuses the existing global borrower identity after a
@@ -650,6 +650,21 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                 status_code=409,
                 detail="This borrower already has an account with the active company.",
             )
+
+        if preserve_existing:
+            # Linking at a second lender must not clear payroll, employer or debt records.
+            if (not existing_person.user.phone or
+                    existing_person.user.phone.strip().removeprefix("+266") != phone.removeprefix("+266")
+                    or not borrower.consent_to_share_profile or not borrower.consent_to_credit_checks):
+                raise HTTPException(409, "Verify existing contact and consent with the borrower")
+            try:
+                return _create_company_borrower_account(
+                    db, borrower=borrower, branch_id=branch_id, context=context,
+                    source="existing_borrower_link", fee_config=fee_config,
+                )
+            except IntegrityError as exc:
+                db.rollback()
+                raise HTTPException(409, "This borrower is already linked") from exc
 
         employer_group = (
             resolve_employer_group(
@@ -773,7 +788,8 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             employment_status=payload.employment_status,
             employment_type=employment_type,
             employer_group_id=employer_group.id if employer_group is not None else None,
-            employer_name=employer_group.name if employer_group is not None else None,
+            employer_name=(employer_group.name if employer_group is not None else
+                           clean_optional(payload.employer_name) if preserve_existing and (is_employed or is_self_employed) else None),
             income_day=payload.income_day,
             job_title=clean_optional(payload.job_title) if (is_employed or is_self_employed) else None,
             monthly_income=payload.monthly_income,
@@ -818,4 +834,3 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
     except IntegrityError as error:
         db.rollback()
         raise HTTPException(status_code=409, detail="Borrower account details already exist") from error
-
