@@ -341,6 +341,26 @@ export async function createEarlySettlementQuote(
   ).data;
 }
 
+export type PendingCashReview = {
+  approval_id: string;
+  own_request: boolean;
+  amount: string;
+  rebate: string;
+  settlement_date: string;
+  agreement: string;
+  receipt_suffix: string;
+};
+
+export async function getCashReview(loanId: string) {
+  return (await api.get<PendingCashReview | null>(`/loans/${loanId}/early-settlements/review`)).data;
+}
+
+export async function decideCashReview(loanId: string, requestId: string, approve: boolean, reason: string, receipt: string) {
+  await api.post(`/loans/${loanId}/early-settlements/review/${requestId}`, {
+    approve, reason, receipt: approve ? receipt.trim() : null,
+  });
+}
+
 export async function payEarlySettlement(
   loanId: string,
   settlementId: string,
@@ -357,9 +377,9 @@ export async function payEarlySettlement(
     notes?: string | null;
     idempotency_key?: string;
   },
-): Promise<EarlySettlementPaymentResult> {
+): Promise<EarlySettlementPaymentResult | PendingCashReview> {
   return (
-    await api.post<EarlySettlementPaymentResult>(
+    await api.post<EarlySettlementPaymentResult | PendingCashReview>(
       `/loans/${loanId}/early-settlements/${settlementId}/pay`,
       payload,
     )

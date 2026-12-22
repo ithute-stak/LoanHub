@@ -9,6 +9,7 @@ from uuid import UUID
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
+from database.models.governance_control import ApprovalRequest
 from database.models.cash import CashTransaction
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_staff import CompanyStaff
@@ -720,12 +721,13 @@ def initiate_early_settlement_payment(
     cash_received_confirmed: bool = False,
     cash_received_amount: Decimal | None = None,
     cash_evidence_reference: str | None = None,
-) -> PaymentTransaction:
+    review: ApprovalRequest | None = None,
+) -> PaymentTransaction | ApprovalRequest:
     quote_id = quote.id
     quote = (
         db.query(LoanEarlySettlement)
         .filter(LoanEarlySettlement.id == quote_id)
-        .with_for_update()
+        .with_for_update().populate_existing()
         .first()
     )
     if not quote:
@@ -739,10 +741,10 @@ def initiate_early_settlement_payment(
     )
     if existing:
         linked_quote = _quote_from_payment(db, existing)
-        if linked_quote and linked_quote.id == quote.id:
+        if review is None and linked_quote and linked_quote.id == quote.id:
             return existing
         raise HTTPException(status_code=409, detail="Idempotency key belongs to another payment")
-    if quote.status != "quoted":
+    if quote.status != ("processing" if review else "quoted"):
         raise HTTPException(status_code=409, detail="This settlement quote is no longer payable")
 
     now = datetime.now(timezone.utc)
@@ -750,8 +752,9 @@ def initiate_early_settlement_payment(
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=timezone.utc)
     if expires_at < now:
-        quote.status = "expired"
-        db.commit()
+        if review is None:
+            quote.status = "expired"
+            db.commit()
         raise HTTPException(status_code=410, detail="The early-settlement quote has expired")
     if not borrower_acknowledged:
         raise HTTPException(status_code=422, detail="Borrower acknowledgement is required")
@@ -765,7 +768,9 @@ def initiate_early_settlement_payment(
     if payment_method not in {PaymentMethod.CASH, PaymentMethod.LELEFAPAYGATE}:
         raise HTTPException(status_code=422, detail="Use Cash or LelefaPayGate for early settlement")
 
-    loan = db.get(ClientCompanyLoan, quote.loan_id)
+    loan = db.query(ClientCompanyLoan).filter(
+        ClientCompanyLoan.id == quote.loan_id, ClientCompanyLoan.company_id == quote.company_id,
+    ).with_for_update().populate_existing().first()
     if not loan:
         raise HTTPException(status_code=404, detail="Settlement loan was not found")
     if is_legacy_loan_locked(db, loan.company_id, loan.id):
@@ -773,6 +778,14 @@ def initiate_early_settlement_payment(
             status_code=409,
             detail="This historical loan is locked. An authorized administrator must unlock it before initiating settlement.",
         )
+    if review is None:
+        assert_no_settlement_in_progress(db, loan.id)
+    if payment_method == PaymentMethod.CASH and (
+        loan.status not in {LoanStatus.ACTIVE, LoanStatus.DEFAULTED}
+        or money(loan.balance) != money(quote.original_balance)
+        or money(loan.total_repayable) != money(quote.original_total_repayable)
+    ):
+        raise HTTPException(409, "Loan terms changed. Request a new quote.")
     if money(loan.amount_paid) != money(quote.original_amount_paid):
         raise HTTPException(status_code=409, detail="The loan changed after this quote; create a new quote")
 
@@ -809,6 +822,18 @@ def initiate_early_settlement_payment(
     quote.agreement_reference = (agreement_reference or "").strip() or None
     quote.status = "processing"
     db.add(quote)
+    if payment_method == PaymentMethod.CASH:
+        from services.settlement_review import guard_reference, reserve
+        if review is None:
+            return reserve(db, quote, loan, initiated_by_user_id, cash_evidence_reference,
+                           notes, historical_legacy_settlement)
+        if (review.status != "approved" or not review.decided_by_user_id
+                or review.decided_by_user_id == initiated_by_user_id
+                or review.requested_by_user_id != initiated_by_user_id
+                or review.company_id != loan.company_id or review.resource_id != str(quote.id)
+                or review.payload["historical"] != historical_legacy_settlement):
+            raise HTTPException(409, "Independent approval required for this settlement date")
+        guard_reference(db, loan.company_id, cash_evidence_reference, review.id)
     # Keep cash settlement, evidence and closure in one transaction. Gateway
     # initiation retains its existing committed processing state.
     if payment_method == PaymentMethod.LELEFAPAYGATE:
@@ -876,13 +901,14 @@ def initiate_early_settlement_payment(
         idempotency_key=key,
         provider_reference=reference,
         proof_reference=cash_evidence_reference.strip(),
-        verified_by_user_id=initiated_by_user_id,
+        verified_by_user_id=review.decided_by_user_id,
         verified_at=now,
         completed_at=effective_completed_at,
         provider_payload={
             **integration_context,
             "method": "cash",
             "cash_received_confirmed": True,
+            "approval_id": str(review.id),
             "cash_received_amount": str(cash_received_amount),
             "cash_evidence_reference": cash_evidence_reference.strip(),
             "agreement_note": quote.agreement_note,
