@@ -2,6 +2,7 @@
 
 import {useCallback, useEffect, useRef, useState} from "react";
 import {api} from "@/lib/api";
+import {SettlementReversalPreview} from "./settlement-reversal-preview";
 import {formatMoney} from "@/lib/format";
 import {Button} from "@/components/ui/button";
 import {Input} from "@/components/ui/input";
@@ -240,6 +241,9 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
       </p>}
       {h.decision && <p>Decision recorded {h.decided && stamp(h.decided)} UTC · {h.checker} · {h.decision}</p>}
     </div>)}
+    {!busy && !locked && r.can_request && last?.status === "approved" && latestFinding(r) === "unpaid" && (
+      <SettlementReversalPreview url={base + path + "/" + last.id + "/reversal-preview"} />
+    )}
     {locked ? <p>This case is read-only while adjusted or reversed.</p> :
       pending && !selfReview && (last.own || !r.can_check) ? <p>An independent finance user uninvolved in these transactions must review the finding.</p> :
       <>

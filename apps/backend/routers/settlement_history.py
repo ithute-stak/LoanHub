@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from database.session import get_db
 from services.governance_control_service import (
     create_approval, decide_approval, request_payment_adjustment,
 )
+from services.settlement_reversal_preview import preview
 from utils.payment_dates import current_payment_date
 
 router = APIRouter(prefix="/settlement-history")
@@ -151,7 +152,7 @@ SOURCE = """
 """
 
 
-def source(db, ctx, quote_id=None):
+def source(db, ctx, quote_id=None, *, lock=True):
     sql = SOURCE
     params = {"company": ctx.company_id}
     if ctx.branch_id and ctx.role not in COMPANY_MANAGEMENT_ROLES and not ctx.is_platform_admin:
@@ -161,7 +162,9 @@ def source(db, ctx, quote_id=None):
         sql += " AND l.branch_id=:branch"
         params["branch"] = ctx.branch_id
     if quote_id:
-        sql += " AND q.id=:quote FOR UPDATE OF p, q, l"
+        sql += " AND q.id=:quote"
+        if lock:
+            sql += " FOR UPDATE OF p, q, l"
         params["quote"] = quote_id
     else:
         sql += " ORDER BY (CAST(l.disbursed_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Maseru' AS date) = CAST(q.settled_at AT TIME ZONE 'UTC' AT TIME ZONE 'Africa/Maseru' AS date)) DESC NULLS LAST, p.proof_reference IS NULL DESC, q.settled_at"
@@ -371,3 +374,24 @@ def request_reversal(quote_id: UUID, item_id: UUID, ctx: TenantContext = Depends
     result = {"id": adjustment.id, "status": adjustment.status}
     db.commit()
     return result
+
+
+@router.get("/{quote_id}/findings/{item_id}/reversal-preview")
+def reversal_preview(quote_id: UUID, item_id: UUID, response: Response, ctx: TenantContext = Depends(scope),
+                     db: Session = Depends(get_db)):
+    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    response.headers["Cache-Control"] = "private, no-store"
+    rows = source(db, ctx, quote_id, lock=False)
+    if not rows:
+        raise HTTPException(404, "Settlement not found")
+    row = rows[0]
+    check_source(row)
+    item = history(db, ctx, [str(quote_id)]).first()
+    if not item or item.id != item_id or item.status != "approved" or not source_matches(row, item):
+        raise HTTPException(409, "Refresh the case and review the current settlement first.")
+    decision = item.payload.get("requester_decision")
+    outcome = decision.get("outcome") if decision else item.payload["finding"]["classification"]
+    if outcome != "unpaid":
+        raise HTTPException(409, "A confirmed no-repayment finding is required.")
+    checked = bool(not decision and item.decided_by_user_id and independent(row, item, item.decided_by_user_id))
+    return preview(db, ctx.company_id, row, current_payment_date(), checked)
