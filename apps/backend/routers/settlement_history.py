@@ -1,4 +1,4 @@
-"""Review early cash postings, reused proof references and possible loan replacements."""
+"""Review early cash postings, reused proof references and subsequent borrowing."""
 import os
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -26,9 +26,13 @@ ACTION = "historical_cash_reconciliation"
 RESOURCE = "loan_early_settlement"
 
 
+# Keep different_date for older clients and receipt-date discrepancies.
+Outcome = Literal["verified", "different_date", "reborrowed", "top_up", "unpaid", "incorrect_entry"]
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
-    classification: Literal["verified", "different_date", "replacement", "unpaid", "investigating"]
+    classification: Outcome | Literal["investigating"]
     evidence: str = Field(min_length=5, max_length=180)
     notes: str = Field(min_length=10, max_length=1000)
     received_on: date | None = None
@@ -39,7 +43,7 @@ class Finding(BaseModel):
 class Decision(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     approve: bool
-    outcome: Literal["verified", "different_date", "replacement", "unpaid"] | None = None
+    outcome: Outcome | None = None
     received_on: date | None = None
     reason: str = Field(min_length=10, max_length=600)
     evidence: str = Field(min_length=5, max_length=180)
@@ -138,7 +142,12 @@ SOURCE = """
  WHERE q.company_id=:company AND p.payment_method='cash'
    AND q.status IN ('settled','reversed')
    AND (q.settlement_date>CAST(timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS date)
-        OR candidate.next_id IS NOT NULL OR refs.uses>1)
+        OR refs.uses>1
+        -- Later borrowing is context only. Retain previously submitted cases for review.
+        OR EXISTS (SELECT 1 FROM approval_requests prior
+                   WHERE prior.company_id=q.company_id AND prior.resource_id=CAST(q.id AS text)
+                     AND prior.action_type='historical_cash_reconciliation'
+                     AND prior.resource_type='loan_early_settlement'))
 """
 
 
@@ -230,11 +239,9 @@ DETECTION_FIELDS = {
 
 
 def detection(row):
-    cash = row.get("cash_out")
     return {
-        "candidate": row.get("next_id") is not None,
+        "later_application": row.get("next_id") is not None,
         "reused": (row.get("proof_uses") or 0) > 1,
-        "difference": str(cash - row["recorded_amount"]) if cash is not None else None,
     }
 
 
@@ -285,12 +292,16 @@ def queue(ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
 def validate(item, row):
     if item.expected_amount != str(row["amount"]):
         raise HTTPException(409, "Displayed amount changed")
-    if item.classification in ("verified", "different_date"):
+    if item.classification in ("verified", "different_date", "reborrowed"):
         if not item.received_on or item.received_on > current_payment_date():
             raise HTTPException(422, "Enter the actual receipt date, no later than today")
         if row["disbursed"] and item.received_on < row["disbursed"].date():
             raise HTTPException(422, "Receipt cannot precede disbursement")
-        if (item.received_on == row["posted"].date()) != (item.classification == "verified"):
+        if item.classification == "reborrowed":
+            payout = row.get("paid_out_at")
+            if not row.get("next_id") or not payout or payout < row["posted"] or item.received_on > payout.date():
+                raise HTTPException(422, "Verify a subsequent loan disbursement on or after the cash receipt")
+        elif (item.received_on == row["posted"].date()) != (item.classification == "verified"):
             raise HTTPException(422, "Receipt date conflicts with classification")
     elif item.received_on:
         raise HTTPException(422, "Only verified cash findings accept a receipt date")
