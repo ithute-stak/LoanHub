@@ -27,6 +27,7 @@ from core.access_control import (
     require_tenant_roles,
 )
 from database.models.audit_log import AuditLog
+from database.models.origination import BorrowerKYCProfile
 from database.models.borrower import Borrower
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_client import CompanyBorrowerAccount
@@ -2321,3 +2322,101 @@ def create_internal_client_loan_request(
         application,
         from_attributes=True,
     )
+
+
+class ClientKYCVerification(BaseModel, extra="forbid", str_strip_whitespace=True):
+    account_reference: str = Field(min_length=1, max_length=70)
+    revision: str = Field(min_length=1, max_length=100)
+    evidence: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{3,119}$")
+    identity_verified: bool = Field(strict=True)
+    address_verified: bool = Field(strict=True)
+    phone_verified: bool = Field(strict=True)
+    screening_clear: bool = Field(strict=True)
+
+
+def _client_kyc(db, context, account_id, *, lock=False):
+    query = db.query(CompanyBorrowerAccount).filter(
+        CompanyBorrowerAccount.id == account_id,
+        CompanyBorrowerAccount.company_id == context.company_id,
+    )
+    account = (query.with_for_update() if lock else query).one_or_none()
+    if not account:
+        raise HTTPException(404, "Client account not found")
+    assert_branch_scope(context, account.branch_id)
+    if account.status != "active":
+        raise HTTPException(409, "Active client account required")
+    if lock:
+        db.query(Borrower.id).filter(Borrower.id == account.borrower_id).with_for_update().one()
+    query = db.query(BorrowerKYCProfile).filter(BorrowerKYCProfile.borrower_id == account.borrower_id)
+    profile = (query.with_for_update() if lock else query).one_or_none()
+    if profile and profile.company_id != context.company_id:
+        raise HTTPException(409, "KYC requires reconciliation")
+    return account, profile
+
+
+def _kyc_snapshot(account, profile):
+    state = profile.status if profile else "not_started"
+    expired = bool(profile and profile.expires_at and
+                   profile.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None))
+    blocked = bool(profile and (profile.sanctions_hit or profile.fraud_flag or
+                               profile.politically_exposed or profile.adverse_media_hit))
+    return {
+        "id": account.id, "company_id": account.company_id, "branch_id": account.branch_id,
+        "revision": account.updated_at.isoformat() + "/" + (profile.updated_at.isoformat() if profile else "new"),
+        "status": "expired" if expired else state,
+        "eligible": not blocked and not expired and state in {"not_started", "documents_pending", "under_review"},
+        "reviewed_at": profile.reviewed_at if profile else None,
+        "expires_at": profile.expires_at if profile else None,
+        "identity_verified": bool(profile and profile.identity_verified),
+        "address_verified": bool(profile and profile.address_verified),
+        "phone_verified": bool(profile and profile.phone_verified),
+    }
+
+
+@router.get("/{account_id}/kyc-review")
+def client_kyc_review(
+    account_id: UUID, db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    return _kyc_snapshot(*_client_kyc(db, context, account_id))
+
+
+@router.patch("/{account_id}/kyc-review")
+def verify_client_kyc(
+    account_id: UUID, payload: ClientKYCVerification, db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
+    if not all((payload.identity_verified, payload.address_verified, payload.phone_verified,
+                payload.screening_clear)):
+        raise HTTPException(422, "Complete all verification checks")
+    account, profile = _client_kyc(db, context, account_id, lock=True)
+    before = _kyc_snapshot(account, profile)
+    if (not before["eligible"] or payload.revision != before["revision"]
+            or payload.account_reference != account.account_reference):
+        raise HTTPException(409, "Refresh the review or escalate to compliance")
+    if not profile:
+        profile = BorrowerKYCProfile(company_id=context.company_id, borrower_id=account.borrower_id)
+        db.add(profile)
+    profile.status = "verified"
+    profile.identity_verified = profile.address_verified = profile.phone_verified = True
+    profile.reviewed_by_user_id = context.user.id
+    profile.reviewed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        db.flush()
+        db.add(AuditLog(
+            user_id=context.user.id, company_id=context.company_id, branch_id=account.branch_id,
+            action="company_client.kyc_verified", table_name="borrower_kyc_profiles",
+            entity_type="borrower_kyc_profile", record_id=profile.id,
+            description="Manager attested identity, address, phone and clear screening.",
+            actor_role=context.role.value, severity="info", status="success",
+            event_data={"client_id": str(account.id), "prior_status": before["status"],
+                        "evidence_reference": payload.evidence},
+        ))
+        result = _kyc_snapshot(account, profile)
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Refresh the review") from exc
+    return result

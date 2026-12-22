@@ -356,6 +356,14 @@ def save_financial_profile(
     actor_role: str | None = None,
 ) -> dict:
     identity = borrower_identity(db, borrower_id)
+    # The current schema has one profile per borrower. Never transfer it
+    # between companies through a whole-profile update.
+    db.query(Borrower.id).filter(Borrower.id == borrower_id).with_for_update().one()
+    existing_kyc = db.query(BorrowerKYCProfile).filter(
+        BorrowerKYCProfile.borrower_id == borrower_id
+    ).with_for_update().one_or_none()
+    if existing_kyc and existing_kyc.company_id != company_id:
+        raise HTTPException(409, "KYC requires reconciliation")
     before_profile = financial_profile_payload(
         db,
         company_id=company_id,
@@ -655,13 +663,17 @@ def financial_profile_payload(
     borrower_id: UUID,
     identity: dict | None = None,
 ) -> dict:
-    del company_id
     identity = identity or borrower_identity(db, borrower_id)
     kyc = (
         db.query(BorrowerKYCProfile)
+        .filter(BorrowerKYCProfile.company_id == company_id)
         .filter(BorrowerKYCProfile.borrower_id == borrower_id)
         .first()
     )
+    kyc_data = serialize(kyc) if kyc else None
+    if (kyc and kyc.expires_at and kyc.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None)
+            and kyc.status == "verified"):
+        kyc_data["status"] = "expired"
     employment = (
         db.query(BorrowerEmploymentProfile)
         .filter(BorrowerEmploymentProfile.borrower_id == borrower_id)
@@ -712,7 +724,7 @@ def financial_profile_payload(
 
     return {
         "identity": identity,
-        "kyc": serialize(kyc) if kyc else None,
+        "kyc": kyc_data,
         "employment": serialize(employment) if employment else None,
         "income_sources": [serialize(item) for item in incomes],
         "expenses": [serialize(item) for item in expenses],
