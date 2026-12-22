@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from routers import (
+    borrower_portal,
     account,
     accounting,
     ai_intelligence,
@@ -119,6 +120,7 @@ from routers import (
 )
 
 api_router = APIRouter()
+api_router.include_router(borrower_portal.router)
 
 _WORKSPACE_DOCUMENT_ROUTE_OVERRIDES = {
     ("GET", "/workspace-documents"),
@@ -176,3 +178,4 @@ _ROUTE_REGISTRY = (
 
 for child_router in _ROUTE_REGISTRY:
     api_router.include_router(child_router)
+
