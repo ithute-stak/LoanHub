@@ -144,3 +144,66 @@ def test_queue_keeps_detection_advisory_and_staff_private(monkeypatch):
     assert not result["history"] and result["difference"] is None
     assert not set(h.STAFF).intersection(result)
     db.commit.assert_not_called()
+
+
+def configured_review(monkeypatch):
+    row = case()
+    user = row["poster"]
+    item = SimpleNamespace(id=uuid4(), company_id=uuid4(), requested_by_user_id=user,
+                           action_type=h.ACTION, resource_type=h.RESOURCE, status="pending",
+                           payload={"source": h.snapshot(row), "finding": {"classification": "investigating"}})
+    monkeypatch.setenv("LOANHUB_HISTORICAL_REVIEW_GRANT", f"{item.company_id}:{user}:{item.id}")
+    monkeypatch.setattr(h, "locked", lambda *_: (row, item))
+    ctx = SimpleNamespace(user=SimpleNamespace(id=user), company_id=item.company_id)
+    return row, item, ctx
+
+
+@pytest.mark.parametrize("change", ["company_id", "requested_by_user_id", "id", "action_type",
+                                    "resource_type", "status", "disabled", "malformed"])
+def test_requester_exception_is_pinned(monkeypatch, change):
+    row, item, ctx = configured_review(monkeypatch)
+    assert h.requester_allowed(item, ctx.user.id)
+    if change in ("disabled", "malformed"):
+        monkeypatch.setenv("LOANHUB_HISTORICAL_REVIEW_GRANT", "" if change == "disabled" else "bad:bad:*")
+    else:
+        setattr(item, change, uuid4())
+    assert not h.requester_allowed(item, ctx.user.id)
+    with pytest.raises(HTTPException):
+        h.decision(row["quote_id"], item.id, h.Decision(approve=False, reason="Needs revision",
+                   evidence="Book 123"), ctx, MagicMock())
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_requester_decision_once_only_no_money(monkeypatch, approve):
+    row, item, ctx = configured_review(monkeypatch)
+    db = MagicMock()
+    adjust = MagicMock()
+    monkeypatch.setattr(h, "request_payment_adjustment", adjust)
+    data = h.Decision(approve=approve, outcome="unpaid" if approve else None,
+                      reason="Checked the original book", evidence="Sheet 123")
+    h.decision(row["quote_id"], item.id, data, ctx, db)
+    assert item.status == ("approved" if approve else "rejected")
+    assert item.payload["finding"]["classification"] == "investigating"
+    assert item.payload["requester_decision"] == data.model_dump(mode="json")
+    assert item.decided_by_user_id == ctx.user.id and item.decided_at
+    with pytest.raises(HTTPException):
+        h.decision(row["quote_id"], item.id, data, ctx, db)
+    monkeypatch.setattr(h, "require_tenant_roles", lambda *_: None)
+    item.payload["finding"]["classification"] = "unpaid"
+    with pytest.raises(HTTPException):
+        h.request_reversal(row["quote_id"], item.id, ctx, db)
+    adjust.assert_not_called()
+    db.commit.assert_called_once()
+
+
+def test_requester_confirmation_requires_current_records_and_outcome(monkeypatch):
+    row, item, ctx = configured_review(monkeypatch)
+    db = MagicMock()
+    for outcome in (None, "verified", "different_date", "unpaid"):
+        if outcome == "unpaid":
+            row["later_open"] += 1
+        with pytest.raises(HTTPException):
+            h.decision(row["quote_id"], item.id, h.Decision(approve=True, outcome=outcome,
+                       reason="Checked the ledger", evidence="Sheet 234"), ctx, db)
+    assert item.status == "pending"
+    db.commit.assert_not_called()
