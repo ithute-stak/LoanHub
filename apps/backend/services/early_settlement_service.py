@@ -685,6 +685,16 @@ def finalize_early_settlement_payment(
     return quote
 
 
+def validate_settlement_posting_date(settlement_date: date) -> date:
+    today = current_payment_date()
+    if settlement_date > today:
+        raise HTTPException(
+            status_code=422,
+            detail="Future settlement quotes are estimates only. Calculate a quote for today to pay now.",
+        )
+    return today
+
+
 def validate_cash_settlement_evidence(quote, confirmed, received_amount, reference):
     if confirmed is not True or received_amount is None:
         raise HTTPException(422, "Confirm actual cash receipt separately from borrower acknowledgement")
@@ -766,11 +776,12 @@ def initiate_early_settlement_payment(
     if money(loan.amount_paid) != money(quote.original_amount_paid):
         raise HTTPException(status_code=409, detail="The loan changed after this quote; create a new quote")
 
+    today = validate_settlement_posting_date(quote.settlement_date)
     historical_legacy_settlement = (
-        quote.settlement_date < current_payment_date()
+        quote.settlement_date < today
         and is_legacy_cashout_loan(loan)
     )
-    if quote.settlement_date < current_payment_date() and not historical_legacy_settlement:
+    if quote.settlement_date < today and not historical_legacy_settlement:
         raise HTTPException(
             status_code=422,
             detail="Only legacy cash-out loans can use a historical settlement date",
