@@ -1104,6 +1104,8 @@ def borrower_sign_contract(
     assert_branch_scope(context, linked_loan.branch_id)
     if contract.locked_at:
         raise HTTPException(status_code=409, detail="The signed contract is locked")
+    if contract.borrower_signed_at:
+        raise HTTPException(409, "Borrower signature already recorded")
     contract.borrower_signature_name = payload.signature_name.strip()
     contract.borrower_signature_method = payload.signature_method
     contract.borrower_signed_at = datetime.now(timezone.utc)
@@ -1141,6 +1143,8 @@ def company_sign_contract(
     assert_branch_scope(context, linked_loan.branch_id)
     if contract.locked_at:
         raise HTTPException(status_code=409, detail="The signed contract is locked")
+    if contract.company_signed_at:
+        raise HTTPException(409, "Company signature already recorded")
     contract.company_signer_user_id = context.user.id
     contract.company_signature_method = payload.signature_method
     contract.company_signed_at = datetime.now(timezone.utc)
