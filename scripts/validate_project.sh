@@ -18,6 +18,7 @@ bash "$ROOT_DIR/scripts/test_production_deploy_guard.sh"
 cd "$ROOT_DIR/apps/backend"
 "$PYTHON_BIN" -m compileall -q .
 "$PYTHON_BIN" -m pytest -q \
+  tests/test_settlement_history.py \
   tests/test_settlement_review.py \
   tests/test_backend_import_smoke.py \
   tests/test_direct_loan_cdas_metadata.py \

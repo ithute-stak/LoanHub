@@ -58,6 +58,7 @@ import {
     generateMonthlyInstallmentDueDates,
     installmentDueDatesComplete,
 } from "@/components/loans/installment-due-date-fields";
+import {SettlementHistory} from "@/components/loans/settlement-history";
 import {EarlySettlementDialog} from "@/components/loans/early-settlement-dialog";
 import {EmailOtpSigningPanel} from "@/components/contracts/email-otp-signing-panel";
 import {ContractPadPreflight} from "@/components/contracts/contract-pad-preflight";
@@ -975,6 +976,7 @@ export default function CompanyLoansPage() {
                     </p>
                 </div>
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                    {canSettleEarly && <SettlementHistory key={scopeKey}/>}
                     {canSearchBorrowers ?
                         <Button variant="outline" onClick={() => setBorrowerLookupOpen(true)}><UserSearch
                             className="h-4 w-4"/>Find borrower</Button> : null}
