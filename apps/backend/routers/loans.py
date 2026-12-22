@@ -23,6 +23,8 @@ from core.access_control import (
 )
 from database.models.borrower import Borrower
 from database.models.client_loan_company import ClientCompanyLoan
+from services.settlement_review import decide, reviews
+from database.models.governance_control import ApprovalRequest
 from database.models.early_settlement import LoanEarlySettlement
 from database.models.enums import LoanStatus, PaymentMethod, PaymentStatus, UserRole
 from database.models.audit_log import AuditLog
@@ -562,9 +564,60 @@ def create_early_settlement_quote(
     )
 
 
+class PendingCashReview(BaseModel):
+    approval_id: UUID
+    own_request: bool
+    amount: Decimal
+    rebate: Decimal
+    settlement_date: date
+    agreement: str
+    receipt_suffix: str
+
+
+class SettlementDecision(BaseModel):
+    approve: bool
+    reason: str = Field(min_length=3, max_length=500)
+    receipt: str | None = Field(default=None, max_length=160)
+
+
+def _review_summary(item, user_id):
+    data = item.payload
+    return PendingCashReview(
+        approval_id=item.id, own_request=item.requested_by_user_id == user_id,
+        amount=data["amount"], rebate=data["rebate"], settlement_date=data["date"],
+        agreement=data["agreement"], receipt_suffix=data["reference"][-3:],
+    )
+
+
+@router.get("/{loan_id}/early-settlements/review", response_model=PendingCashReview | None)
+def pending_settlement_review(
+    loan_id: UUID, db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, FINANCE_ROLES)
+    loan = _tenant_loan_or_404(db, context, loan_id)
+    item = reviews(db, loan.company_id, loan.id).first()
+    return _review_summary(item, context.user.id) if item else None
+
+
+@router.post("/{loan_id}/early-settlements/review/{request_id}")
+def review_cash_settlement(
+    loan_id: UUID, request_id: UUID, payload: SettlementDecision,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, FINANCE_ROLES)
+    loan = _tenant_loan_or_404(db, context, loan_id)
+    try:
+        decide(db, loan, request_id, context.user.id, payload.approve, payload.reason, payload.receipt)
+    except Exception:
+        db.rollback()
+        raise
+    return {"status": "approved" if payload.approve else "rejected"}
+
+
 @router.post(
     "/{loan_id}/early-settlements/{settlement_id}/pay",
-    response_model=EarlySettlementPaymentResult,
+    response_model=EarlySettlementPaymentResult | PendingCashReview,
 )
 def pay_early_settlement(
     loan_id: UUID,
@@ -603,6 +656,8 @@ def pay_early_settlement(
         notes=payload.notes,
         idempotency_key=payload.idempotency_key,
     )
+    if isinstance(payment, ApprovalRequest):
+        return _review_summary(payment, context.user.id)
     db.refresh(quote)
     receipt_number, receipt_file = payment_receipt_payload(db, payment.id)
     return {
