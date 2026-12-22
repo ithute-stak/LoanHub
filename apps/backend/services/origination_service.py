@@ -795,13 +795,19 @@ def calculate_affordability(
     interest_method: LoanCalculationMethod | str,
     calculated_by_user_id: UUID,
     live_cdas_affordability: Decimal | None = None,
+    reviewed_totals: dict | None = None,
+    commit: bool = True,
 ) -> AffordabilityAssessment:
     policy = get_or_create_policy(db, company_id, calculated_by_user_id)
     profile = financial_profile_payload(db, company_id=company_id, borrower_id=borrower_id)
-    totals = profile_totals(db, company_id=company_id, borrower_id=borrower_id)
+    totals = reviewed_totals if reviewed_totals is not None else profile_totals(
+        db, company_id=company_id, borrower_id=borrower_id,
+    )
     identity = profile["identity"]
     kyc = profile["kyc"]
     employment = profile["employment"]
+    if reviewed_totals is not None and employment and employment.get("company_id") != company_id:
+        employment = None
 
     raw_due_dates = list(application.installment_due_dates or [])
     if len(raw_due_dates) != months:
@@ -1126,8 +1132,11 @@ def calculate_affordability(
         "policy_version": policy.version,
         "external_underwriting_evidence": json_safe(external_evidence),
     }
-    db.commit()
-    db.refresh(assessment)
+    if commit:
+        db.commit()
+        db.refresh(assessment)
+    else:
+        db.flush()
     return assessment
 
 

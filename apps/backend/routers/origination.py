@@ -26,7 +26,7 @@ from database.models.audit_log import AuditLog
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_client import CompanyBorrowerAccount
 from database.models.enums import LoanRequestStatus, LoanStatus, OfferStatus, UserRole
-from database.models.lending_operations import CDASPayrollProfile
+from database.models.lending_operations import CDASPayrollProfile, CreditDecisionPolicy, CreditDecision
 from database.models.loan_product import LoanProduct
 from database.models.loan_offer import LoanOffer
 from database.models.loan_request import LoanRequest
@@ -70,6 +70,7 @@ from services.lending_integration_service import application_integration_readine
 from services.top_up_settlement import preview_top_up_settlement, replacement_principal
 from services.interest_calculation_service import calculate_loan_terms
 from services.origination_service import (
+    calculate_affordability,
     borrower_identity,
     duplicate_exposure,
     enforce_duplicate_policy,
@@ -1198,3 +1199,139 @@ def put_integration(
     data["encrypted_credentials"] = None
     data["has_credentials"] = bool(row.encrypted_credentials)
     return data
+
+
+class ReviewedBudget(BaseModel, extra="forbid", str_strip_whitespace=True):
+    reference: str = Field(min_length=1, max_length=60)
+    policy_id: UUID
+    revision: str = Field(min_length=1, max_length=100)
+    verified_income: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    household_expenses: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    existing_debt_installments: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    evidence: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._/-]{3,119}$")
+    verified: bool = Field(strict=True)
+
+
+def _effective_scorecards(db, company_id):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    policy = CreditDecisionPolicy
+    return db.query(policy).filter(
+        policy.company_id == company_id, policy.status == "active",
+        (policy.effective_from.is_(None) | (policy.effective_from <= now)),
+        (policy.effective_to.is_(None) | (policy.effective_to > now)),
+    )
+
+
+def _review_result(assessment, decision):
+    return {
+        "assessment_number": assessment.assessment_number,
+        "assessed_at": assessment.created_at,
+        "affordability": assessment.decision,
+        "verified_income": str(assessment.verified_income),
+        "household_expenses": str(assessment.household_expenses),
+        "existing_debt_installments": str(assessment.existing_debt_installments),
+        "proposed_installment": str(assessment.proposed_installment),
+        "maximum_affordable_installment": str(assessment.maximum_affordable_installment),
+        "headroom": str(assessment.affordability_headroom),
+        "dti_percent": str(assessment.dti_percent),
+        "checks": [x["code"] for x in assessment.result_reasons if x["severity"] != "pass"],
+        "bureau_score": assessment.input_snapshot["credit_bureau"]["score"],
+        "policy_score": str(decision.score),
+        "recommendation": decision.decision,
+        "decision_reference": decision.decision_reference,
+        "reasons": decision.reasons,
+        "conditions": decision.conditions,
+    }
+
+
+@router.get("/applications/{application_id}/underwriting")
+def underwriting_review(application_id: UUID, db: Session = Depends(get_db),
+                        context: TenantContext = Depends(get_user_context)):
+    require_tenant_roles(context, LENDING_ROLES)
+    app = _application(db, context=context, application_id=application_id)
+    latest = None
+    if app.affordability_assessment_id:
+        assessment = db.query(AffordabilityAssessment).filter_by(
+            id=app.affordability_assessment_id, application_id=app.id,
+            company_id=context.company_id, borrower_id=app.borrower_id,
+        ).first()
+        if assessment and (app.affordability_snapshot or {}).get("review_decision_id"):
+            decision = db.query(CreditDecision).filter_by(
+                company_id=context.company_id, application_id=app.id, borrower_id=app.borrower_id,
+            ).filter(CreditDecision.id == UUID(app.affordability_snapshot["review_decision_id"]),
+                     CreditDecision.input_snapshot["assessment_id"].astext == str(assessment.id),
+                     CreditDecision.input_snapshot["source"].astext == "reviewed_budget").order_by(
+                         CreditDecision.created_at.asc()).first()
+            if decision:
+                latest = _review_result(assessment, decision)
+    return {
+        "id": app.id, "company_id": app.company_id, "branch_id": app.branch_id,
+        "revision": app.updated_at.isoformat(), "latest": latest,
+        "policies": [{"id": p.id, "name": p.name, "version": p.version}
+                     for p in _effective_scorecards(db, context.company_id).all()],
+    }
+
+
+@router.post("/applications/{application_id}/underwriting", status_code=201)
+def assess_budget(application_id: UUID, payload: ReviewedBudget, db: Session = Depends(get_db),
+                  context: TenantContext = Depends(get_user_context)):
+    from services.lending_operations_service import evaluate_credit_decision
+
+    require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES | {UserRole.BRANCH_MANAGER, UserRole.CREDIT_ANALYST})
+    app = _application(db, context=context, application_id=application_id, lock=True)
+    if (not payload.verified or app.status not in {"draft", "submitted", "under_review"}
+            or app.application_type != "new_loan" or app.loan_id or app.channel != "credit_origination"
+            or app.application_reference != payload.reference or app.updated_at.isoformat() != payload.revision):
+        raise HTTPException(409, "Refresh and verify this application")
+    policy = _effective_scorecards(db, context.company_id).filter_by(id=payload.policy_id).with_for_update().first()
+    product = _product(db, company_id=context.company_id, product_id=app.product_id)
+    if not policy or not product:
+        raise HTTPException(409, "Active product and scorecard required")
+    account = db.query(CompanyBorrowerAccount).filter_by(
+        company_id=context.company_id, borrower_id=app.borrower_id, status="active",
+        branch_id=app.branch_id,
+    ).first()
+    if not account or not db.get(Borrower, app.borrower_id).consent_to_credit_checks:
+        raise HTTPException(409, "Active account and credit consent required")
+    totals = payload.model_dump(include={"verified_income", "household_expenses",
+                                         "existing_debt_installments", "evidence"})
+    assessment = calculate_affordability(
+        db, company_id=context.company_id, borrower_id=app.borrower_id, application=app,
+        principal=app.requested_amount, rate_percent=product.interest_rate_percent,
+        months=app.term_count, processing_fee=product.processing_fee,
+        interest_method=product.interest_method, calculated_by_user_id=context.user.id,
+        reviewed_totals=totals, commit=False,
+    )
+    bureau = assessment.input_snapshot["credit_bureau"]
+    from database.models.lending_operations import CreditBureauEnquiry
+
+    report = db.get(CreditBureauEnquiry, UUID(bureau["enquiry_id"])) if bureau.get("enquiry_id") else None
+    if (not bureau["fresh"] or bureau["score"] is None or not report or not report.consent_confirmed
+            or (report.expires_at and report.expires_at <= datetime.now(timezone.utc).replace(tzinfo=None))):
+        raise HTTPException(409, "Fresh bureau score required")
+    decision = evaluate_credit_decision(
+        db, company_id=context.company_id, borrower_id=app.borrower_id, application_id=app.id,
+        policy=policy, requested_amount=app.requested_amount,
+        proposed_installment=assessment.proposed_installment,
+        additional_inputs={"source": "reviewed_budget", "assessment_id": str(assessment.id),
+                           "net_income": str(assessment.verified_income),
+                           "monthly_obligations": str(assessment.existing_debt_installments),
+                           "credit_score": str(bureau["score"])}, commit=False,
+    )
+    app.affordability_snapshot = {**app.affordability_snapshot, "review_decision_id": str(decision.id)}
+    if assessment.decision != "eligible" and decision.decision == "approve":
+        decision.decision = "refer"
+        decision.reasons = [*decision.reasons, "Affordability requires review"]
+        decision.output_snapshot = {**decision.output_snapshot, "decision": "refer", "reasons": decision.reasons}
+    db.add(AuditLog(
+        company_id=context.company_id, branch_id=app.branch_id, user_id=context.user.id,
+        actor_role=context.role.value, action="origination.budget_review", severity="info",
+        table_name="affordability_assessments", entity_type="affordability_assessment",
+        record_id=assessment.id, status="success", description="Recorded advisory assessment and score",
+        event_data={"application_id": str(app.id), "decision_id": str(decision.id),
+                    "policy_version": policy.version, "evidence": payload.evidence},
+    ))
+    result = {"id": app.id, "company_id": app.company_id, "branch_id": app.branch_id,
+              "latest": _review_result(assessment, decision)}
+    db.commit()
+    return result

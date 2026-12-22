@@ -614,6 +614,7 @@ def evaluate_credit_decision(
     requested_amount: Decimal | None,
     proposed_installment: Decimal | None,
     additional_inputs: dict[str, Any],
+    commit: bool = True,
 ) -> CreditDecision:
     rules = policy.rules or {}
     kyc = db.query(BorrowerKYCProfile).filter(
@@ -714,8 +715,11 @@ def evaluate_credit_decision(
         decided_by="rules_engine",
     )
     db.add(decision)
-    db.commit()
-    db.refresh(decision)
+    if commit:
+        db.commit()
+        db.refresh(decision)
+    else:
+        db.flush()
     return decision
 
 
