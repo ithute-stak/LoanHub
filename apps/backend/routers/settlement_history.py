@@ -1,4 +1,4 @@
-"""Review cash payments posted before the effective date of their settlement quote."""
+"""Review early cash postings, reused proof references and possible loan replacements."""
 from datetime import date
 from typing import Literal
 from uuid import UUID, uuid4
@@ -51,7 +51,20 @@ def scope(context: TenantContext = Depends(get_tenant_context)):
 
 # Historical timestamps are UTC without timezone. Use the business date in Lesotho.
 SOURCE = """
- SELECT q.id AS quote_id, l.id AS loan_id, p.id AS payment_id, l.branch_id,
+ WITH proof_counts AS (
+    SELECT lower(btrim(t.proof_reference)) AS proof_key, count(*) AS uses
+    FROM payment_transactions t
+    JOIN client_company_loan original ON original.company_id=t.company_id AND original.id=t.loan_id
+    WHERE t.company_id=:company AND t.payment_method='cash' AND t.status='SUCCEEDED'
+      AND t.purpose='LOAN_REPAYMENT' AND nullif(btrim(t.proof_reference),'') IS NOT NULL
+      /* proof_scope */
+    GROUP BY lower(btrim(t.proof_reference))
+ )
+ SELECT nullif(btrim(p.proof_reference),'') AS proof,
+        coalesce(refs.uses,0) AS proof_uses,
+        q.settlement_date>CAST(timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS date) AS premature,
+        candidate.*,
+        q.id AS quote_id, l.id AS loan_id, p.id AS payment_id, l.branch_id,
         l.loan_reference AS reference, l.folio_number AS folio,
         timezone('Africa/Maseru',l.disbursed_at AT TIME ZONE 'UTC') AS disbursed,
         timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS posted,
@@ -63,11 +76,11 @@ SOURCE = """
         p.initiated_by_user_id AS poster, p.verified_by_user_id AS verifier,
         q.settled_by_user_id AS settler,
         p.provider_payload->>'early_settlement_id' AS linked_quote,
-        p.proof_reference IS NOT NULL AS has_reference,
+        nullif(btrim(p.proof_reference),'') IS NOT NULL AS has_reference,
         (SELECT count(*) FROM client_company_loan later
           WHERE later.company_id=l.company_id AND later.borrower_id=l.borrower_id
             AND later.id<>l.id AND later.disbursed_at>q.settled_at
-            AND later.balance>0) AS later_open,
+            /* later_scope */ AND later.balance>0) AS later_open,
         (SELECT r.receipt_number FROM payment_receipts r
           WHERE r.company_id=p.company_id AND r.payment_id=p.id
           ORDER BY r.created_at DESC LIMIT 1) AS receipt,
@@ -84,9 +97,45 @@ SOURCE = """
  JOIN client_company_loan l ON l.id=q.loan_id AND l.company_id=q.company_id
  JOIN payment_transactions p ON p.id=q.payment_id AND p.company_id=q.company_id
     AND p.loan_id=q.loan_id AND p.borrower_id=l.borrower_id
+ LEFT JOIN proof_counts refs ON refs.proof_key=lower(btrim(p.proof_reference))
+ LEFT JOIN LATERAL (
+    SELECT n.loan_reference AS next_reference, n.status AS next_status,
+           n.principal_amount AS next_principal, n.id AS next_id,
+           timezone('Africa/Maseru',a.created_at AT TIME ZONE 'UTC') AS applied_at,
+           timezone('Africa/Maseru',n.approved_at AT TIME ZONE 'UTC') AS approved_at,
+           timezone('Africa/Maseru',n.disbursed_at AT TIME ZONE 'UTC') AS paid_out_at,
+           floor(extract(epoch FROM (a.created_at-q.settled_at))) AS delay_seconds,
+           a.captured_by_user_id=p.initiated_by_user_id AS same_operator,
+           a.captured_by_user_id AS next_operator, n.approved_by_user_id AS next_approver,
+           n.disbursed_by_user_id AS next_disburser,
+           CASE WHEN n.disbursed_at IS NOT NULL AND payout.entries=1
+                THEN payout.amount END AS cash_out
+    FROM client_company_loan n
+    JOIN direct_loan_applications a ON a.id=n.direct_application_id AND a.loan_id=n.id
+      AND a.company_id=n.company_id AND a.borrower_id=n.borrower_id
+    LEFT JOIN LATERAL (
+        SELECT count(*) AS entries, sum(d.amount) AS amount
+        FROM payment_transactions d
+        WHERE d.company_id=n.company_id AND d.borrower_id=n.borrower_id AND d.loan_id=n.id
+          AND d.purpose='LOAN_DISBURSEMENT' AND d.payment_method='cash' AND d.status='SUCCEEDED'
+    ) payout ON true
+    WHERE n.company_id=l.company_id AND n.borrower_id=l.borrower_id AND n.id<>l.id
+      AND a.created_at BETWEEN q.settled_at AND q.settled_at + interval '24 hours'
+      AND a.application_type='new_loan' AND n.approved_at>=a.created_at
+      AND (n.disbursed_at IS NOT NULL OR n.status='approved')
+      AND NOT coalesce(n.is_top_up,false) AND n.parent_loan_id IS NULL AND a.parent_loan_id IS NULL
+      AND coalesce(n.top_up_settlement_amount,0)=0 AND coalesce(a.top_up_settlement_amount,0)=0
+      AND NOT EXISTS (SELECT FROM loan_top_up_settlements u WHERE u.company_id=n.company_id
+                      AND (u.new_loan_id=n.id OR u.parent_loan_id=l.id))
+      AND NOT EXISTS (SELECT FROM loan_rollover_transfers v WHERE v.company_id=n.company_id
+                      AND (v.child_loan_id=n.id OR v.parent_loan_id=l.id))
+      /* candidate_scope */
+    ORDER BY a.created_at, n.id LIMIT 1
+ ) candidate ON true
  WHERE q.company_id=:company AND p.payment_method='cash'
    AND q.status IN ('settled','reversed')
-   AND q.settlement_date>CAST(timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS date)
+   AND (q.settlement_date>CAST(timezone('Africa/Maseru',q.settled_at AT TIME ZONE 'UTC') AS date)
+        OR candidate.next_id IS NOT NULL OR refs.uses>1)
 """
 
 
@@ -94,6 +143,9 @@ def source(db, ctx, quote_id=None):
     sql = SOURCE
     params = {"company": ctx.company_id}
     if ctx.branch_id and ctx.role not in COMPANY_MANAGEMENT_ROLES and not ctx.is_platform_admin:
+        sql = sql.replace("/* later_scope */", "AND later.branch_id=:branch")
+        sql = sql.replace("/* proof_scope */", "AND original.branch_id=:branch")
+        sql = sql.replace("/* candidate_scope */", "AND n.branch_id=:branch AND a.branch_id=:branch")
         sql += " AND l.branch_id=:branch"
         params["branch"] = ctx.branch_id
     if quote_id:
@@ -113,8 +165,40 @@ def history(db, ctx, ids):
     ).order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
 
 
+STAFF = ("poster", "verifier", "settler", "next_operator", "next_approver", "next_disburser")
+
+
+def can_review(row, user):
+    return all(row.get(key) != user for key in STAFF)
+
+
 def independent(row, item, user):
-    return user not in (item.requested_by_user_id, row["poster"], row["verifier"], row["settler"])
+    return user != item.requested_by_user_id and can_review(row, user)
+
+
+def source_matches(row, item):
+    saved = item.payload["source"]
+    current = snapshot(row)
+    # Pre-detection reviews have no replacement fields. Still check every original field.
+    if "premature" not in saved and row.get("premature"):
+        current = {k: v for k, v in current.items() if k not in DETECTION_FIELDS}
+    return current == saved
+
+
+DETECTION_FIELDS = {
+    "proof", "proof_uses", "premature", "next_reference", "next_status", "next_principal",
+    "next_id", "applied_at", "approved_at", "paid_out_at", "delay_seconds", "same_operator",
+    "next_operator", "next_approver", "next_disburser", "cash_out",
+}
+
+
+def detection(row):
+    cash = row.get("cash_out")
+    return {
+        "candidate": row.get("next_id") is not None,
+        "reused": (row.get("proof_uses") or 0) > 1,
+        "difference": str(cash - row["recorded_amount"]) if cash is not None else None,
+    }
 
 
 def snapshot(row):
@@ -152,9 +236,9 @@ def queue(ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
     result = []
     for row in rows:
         trail = events.get(str(row["quote_id"]), [])
-        visible = {k: v for k, v in row.items() if k not in ("poster", "verifier", "settler", "linked_quote")}
-        result.append({**visible, "amount": str(row["amount"]), "history": trail,
-                       "can_check": ctx.user.id not in (row["poster"], row["verifier"], row["settler"]),
+        visible = {k: v for k, v in row.items() if k not in (*STAFF, "linked_quote", "next_id")}
+        result.append({**visible, **detection(row), "amount": str(row["amount"]), "history": trail,
+                       "can_check": can_review(row, ctx.user.id),
                        "can_request": ctx.role in COMPANY_MANAGEMENT_ROLES})
     return result
 
@@ -201,7 +285,7 @@ def decision(quote_id: UUID, item_id: UUID, data: Decision, ctx: TenantContext =
         raise HTTPException(403, "An independent reviewer is required")
     if data.approve:
         check_source(row)
-        if item.payload["source"] != snapshot(row):
+        if not source_matches(row, item):
             raise HTTPException(409, "Source changed. Reject this finding and resubmit.")
     decide_approval(db, approval=item, user_id=ctx.user.id, approved=data.approve,
                     reason=f"{data.evidence} — {data.reason}")
@@ -218,7 +302,7 @@ def request_reversal(quote_id: UUID, item_id: UUID, ctx: TenantContext = Depends
     if (not item or item.id != item_id or item.status != "approved"
             or item.payload["finding"]["classification"] != "unpaid"
             or not item.decided_by_user_id or not independent(row, item, item.decided_by_user_id)
-            or item.payload["source"] != snapshot(row)):
+            or not source_matches(row, item)):
         raise HTTPException(409, "A current independently approved unpaid finding is required")
     payment = db.get(PaymentTransaction, row["payment_id"])
     adjustment = request_payment_adjustment(
