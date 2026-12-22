@@ -823,16 +823,20 @@ def initiate_early_settlement_payment(
     quote.status = "processing"
     db.add(quote)
     if payment_method == PaymentMethod.CASH:
-        from services.settlement_review import guard_reference, reserve
+        from services.settlement_review import guard_reference, requester_actions, reserve
         if review is None:
             return reserve(db, quote, loan, initiated_by_user_id, cash_evidence_reference,
                            notes, historical_legacy_settlement)
         if (review.status != "approved" or not review.decided_by_user_id
-                or review.decided_by_user_id == initiated_by_user_id
+                or (review.decided_by_user_id == initiated_by_user_id and not (
+                    requester_actions(review)[0]
+                    and review.payload.get("decision_mode") == "self_confirmed"
+                    and review.payload.get("reference") == cash_evidence_reference.strip()
+                ))
                 or review.requested_by_user_id != initiated_by_user_id
                 or review.company_id != loan.company_id or review.resource_id != str(quote.id)
                 or review.payload["historical"] != historical_legacy_settlement):
-            raise HTTPException(409, "Independent approval required for this settlement date")
+            raise HTTPException(409, "Valid cash verification required for this settlement date")
         guard_reference(db, loan.company_id, cash_evidence_reference, review.id)
     # Keep cash settlement, evidence and closure in one transaction. Gateway
     # initiation retains its existing committed processing state.
@@ -909,6 +913,7 @@ def initiate_early_settlement_payment(
             "method": "cash",
             "cash_received_confirmed": True,
             "approval_id": str(review.id),
+            "verification_mode": review.payload.get("decision_mode", "independent"),
             "cash_received_amount": str(cash_received_amount),
             "cash_evidence_reference": cash_evidence_reference.strip(),
             "agreement_note": quote.agreement_note,

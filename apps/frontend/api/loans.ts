@@ -344,6 +344,8 @@ export async function createEarlySettlementQuote(
 export type PendingCashReview = {
   approval_id: string;
   own_request: boolean;
+  can_confirm: boolean;
+  can_reject: boolean;
   amount: string;
   rebate: string;
   settlement_date: string;

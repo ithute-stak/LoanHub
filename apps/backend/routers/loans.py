@@ -24,7 +24,7 @@ from core.access_control import (
 )
 from database.models.borrower import Borrower
 from database.models.client_loan_company import ClientCompanyLoan
-from services.settlement_review import decide, reviews
+from services.settlement_review import decide, requester_actions, reviews
 from database.models.governance_control import ApprovalRequest
 from database.models.early_settlement import LoanEarlySettlement
 from database.models.enums import LoanStatus, PaymentMethod, PaymentStatus, UserRole
@@ -569,6 +569,8 @@ def create_early_settlement_quote(
 class PendingCashReview(BaseModel):
     approval_id: UUID
     own_request: bool
+    can_confirm: bool
+    can_reject: bool
     amount: Decimal
     rebate: Decimal
     settlement_date: date
@@ -578,14 +580,16 @@ class PendingCashReview(BaseModel):
 
 class SettlementDecision(BaseModel):
     approve: bool
-    reason: str = Field(min_length=3, max_length=500)
+    reason: str = Field(default="", max_length=500)
     receipt: str | None = Field(default=None, max_length=160)
 
 
 def _review_summary(item, user_id):
     data = item.payload
+    own = item.requested_by_user_id == user_id
+    confirm, reject = requester_actions(item) if own else (True, True)
     return PendingCashReview(
-        approval_id=item.id, own_request=item.requested_by_user_id == user_id,
+        approval_id=item.id, own_request=own, can_confirm=confirm, can_reject=reject,
         amount=data["amount"], rebate=data["rebate"], settlement_date=data["date"],
         agreement=data["agreement"], receipt_suffix=data["reference"][-3:],
     )
