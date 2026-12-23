@@ -152,7 +152,7 @@ def preview(db, company, row, today, independent):
     days = reconcile(read(CASH), amount, params["posted"], today)
     warnings = []
     if not independent:
-        warnings.append("Requester confirmation cannot authorise reversal. Independent review is required.")
+        warnings.append("Financial execution still requires independent review. Requester approval cannot post a reversal.")
     if days[0]["status"] not in ("open", "reopened"):
         warnings.append("The original branch day is locked. An authorised manager must reopen it before reversal.")
     if any(d["issues"] for d in days):
