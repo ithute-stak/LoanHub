@@ -17,6 +17,7 @@ type ApprovalRecord = {
   reason: string; evidence: string; projected_balance: string;
 };
 type Preview = {
+  execution_version?: string;
   approval_version?: string;
   approval_record?: ApprovalRecord | null;
   as_of: string; warnings: string[]; journal: string; days: Day[];
@@ -124,7 +125,46 @@ function ApprovalOnly({url, data}: {url: string; data: Preview}) {
   </fieldset>;
 }
 
-export function SettlementReversalPreview({url}: {url: string}) {
+type Execute = (payload: object) => Promise<void>;
+
+function ExecuteSingle({data, execute}: {data: Preview; execute: Execute}) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [sent, setSent] = useState(false);
+  const record = data.approval_record;
+  if (!record || !data.execution_version) return null;
+  const phrase = "REVERSE " + record.reference + " " + Number(record.amount).toFixed(2);
+  if (!open) return <Button type="button" variant="outline" onClick={() => setOpen(true)}>
+    Review one-time reversal
+  </Button>;
+  return <fieldset disabled={sent} className="space-y-3 rounded-lg border border-destructive p-3">
+    <legend className="font-semibold">Financial action · {record.reference}</legend>
+    <p>Execution will reopen {data.days[0].date} only for this correction, reverse {money(record.amount)},
+      restore {money(data.loan.balance)} outstanding, update linked cash balances across {data.days.length} days
+      and relock the original day. This changes the live loan and accounts.</p>
+    <label className="block">Reason for execution
+      <textarea className="block w-full rounded border bg-background p-2" maxLength={400} value={reason}
+        onChange={e => setReason(e.target.value)}/></label>
+    <label className="block">Type <strong>{phrase}</strong> to confirm
+      <input autoComplete="off" className="block w-full rounded border bg-background p-2" value={confirmation}
+        onChange={e => setConfirmation(e.target.value)}/></label>
+    <label className="block"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/> I have checked the evidence, the cash book warnings and the impact on the borrower.</label>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" variant="outline" onClick={() => {
+        setOpen(false); setReason(""); setConfirmation(""); setChecked(false);
+      }}>Cancel</Button>
+      <Button type="button" className="bg-destructive text-destructive-foreground" disabled={sent || !checked || confirmation !== phrase || reason.trim().length < 10}
+        onClick={() => {
+          setSent(true);
+          void execute({version: data.execution_version, confirmation, reason, acknowledge: checked});
+        }}>Execute reversal of {money(record.amount)}</Button>
+    </div>
+  </fieldset>;
+}
+
+export function SettlementReversalPreview({url, execute}: {url: string; execute: Execute}) {
   const [data, setData] = useState<Preview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -143,7 +183,7 @@ export function SettlementReversalPreview({url}: {url: string}) {
   }
   return <section className="min-w-0 space-y-3 rounded-xl border p-3" aria-busy={loading}>
     <h4 className="font-bold">Historical Settlement Reversal</h4>
-    <p>Read-only preview. This leaves the receipt, loan, journals and cash book unchanged.</p>
+    <p>Opening or refreshing the preview leaves the receipt, loan, journals and cash book unchanged.</p>
     <div className="flex flex-wrap gap-2">
       <Button type="button" variant="outline" disabled={loading} onClick={() => void load()}>
         {loading ? "Reconciling…" : data ? "Refresh preview" : "Preview reversal"}
@@ -151,6 +191,6 @@ export function SettlementReversalPreview({url}: {url: string}) {
       {data && <Button type="button" variant="outline" onClick={() => setData(null)}>Hide preview</Button>}
     </div>
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    {data && <><Projection data={data}/><ApprovalOnly url={url} data={data}/></>}
+    {data && <><Projection data={data}/><ApprovalOnly url={url} data={data}/><ExecuteSingle data={data} execute={execute}/></>}
   </section>;
 }
