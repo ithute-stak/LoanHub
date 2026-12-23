@@ -10,6 +10,7 @@ from routers import (
     analytics,
     audit,
     auth,
+    branch_cash_review,
     backdated_opening_adjustments,
     billing,
     borrower,
@@ -171,6 +172,7 @@ _ROUTE_REGISTRY = (
     platform_database.router,
     polyglot_runtime.router,
     contract_email_otp.router, wacom_workstation_challenges.router, wacom_workstation_enrollment.router, wacom_workstation_operators.router, wacom_bridge_device_proof.router, wacom_finalization_approvals.router, wacom_finalization_packets.router, wacom_execution_authorizations.router, wacom_pdf_candidates.router, wacom_candidate_verification.router, wacom_execution_ceremonies.router, wacom_ceremony_proofs.router, wacom_borrower_affirmations.router, wacom_document_intents.router, origination.router, credit_bureau_configuration.router, credit_bureau.router,
+    branch_cash_review.router,
     backdated_opening_adjustments.router, workspace_document_organization.router,
     workspace_office_governance.office_router, workspace_office_governance.document_router,
     workspace_creation_policy.router, _legacy_workspace_documents_router, workspace_spreadsheets.router,
@@ -178,4 +180,3 @@ _ROUTE_REGISTRY = (
 
 for child_router in _ROUTE_REGISTRY:
     api_router.include_router(child_router)
-

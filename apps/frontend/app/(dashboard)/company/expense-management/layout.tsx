@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CalendarClock, Landmark } from "lucide-react";
 import type { ReactNode } from "react";
+import { CashReviewLink } from "@/components/accounting/cash-review-link";
 
 import { Button } from "@/components/ui/button";
 import { useTenant } from "@/provider/tenantProvider";
@@ -34,6 +35,7 @@ export default function ExpenseManagementLayout({ children }: { children: ReactN
             Accounting & expenses
           </Link>
         </Button>
+        <CashReviewLink />
         {canUseHistoricalCorrection ? (
           <Button
             asChild
