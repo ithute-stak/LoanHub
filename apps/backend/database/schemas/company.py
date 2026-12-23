@@ -1,8 +1,9 @@
+from hashlib import sha256
 from uuid import UUID
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, computed_field, field_validator
 
 from database.models.enums import CompanyStatus, InstitutionType
 from database.schemas.file_management import ManagedFileRead
@@ -92,6 +93,19 @@ class CompanyOwnerAccountRead(BaseModel):
     is_active: bool
     is_verified: bool
     must_change_password: bool
+
+    @computed_field
+    @property
+    def revision(self) -> str:
+        snapshot = self.model_dump_json(exclude={"revision"})
+        return sha256(snapshot.encode()).hexdigest()
+
+
+class OwnerIdentityReview(BaseModel, extra="forbid"):
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    case_reference: str = Field(min_length=5, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_-]+$")
+    identity_checked: bool = Field(strict=True)
+    authority_checked: bool = Field(strict=True)
 
 
 class CompanyOwnerAccountUpdate(BaseModel):

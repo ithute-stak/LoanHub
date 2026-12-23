@@ -46,6 +46,7 @@ from database.schemas.company import (
     CompanyBrandingUploadRead,
     CompanyOwnerAccountRead,
     CompanyOwnerAccountUpdate,
+    OwnerIdentityReview,
     CompanyOwnerTemporaryPasswordRead,
     LoanCompanyCreate,
     LoanCompanyRead,
@@ -146,8 +147,8 @@ def membership_for(db: Session, user_id: UUID, company_id: UUID) -> CompanyStaff
     )
 
 
-def company_owner_membership_or_404(db: Session, company_id: UUID) -> CompanyStaff:
-    membership = (
+def company_owner_membership_or_404(db: Session, company_id: UUID, *, lock: bool = False) -> CompanyStaff:
+    query = (
         db.query(CompanyStaff)
         .filter(
             CompanyStaff.company_id == company_id,
@@ -158,8 +159,10 @@ def company_owner_membership_or_404(db: Session, company_id: UUID) -> CompanySta
             CompanyStaff.is_primary.desc(),
             CompanyStaff.created_at.asc(),
         )
-        .first()
     )
+    if lock:
+        query = query.with_for_update(of=CompanyStaff)
+    membership = query.first()
     if not membership or not membership.user:
         raise HTTPException(status_code=404, detail="No active company-owner account was found")
     return membership
@@ -218,6 +221,7 @@ def record_platform_owner_account_change(
     changed_fields: list[str],
     before_data: dict,
     after_data: dict,
+    review: dict | None = None,
 ) -> None:
     db.add(
         AuditLog(
@@ -234,7 +238,7 @@ def record_platform_owner_account_change(
             before_data=before_data,
             after_data=after_data,
             changed_fields=changed_fields,
-            event_data={"target_user_id": str(owner.id), "sessions_revoked": True},
+            event_data={"target_user_id": str(owner.id), "sessions_revoked": True, **(review or {})},
         )
     )
 
@@ -336,6 +340,49 @@ def get_company_owner_account(
     company_or_404(db, company_id)
     membership = company_owner_membership_or_404(db, company_id)
     return company_owner_account_response(membership)
+
+
+@router.post("/{company_id}/owner-account/verify-identity", response_model=CompanyOwnerAccountRead)
+def verify_owner_identity(
+    company_id: UUID,
+    payload: OwnerIdentityReview,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_platform_owner),
+):
+    if not (payload.identity_checked and payload.authority_checked):
+        raise HTTPException(422, "Complete both independent checks")
+    company = db.query(LoanCompany).filter(LoanCompany.id == company_id).with_for_update(of=LoanCompany).first()
+    if not company or not company.is_active or company.status != CompanyStatus.APPROVED:
+        raise HTTPException(409, "An active approved company is required")
+    membership = company_owner_membership_or_404(db, company_id, lock=True)
+    if membership.user_id == admin.id:
+        raise HTTPException(403, "An independent reviewer is required")
+    owner = (
+        db.query(User).filter(User.id == membership.user_id)
+        .with_for_update(of=User).populate_existing().one()
+    )
+    if (not owner.is_active or owner.is_verified or owner.must_change_password
+            or company_owner_account_response(membership).revision != payload.revision):
+        raise HTTPException(409, "Owner unavailable or changed. Reload and review the account again.")
+
+    try:
+        owner.is_verified = True
+        revoke_user_sessions(db, owner.id)
+        record_platform_owner_account_change(
+            db, admin=admin, owner=owner, company_id=company_id,
+            action="platform.company_owner_identity_verified",
+            description="Platform owner confirmed identity and authority to represent the company.",
+            changed_fields=["is_verified"], before_data={"is_verified": False},
+            after_data={"is_verified": True},
+            review={"staff_id": str(membership.id), "case_reference": payload.case_reference,
+                    "identity_checked": True, "authority_checked": True},
+        )
+        result = company_owner_account_response(membership)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return result
 
 
 @router.patch("/{company_id}/owner-account", response_model=CompanyOwnerAccountRead)

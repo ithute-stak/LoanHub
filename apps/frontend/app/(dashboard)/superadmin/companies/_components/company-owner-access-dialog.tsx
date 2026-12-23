@@ -8,6 +8,7 @@ import { Check, Clipboard, KeyRound, Loader2, RefreshCcw, Save, ShieldCheck, Use
 import {
     createCompanyOwnerTemporaryPassword,
     getCompanyOwnerAccount,
+    verifyOwnerIdentity,
     updateCompanyOwnerAccount,
     type CompanyOwnerAccount,
 } from "@/api/companyManagement";
@@ -46,8 +47,19 @@ export function CompanyOwnerAccessDialog({ company, open, onOpenChange }: Props)
     const [copied, setCopied] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
+    const [reference, setReference] = useState("");
+    const [identity, setIdentity] = useState(false);
+    const [authority, setAuthority] = useState(false);
+
+    function clearReview() {
+        setReference("");
+        setIdentity(false);
+        setAuthority(false);
+    }
+
     const load = useCallback(async () => {
         if (!company) return;
+        clearReview();
         setLoading(true);
         setError(null);
         try {
@@ -87,6 +99,7 @@ export function CompanyOwnerAccessDialog({ company, open, onOpenChange }: Props)
                 email: email.trim() || null,
                 is_active: isActive,
             });
+            clearReview();
             setAccount(updated);
             setPhone(updated.phone);
             setEmail(updated.email ?? "");
@@ -94,6 +107,36 @@ export function CompanyOwnerAccessDialog({ company, open, onOpenChange }: Props)
             toast.success("Company-owner login details updated. Existing sessions were revoked.");
         } catch (caught: unknown) {
             setError(getErrorMessage(caught, "The login details could not be updated."));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    const canVerify = account && account.is_active && !account.must_change_password &&
+        !account.is_verified && !saving && !resetting && account.phone === phone &&
+        (account.email ?? "") === email && isActive === account.is_active &&
+        identity && authority && /^[A-Za-z][A-Za-z0-9_-]{4,63}$/.test(reference.trim());
+
+    async function verify() {
+        if (!company || !account || !canVerify) return;
+        if (!await confirmAppDialog(
+            `Record identity verification for ${account.full_name} at ${company.name} under ${reference.trim()}? This verifies the user account across LoanHub and revokes refresh tokens.`
+        )) return;
+        setSaving(true);
+        setError(null);
+        try {
+            const reviewed = await verifyOwnerIdentity(company.id, {
+                revision: account.revision, case_reference: reference.trim(),
+                identity_checked: identity, authority_checked: authority,
+            });
+            if (!reviewed.is_verified || reviewed.user_id !== account.user_id) {
+                throw new Error("Reload the account to check verification.");
+            }
+            setAccount(reviewed);
+            clearReview();
+            toast.success("Owner identity verified and review recorded.");
+        } catch (caught: unknown) {
+            setError(getErrorMessage(caught, "Could not verify the owner. Reload before retrying."));
         } finally {
             setSaving(false);
         }
@@ -166,6 +209,36 @@ export function CompanyOwnerAccessDialog({ company, open, onOpenChange }: Props)
                                 Company owner · {account.is_verified ? "Verified account" : "Verification pending"}
                             </p>
                         </div>
+
+                        {!account.is_verified && (
+                            <fieldset disabled={saving || resetting} className="space-y-3 rounded-xl border p-4 text-sm">
+                                <legend className="px-1 font-bold">Owner identity review</legend>
+                                {!account.is_active || account.must_change_password ? (
+                                    <p>Verification requires an active account with no pending password change.</p>
+                                ) : (
+                                    <>
+                                        <p>Use saved account details. Enter only a support case reference, never identity numbers or documents.</p>
+                                        <Label htmlFor="owner-case">Case reference</Label>
+                                        <Input id="owner-case" value={reference} maxLength={64}
+                                            placeholder="CASE-12345" autoComplete="off"
+                                            onKeyDown={event => { if (event.key === "Enter") event.preventDefault(); }}
+                                            onChange={event => setReference(event.target.value)} />
+                                        <p className="text-xs">Start with a letter. Use 5–64 letters, digits, hyphens or underscores.</p>
+                                        <label className="flex items-center gap-2">
+                                            <Checkbox checked={identity} onCheckedChange={value => setIdentity(value === true)} />
+                                            I checked the owner’s identity against independent evidence.
+                                        </label>
+                                        <label className="flex items-center gap-2">
+                                            <Checkbox checked={authority} onCheckedChange={value => setAuthority(value === true)} />
+                                            I confirmed the owner’s authority to represent this company.
+                                        </label>
+                                        <Button type="button" disabled={!canVerify} onClick={() => void verify()}>
+                                            Verify owner identity
+                                        </Button>
+                                    </>
+                                )}
+                            </fieldset>
+                        )}
 
                         {error ? (
                             <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm font-semibold text-destructive">
