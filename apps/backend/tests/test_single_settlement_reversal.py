@@ -86,9 +86,14 @@ def test_transaction(case, monkeypatch, change):
 
     def reverse(*args):
         assert books[0].status == s.TreasuryDayStatus.REOPENED
-        books[0].total_money_in = books[0].expected_closing_balance = 0
+        # A pending void is invisible to aggregate queries until flushed.
+        db.flush.reset_mock()
 
     def recalc(db, book):
+        if book is books[0]:
+            db.flush.assert_called()
+            assert book.status == s.TreasuryDayStatus.REOPENED
+            book.total_money_in = 0
         if change == "failure" and book is books[20]:
             raise HTTPException(409, "injected failure")
         book.opening_balance = book.expected_closing_balance = sources[book.id].amount
