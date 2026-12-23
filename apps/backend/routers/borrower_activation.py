@@ -177,3 +177,58 @@ def grant_member(db, token):
         dict(hash=digest(token))).first()
     account, user = bound_user(db, row, company)
     return account, user.id
+
+
+def ipay_proof(encoded):
+    """Dedicated read-only audience. Never accept portal grants or a borrower ID."""
+    import json
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        public = bytes.fromhex(os.environ["IPAY_LINK_PUBLIC_KEY_HEX"])
+        allowed = json.loads(os.environ["IPAY_LINK_COMPANIES"])
+        claims = jwt.decode(encoded, Ed25519PublicKey.from_public_bytes(public),
+                            algorithms=["EdDSA"], issuer="ipay-customer-cards",
+                            audience="loanhub:verified-link",
+                            options={"require": ["sub", "company", "source", "iat", "exp", "jti"],
+                                     "strict_aud": True})
+        source = claims["source"]
+        company, subject, challenge = (UUID(claims[k]) for k in ("company", "sub", "jti"))
+        require(all(v.int for v in (company, subject, challenge)) and source in ("loanhub", "batlokoa")
+                and allowed[str(company)] == source
+                and type(claims["iat"]) is int and type(claims["exp"]) is int
+                and 0 < claims["exp"] - claims["iat"] <= 30)
+        if source == "batlokoa":
+            require(str(company) == os.environ["BORROWER_ACTIVATION_COMPANY_ID"]
+                    == os.environ["BORROWER_PORTAL_COMPANY_ID"])
+        return source, company, subject, challenge
+    except Exception:
+        require(False)
+
+
+@router.post("/ipay/verified-link")
+def ipay_link(response: Response, x_ipay_proof: str = Header(""), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    require(1 <= len(x_ipay_proof) <= 2048)
+    source, company, subject, challenge = ipay_proof(x_ipay_proof)
+    # Batlokoa requires the existing branch-approved, phone-verified activation.
+    # A pending or revoked activation must never fall through to global identity.
+    if source == "batlokoa":
+        row = db.execute(text("""SELECT * FROM borrower_portal_links WHERE company_id=:company
+            AND subject=:subject AND linked_at IS NOT NULL AND code_hash IS NULL
+            AND revoked_at IS NULL FOR SHARE"""), dict(company=company, subject=subject)).one_or_none()
+        account, user = bound_user(db, row, company)
+        require(not db.query(User).filter(User.auth_user_id == subject, User.id != user.id).first())
+    else:
+        user = db.query(User).filter_by(auth_user_id=subject).one_or_none()
+        require(user and user.is_verified and user.is_active and user.must_change_password is False)
+        accounts = (db.query(Account).join(Borrower, Borrower.id == Account.borrower_id)
+                    .filter(Account.company_id == company, Borrower.user_id == user.id,
+                            Account.status == "active").limit(2).all())
+        require(len(accounts) == 1)
+        account = accounts[0]
+        require(eligible(db, account, company).id == user.id)
+        prior = db.execute(text("""SELECT subject, revoked_at, linked_at FROM borrower_portal_links
+            WHERE account_id=:account"""), dict(account=account.id)).one_or_none()
+        require(not prior or (prior.subject == subject and prior.linked_at and not prior.revoked_at))
+    return dict(source=source, company=str(company), subject=str(subject), challenge=str(challenge),
+                account=str(account.id), borrower=str(account.borrower_id))
