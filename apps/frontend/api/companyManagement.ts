@@ -1,6 +1,7 @@
 import { api } from "@/lib/api";
 
 export type CompanyOwnerAccount = {
+    revision: string;
     staff_id: string;
     user_id: string;
     full_name: string;
@@ -49,6 +50,18 @@ export async function createCompanyOwnerTemporaryPassword(
 ): Promise<CompanyOwnerTemporaryPassword> {
     const response = await api.post<CompanyOwnerTemporaryPassword>(
         `/companies/${companyId}/owner-account/temporary-password`,
+    );
+    return response.data;
+}
+
+export async function verifyOwnerIdentity(companyId: string, review: {
+    revision: string;
+    case_reference: string;
+    identity_checked: boolean;
+    authority_checked: boolean;
+}): Promise<CompanyOwnerAccount> {
+    const response = await api.post<CompanyOwnerAccount>(
+        `/companies/${companyId}/owner-account/verify-identity`, review,
     );
     return response.data;
 }

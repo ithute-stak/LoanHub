@@ -885,6 +885,14 @@ def update_user(
         raise HTTPException(status_code=404, detail="User not found")
 
     changes = payload.model_dump(exclude_unset=True)
+    if "is_verified" in changes and (
+        user.role == UserRole.COMPANY_OWNER
+        or changes.get("role") == UserRole.COMPANY_OWNER
+        or db.query(CompanyStaff.id).filter(
+            CompanyStaff.user_id == user.id, CompanyStaff.role == UserRole.COMPANY_OWNER,
+        ).first()
+    ):
+        raise HTTPException(403, "Owner verification requires a dedicated identity review")
     if "password_hash" in changes and changes["password_hash"]:
         changes["password_hash"] = hash_password(changes["password_hash"])
 
