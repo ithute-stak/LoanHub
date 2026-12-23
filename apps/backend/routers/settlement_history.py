@@ -21,6 +21,7 @@ from database.session import get_db
 from services.governance_control_service import (
     create_approval, decide_approval, request_payment_adjustment,
 )
+from services import single_settlement_reversal as single
 from services.settlement_reversal_preview import preview
 from utils.payment_dates import current_payment_date
 
@@ -398,6 +399,10 @@ def reversal_preview(quote_id: UUID, item_id: UUID, response: Response, ctx: Ten
     checked = bool(not decision and item.decided_by_user_id and independent(row, item, item.decided_by_user_id))
     result = preview(db, ctx.company_id, row, current_payment_date(), checked)
     result["approval_record"] = item.payload.get("reversal_approval")
+    if single.permitted(ctx, item, row) and single.compatible(result):
+        result["execution_version"] = projection_version(item, result)
+        result["warnings"] = ["One-time requester exception. Only explicit execution can reopen and relock the original day.",
+                              *[w for w in result["warnings"] if "negative" in w.lower()]]
     if approval_allowed(ctx, row, item) and reconciled(result):
         result["approval_version"] = projection_version(item, result)
     return result
@@ -458,3 +463,35 @@ def approve_only(quote_id: UUID, item_id: UUID, data: ApprovalOnly,
     item.payload = {**item.payload, "reversal_approval": record}
     db.commit()
     return record
+
+
+class ExecuteSingle(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    confirmation: str = Field(max_length=128)
+    reason: str = Field(min_length=10, max_length=400)
+    acknowledge: Literal[True]
+
+
+@router.post("/{quote_id}/findings/{item_id}/execute-single-reversal")
+def execute_single(quote_id: UUID, item_id: UUID, data: ExecuteSingle,
+                   ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
+    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    try:
+        row, item = locked(db, ctx, quote_id)
+        check_source(row)
+        if not item or item.id != item_id or not single.permitted(ctx, item, row):
+            raise HTTPException(403, "No execution permission for this revision.")
+        if data.confirmation != f"REVERSE {row['reference']} {row['amount']:.2f}":
+            raise HTTPException(422, "Type the exact loan reference and amount as shown.")
+        single.require(source_matches(row, item))
+        today = current_payment_date()
+        books, sources = single.lock_books(db, ctx, row, today)
+        result = preview(db, ctx.company_id, row, today, False)
+        single.require(data.version == projection_version(item, result) and single.compatible(result))
+        outcome = single.post(db, ctx, row, item, result, books, sources, data.reason, data.version)
+        db.commit()
+        return outcome
+    except Exception:
+        db.rollback()
+        raise

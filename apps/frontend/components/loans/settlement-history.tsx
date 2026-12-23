@@ -242,7 +242,9 @@ function CaseDetails({row:r,busy,save}:{row: Case;busy:boolean;save:(path:string
       {h.decision && <p>Decision recorded {h.decided && stamp(h.decided)} UTC · {h.checker} · {h.decision}</p>}
     </div>)}
     {!busy && !locked && r.can_request && last?.status === "approved" && latestFinding(r) === "unpaid" && (
-      <SettlementReversalPreview url={base + path + "/" + last.id + "/reversal-preview"} />
+      <SettlementReversalPreview url={base + path + "/" + last.id + "/reversal-preview"}
+        execute={payload => save(path + "/" + last.id + "/execute-single-reversal", payload,
+          "Payment reversed. Previous cash book lock restored.")} />
     )}
     {locked ? <p>This case is read-only while adjusted or reversed.</p> :
       pending && !selfReview && (last.own || !r.can_check) ? <p>An independent finance user uninvolved in these transactions must review the finding.</p> :
