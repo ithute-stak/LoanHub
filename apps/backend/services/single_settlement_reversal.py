@@ -117,7 +117,7 @@ def post(db, ctx, row, item, result, books, sources, reason, version):
     require(restored == result["loan"]["balance"] and restored == row["balance_before"])
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     payment.status = PaymentStatus.REVERSED
-    adjustment = PaymentAdjustment(company_id=ctx.company_id, branch_id=row["branch_id"], payment_id=payment.id,
+    adjustment = PaymentAdjustment(company_id=ctx.company_id, payment_id=payment.id,
                                    approval_request_id=item.id, adjustment_type="reversal", amount=amount,
                                    currency=payment.currency, reason=note, status="completed",
                                    idempotency_key=f"single-cash-reversal:{payment.id}",
