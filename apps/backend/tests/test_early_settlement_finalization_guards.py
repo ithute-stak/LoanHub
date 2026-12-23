@@ -25,6 +25,9 @@ class LockedQuery:
         self.locked = True
         return self
 
+    def populate_existing(self):
+        return self
+
     def first(self):
         assert self.locked, "Settlement quote must be row-locked"
         return self.result
@@ -95,7 +98,11 @@ def test_future_quote_is_preview_only(monkeypatch):
     quote = SimpleNamespace(id=uuid4(), loan_id=uuid4(), settlement_date=date(2025, 3, 20),
                             status="quoted", payment_id=None, settlement_amount=Decimal("2400"),
                             original_amount_paid=Decimal("0"), quote_expires_at=service.datetime.max)
-    loan = SimpleNamespace(id=quote.loan_id, company_id=uuid4(), amount_paid=Decimal("0"))
+    quote.company_id = uuid4()
+    quote.original_balance = quote.original_total_repayable = Decimal("2700")
+    loan = SimpleNamespace(id=quote.loan_id, company_id=quote.company_id, amount_paid=Decimal("0"),
+                           status=service.LoanStatus.ACTIVE, balance=quote.original_balance,
+                           total_repayable=quote.original_total_repayable)
     db = FakeSession(quote)
     db.get = lambda *args: loan
     monkeypatch.setattr(service, "is_legacy_loan_locked", lambda *args: False)
@@ -103,9 +110,14 @@ def test_future_quote_is_preview_only(monkeypatch):
                 agreement_reference=None, idempotency_key="test")
     with pytest.raises(HTTPException, match="estimates only"):
         initiate_borrower_settlement_checkout(db, loan=loan, **args)
-    db.query = lambda model: LockedQuery(quote) if model is service.LoanEarlySettlement else SimpleNamespace(
-        filter=lambda *args: SimpleNamespace(first=lambda: None)
-    )
+    def query(model):
+        if model is service.LoanEarlySettlement:
+            return LockedQuery(quote)
+        if model is service.ClientCompanyLoan:
+            return LockedQuery(loan)
+        return SimpleNamespace(filter=lambda *args: SimpleNamespace(first=lambda: None))
+
+    db.query = query
     for method in (PaymentMethod.CASH, PaymentMethod.LELEFAPAYGATE):
         with pytest.raises(HTTPException, match="estimates only"):
             service.initiate_early_settlement_payment(
