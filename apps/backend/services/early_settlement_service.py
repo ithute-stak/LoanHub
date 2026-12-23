@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
@@ -157,6 +158,25 @@ def chargeable_months(
     return min(max(periods, 1), max(original_term_months, 1))
 
 
+def minimum_month_enabled(company_id: UUID) -> bool:
+    companies = os.getenv("LOANHUB_MICRO_SETTLEMENT_MINIMUM_COMPANIES", "")
+    return str(company_id) in {item.strip().lower() for item in companies.split(",") if item.strip()}
+
+
+def require_current_settlement_terms(quote: LoanEarlySettlement) -> None:
+    """Never silently reprice an acknowledged quote or a pending cash review."""
+    if (
+        minimum_month_enabled(quote.company_id)
+        and quote.calculation_method == LoanCalculationMethod.MICRO_LOAN.value
+        and quote.chargeable_periods == 0
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="This quote excludes the first month's interest. Reject any pending cash "
+                   "request and obtain a new quote and borrower acknowledgement before payment.",
+        )
+
+
 def calculate_method_earned_interest(
     *,
     method: LoanCalculationMethod | str,
@@ -166,6 +186,7 @@ def calculate_method_earned_interest(
     start_date: date,
     due_dates: list[date],
     settlement_date: date,
+    minimum_micro_month: bool = False,
 ) -> tuple[Decimal, int, dict[str, Any]]:
     """Apply the loan's own calculator to the actual settlement period."""
     resolved = normalize_interest_method(method)
@@ -189,15 +210,17 @@ def calculate_method_earned_interest(
             "segments": segments,
         }
 
-    # Micro Loan interest is earned only on scheduled installment dates.
-    # A top-up before the first due date carries principal and retained
-    # contractual fees, but no *future* cycle interest. Other interest
-    # methods retain their existing accrual conventions.
+    # Top-ups keep due-date accrual. For opted-in direct settlements the
+    # first cycle is a floor, never an extra cycle on top of accrued interest.
+    applied_minimum = False
     if resolved == LoanCalculationMethod.MICRO_LOAN:
         earned_cycles = min(
             sum(settlement_date >= due for due in due_dates),
             original_term_months,
         )
+        applied_minimum = minimum_micro_month and earned_cycles == 0
+        if applied_minimum:
+            earned_cycles = 1
         if earned_cycles == 0:
             return Decimal("0.00"), 0, {
                 "basis": "micro_loan_due_date_earned_cycles",
@@ -220,7 +243,11 @@ def calculate_method_earned_interest(
         due_dates=shortened_dates,
     )
     return money(details["total_interest"]), periods, {
-        "basis": ("micro_loan_due_date_earned_cycles" if resolved == LoanCalculationMethod.MICRO_LOAN else "same_calculator_shortened_term"),
+        "basis": (
+            "micro_loan_minimum_one_month" if applied_minimum
+            else "micro_loan_due_date_earned_cycles" if resolved == LoanCalculationMethod.MICRO_LOAN
+            else "same_calculator_shortened_term"
+        ),
         "calculator": resolved.value,
         "chargeable_periods": periods,
         "recalculation": details,
@@ -383,7 +410,10 @@ def quote_early_settlement(
     quoted_by_user_id: UUID,
     valid_for_days: int = 3,
     persist: bool = True,
+    for_top_up: bool = False,
 ) -> LoanEarlySettlement:
+    if for_top_up and persist:
+        raise ValueError("Top-up previews cannot create payable settlement quotes")
     if loan.status not in {LoanStatus.ACTIVE, LoanStatus.DEFAULTED}:
         raise HTTPException(status_code=409, detail="Only an active or defaulted loan can be settled early")
     today = validate_settlement_date(loan, settlement_date)
@@ -491,6 +521,7 @@ def quote_early_settlement(
             start_date=start_date,
             due_dates=due_dates,
             settlement_date=settlement_date,
+            minimum_micro_month=not for_top_up and minimum_month_enabled(loan.company_id),
         )
 
     original_interest = money(
@@ -747,6 +778,7 @@ def initiate_early_settlement_payment(
     if quote.status != ("processing" if review else "quoted"):
         raise HTTPException(status_code=409, detail="This settlement quote is no longer payable")
 
+    require_current_settlement_terms(quote)
     now = datetime.now(timezone.utc)
     expires_at = quote.quote_expires_at
     if expires_at.tzinfo is None:
