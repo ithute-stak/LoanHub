@@ -1,0 +1,107 @@
+"use client";
+
+import {useState} from "react";
+import {api} from "@/lib/api";
+import {formatMoney} from "@/lib/format";
+import {getErrorMessage} from "@/utils/apiError";
+import {Button} from "@/components/ui/button";
+
+type Amount = number | string;
+type Day = {
+  date: string; status: string; issues: string[];
+  opening: Amount; new_opening: Amount | null; incoming: Amount; new_incoming: Amount;
+  outgoing: Amount; closing: Amount; projected: Amount | null; declared: Amount | null;
+};
+type Preview = {
+  as_of: string; warnings: string[]; journal: string; days: Day[];
+  loan: {
+    balance: Amount; overdue: Amount; status: string; maturity: string; paid: Amount;
+    instalments: Array<{
+      number: number; date: string; principal: Amount; interest: Amount; fees: Amount; due: Amount; late: number;
+    }>;
+  };
+  lines: Array<{name: string; code: string; debit: Amount; credit: Amount}>;
+};
+
+const money = (value: Amount | null) => value === null ? "—" : formatMoney(Number(value));
+
+function Grid({caption, headers, rows}: {caption: string; headers: string[]; rows: string[][]}) {
+  return <div className="max-h-80 overflow-auto rounded-lg border" tabIndex={0} aria-label={caption}>
+    <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
+      <caption className="p-2 text-left text-sm font-semibold">{caption}</caption>
+      <thead className="sticky top-0 bg-background">
+        <tr>{headers.map(h => <th scope="col" key={h} className="p-2 first:text-left">{h}</th>)}</tr>
+      </thead>
+      <tbody>{rows.map((row, index) => <tr key={index} className="border-t even:bg-muted/40">
+        {row.map((cell, i) => <td key={i} className="p-2 first:text-left">{cell}</td>)}
+      </tr>)}</tbody>
+    </table>
+  </div>;
+}
+
+function Projection({data}: {data: Preview}) {
+  const {loan, days} = data;
+  const first = days[0];
+  const last = days[days.length - 1];
+  return <div className="space-y-3">
+    <p>As of {data.as_of} (Maseru) · Original schedule only. No new fees or penalties included.</p>
+    <div className="grid gap-2 sm:grid-cols-2">
+      <div className="rounded-lg bg-muted p-3">Restored balance
+        <strong className="block text-lg">{money(loan.balance)}</strong></div>
+      <div className="rounded-lg bg-muted p-3">Past due
+        <strong className="block text-lg">{money(loan.overdue)}</strong></div>
+    </div>
+    <p>Projected status {loan.status} · Paid {money(loan.paid)} · Matures {loan.maturity}</p>
+    {data.warnings.length > 0 && <ul className="list-disc space-y-1 rounded-lg border border-amber-500 py-2 pl-6 pr-2">
+      {data.warnings.map(w => <li key={w}>{w}</li>)}
+    </ul>}
+    <Grid caption="Restored repayment schedule" headers={["Due date","Principal","Interest","Fees","Outstanding","Days late"]}
+      rows={loan.instalments.map(i => [i.date,money(i.principal),money(i.interest),money(i.fees),money(i.due),String(i.late)])}/>
+    <Grid caption={"Proposed offset for " + data.journal} headers={["Account","Debit","Credit"]}
+      rows={data.lines.map(l => [l.code + " · " + l.name,money(l.debit),money(l.credit)])}/>
+    <h5 className="font-semibold">Branch cash book · {days.length} days checked</h5>
+    <p>{first.date} receipts would change from {money(first.incoming)} to {money(first.new_incoming)}.</p>
+    <p>{last.date} expected close · Recorded {money(last.closing)} · Projected {money(last.projected)}</p>
+    <p>Declared counts stay fixed. A missing carry or inconsistent total stops the projection.</p>
+    {days.filter(d => d.issues.length).map(d =>
+      <p key={d.date} className="text-destructive">{d.date} · {d.issues.join(" · ")}</p>)}
+    <details>
+      <summary className="cursor-pointer font-medium">Compare daily balances</summary>
+      <Grid caption="Daily cash book reconciliation"
+        headers={["Day","Status","Opening","New opening","Receipts","New receipts","Out","Expected","New expected","Declared"]}
+        rows={days.map(d => [d.date,d.status.replaceAll("_"," "),money(d.opening),money(d.new_opening),
+          money(d.incoming),money(d.new_incoming),money(d.outgoing),money(d.closing),money(d.projected),money(d.declared)])}/>
+    </details>
+  </div>;
+}
+
+export function SettlementReversalPreview({url}: {url: string}) {
+  const [data, setData] = useState<Preview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function load() {
+    setLoading(true);
+    setError("");
+    setData(null);
+    try {
+      const response = await api.get<Preview>(url, {headers: {"X-LoanHub-Cache": "bypass"}});
+      setData(response.data);
+    } catch (e) {
+      setError(getErrorMessage(e, "Unable to reconcile this settlement. Refresh the case."));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return <section className="min-w-0 space-y-3 rounded-xl border p-3" aria-busy={loading}>
+    <h4 className="font-bold">Historical Settlement Reversal</h4>
+    <p>Read-only preview. This leaves the receipt, loan, journals and cash book unchanged.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" variant="outline" disabled={loading} onClick={() => void load()}>
+        {loading ? "Reconciling…" : data ? "Refresh preview" : "Preview reversal"}
+      </Button>
+      {data && <Button type="button" variant="outline" onClick={() => setData(null)}>Hide preview</Button>}
+    </div>
+    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {data && <Projection data={data}/>}
+  </section>;
+}
