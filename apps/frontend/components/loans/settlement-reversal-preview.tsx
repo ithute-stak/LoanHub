@@ -12,7 +12,13 @@ type Day = {
   opening: Amount; new_opening: Amount | null; incoming: Amount; new_incoming: Amount;
   outgoing: Amount; closing: Amount; projected: Amount | null; declared: Amount | null;
 };
+type ApprovalRecord = {
+  approved_at: string; approved_by: string; reference: string; amount: string;
+  reason: string; evidence: string; projected_balance: string;
+};
 type Preview = {
+  approval_version?: string;
+  approval_record?: ApprovalRecord | null;
   as_of: string; warnings: string[]; journal: string; days: Day[];
   loan: {
     balance: Amount; overdue: Amount; status: string; maturity: string; paid: Amount;
@@ -75,6 +81,49 @@ function Projection({data}: {data: Preview}) {
   </div>;
 }
 
+function ApprovalOnly({url, data}: {url: string; data: Preview}) {
+  const [record, setRecord] = useState(data.approval_record);
+  const [reason, setReason] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [checked, setChecked] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  if (record) return <div role="status" className="rounded-lg border p-3">
+    <h5 className="font-bold">Approval recorded · No reversal posted</h5>
+    <p>{record.reference} · {money(record.amount)} · Projected balance {money(record.projected_balance)}</p>
+    <p>{record.approved_at} · {record.approved_by}</p>
+    <p>{record.evidence} · {record.reason}</p>
+  </div>;
+  if (!data.approval_version) return null;
+  async function save() {
+    setSaving(true);
+    try {
+      const response = await api.post<ApprovalRecord>(url.replace(/reversal-preview$/, "reversal-approval-only"), {
+        reason, evidence, reviewed: checked, version: data.approval_version,
+      });
+      setRecord(response.data);
+    } catch (e) {
+      setError(getErrorMessage(e, "Unable to confirm approval. Refresh the preview before retrying."));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <fieldset disabled={saving} className="space-y-3 rounded-lg border border-amber-500 p-3">
+    <legend className="font-bold">Requester approval only</legend>
+    <p>This records your decision for this revision. Payment, loan balance, journal and cash book stay unchanged.</p>
+    <label className="block">Evidence or report reference
+      <input className="block w-full rounded border bg-background p-2" maxLength={180}
+        value={evidence} onChange={e => setEvidence(e.target.value)}/></label>
+    <label className="block">Approval reason
+      <textarea className="block w-full rounded border bg-background p-2" maxLength={600}
+        value={reason} onChange={e => setReason(e.target.value)}/></label>
+    <label className="block"><input type="checkbox" checked={checked} onChange={e => setChecked(e.target.checked)}/> I reviewed this preview and the cash book warnings. Financial execution remains blocked.</label>
+    <Button type="button" disabled={saving || !!error || !checked || reason.trim().length < 10 || evidence.trim().length < 5}
+      onClick={() => void save()}>{saving ? "Recording…" : "Record approval only"}</Button>
+    {error && <p role="alert" className="text-destructive">{error} Refresh the preview to check the decision.</p>}
+  </fieldset>;
+}
+
 export function SettlementReversalPreview({url}: {url: string}) {
   const [data, setData] = useState<Preview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -102,6 +151,6 @@ export function SettlementReversalPreview({url}: {url: string}) {
       {data && <Button type="button" variant="outline" onClick={() => setData(null)}>Hide preview</Button>}
     </div>
     {error && <p role="alert" className="text-destructive">{error}</p>}
-    {data && <Projection data={data}/>}
+    {data && <><Projection data={data}/><ApprovalOnly url={url} data={data}/></>}
   </section>;
 }

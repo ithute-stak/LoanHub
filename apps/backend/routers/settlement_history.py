@@ -1,4 +1,6 @@
 """Review early cash postings, reused proof references and subsequent borrowing."""
+import hashlib
+import json
 import os
 from datetime import date, datetime, timezone
 from typing import Literal
@@ -394,4 +396,65 @@ def reversal_preview(quote_id: UUID, item_id: UUID, response: Response, ctx: Ten
     if outcome != "unpaid":
         raise HTTPException(409, "A confirmed no-repayment finding is required.")
     checked = bool(not decision and item.decided_by_user_id and independent(row, item, item.decided_by_user_id))
-    return preview(db, ctx.company_id, row, current_payment_date(), checked)
+    result = preview(db, ctx.company_id, row, current_payment_date(), checked)
+    result["approval_record"] = item.payload.get("reversal_approval")
+    if approval_allowed(ctx, row, item) and reconciled(result):
+        result["approval_version"] = projection_version(item, result)
+    return result
+
+
+class ApprovalOnly(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    evidence: str = Field(min_length=5, max_length=180)
+    reason: str = Field(min_length=10, max_length=600)
+    reviewed: Literal[True]
+
+
+def approval_allowed(ctx, row, item):
+    # A single exact grant. No lists, wildcards, inherited grants or later revisions.
+    grant = os.getenv("LOANHUB_REVERSAL_APPROVAL_ONLY", "")
+    if not grant or item.payload.get("reversal_approval") is not None:
+        return False
+    expected = ":".join(map(str, (ctx.company_id, ctx.user.id, item.id, row["quote_id"],
+                                  row["payment_id"], row["reference"], row["amount"])))
+    return (grant == expected and item.company_id == ctx.company_id
+            and item.requested_by_user_id == item.decided_by_user_id == ctx.user.id
+            and item.status == "approved" and item.payload["finding"]["classification"] == "unpaid"
+            and (item.payload.get("requester_decision") or {}).get("outcome") == "unpaid"
+            and row["adjustment"] is None)
+
+
+def reconciled(result):
+    return bool(result["days"]) and all(not d["issues"] and d["projected"] is not None
+                                        for d in result["days"])
+
+
+def projection_version(item, result):
+    fields = {key: result[key] for key in ("as_of", "loan", "journal", "lines", "days", "warnings")}
+    data = json.dumps([item.id, fields], sort_keys=True, default=str)
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+@router.post("/{quote_id}/findings/{item_id}/reversal-approval-only")
+def approve_only(quote_id: UUID, item_id: UUID, data: ApprovalOnly,
+                 ctx: TenantContext = Depends(scope), db: Session = Depends(get_db)):
+    """Record a management decision only. Never create or approve a payment adjustment."""
+    require_tenant_roles(ctx, COMPANY_MANAGEMENT_ROLES)
+    row, item = locked(db, ctx, quote_id)
+    check_source(row)
+    if not item or item.id != item_id or not approval_allowed(ctx, row, item):
+        raise HTTPException(403, "Approval is unavailable for this account or revision.")
+    if not source_matches(row, item):
+        raise HTTPException(409, "Settlement changed. Refresh the case.")
+    result = preview(db, ctx.company_id, row, current_payment_date(), False)
+    if not reconciled(result) or data.version != projection_version(item, result):
+        raise HTTPException(409, "The projection changed or cannot be reconciled. Refresh the preview.")
+    # Never overwrite the original finding, requester decision or independent-review gate.
+    record = dict(mode="approval_only", approved_at=datetime.now(timezone.utc).isoformat(),
+                  approved_by=str(ctx.user.id), review_id=str(item.id), payment_id=str(row["payment_id"]),
+                  reference=row["reference"], amount=str(row["amount"]), journal=result["journal"],
+                  projected_balance=str(result["loan"]["balance"]), **data.model_dump())
+    item.payload = {**item.payload, "reversal_approval": record}
+    db.commit()
+    return record
