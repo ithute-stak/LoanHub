@@ -12,7 +12,7 @@ def preview_top_up_settlement(db: Session, *, loan: ClientCompanyLoan, actor_use
     """Read-only quote: no early-settlement record is committed or superseded."""
     quote = quote_early_settlement(
         db, loan=loan, settlement_date=current_payment_date(),
-        quoted_by_user_id=actor_user_id, persist=False,
+        quoted_by_user_id=actor_user_id, persist=False, for_top_up=True,
     )
     if quote.overpayment_credit and quote.overpayment_credit > 0:
         raise HTTPException(409, "Credit balance requires manual settlement review")
