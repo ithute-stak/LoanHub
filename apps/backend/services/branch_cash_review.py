@@ -181,14 +181,14 @@ def review(db, ctx, branch_id, record_id, data):
 # Do not expose journals belonging to another branch.
 EXCEPTIONS = text("""
 WITH movements AS (
- SELECT payment_transaction_id::text AS ref, d.business_date AS day,
+ SELECT CAST(payment_transaction_id AS text) AS ref, d.business_date AS day,
         CASE WHEN t.is_voided THEN 0 WHEN t.direction='money_in' THEN t.amount ELSE -t.amount END AS net
  FROM treasury_entries t JOIN branch_daily_ledgers d ON d.id=t.daily_ledger_id
  WHERE t.company_id=:company AND t.branch_id=:branch AND d.company_id=:company AND d.branch_id=:branch
  AND t.payment_transaction_id IS NOT NULL AND t.payment_method='cash'
  AND t.approval_status IN ('posted','approved') AND d.business_date<=:today
 ), journals AS (
- SELECT j.entry_number, j.entry_date, j.reference_type, j.branch_id,
+ SELECT j.id, j.entry_number, j.entry_date, j.reference_type, j.branch_id, j.reference_id,
         replace(j.reference_id,'reversal:payment_transaction:','') AS ref, sum(l.debit-l.credit) AS net
  FROM journal_entries j JOIN journal_lines l ON l.journal_entry_id=j.id
  JOIN accounting_accounts a ON a.id=l.account_id
@@ -208,7 +208,22 @@ FROM movements m FULL JOIN payments p USING(ref)
 WHERE (m.ref IS NOT NULL OR p.net IS NOT NULL) AND coalesce(m.net,0)<>coalesce(p.net,0)
 UNION ALL
 SELECT entry_date, entry_number, -net, 'Legacy receipt to check'
-FROM journals WHERE branch_id=:branch AND reference_type='legacy_folio_receipt'
+FROM journals original
+WHERE original.branch_id=:branch AND original.reference_type='legacy_folio_receipt'
+ AND NOT EXISTS (
+   SELECT 1 FROM journals offset_entry
+   WHERE offset_entry.branch_id=original.branch_id
+     AND offset_entry.reference_type='accounting_reversal'
+     AND offset_entry.reference_id='reversal:legacy_folio_receipt:' || original.reference_id
+     AND offset_entry.entry_date>=original.entry_date
+     AND offset_entry.net=-original.net
+     -- Cash alone is insufficient. The same suspense account must also clear.
+     AND NOT EXISTS (
+       SELECT 1 FROM journal_lines x
+       WHERE x.journal_entry_id IN (original.id,offset_entry.id)
+       GROUP BY x.account_id HAVING sum(x.debit-x.credit)<>0
+     )
+ )
 ORDER BY 1 DESC
 """)
 
