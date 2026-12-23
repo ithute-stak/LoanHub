@@ -96,6 +96,10 @@ def post(db, ctx, row, item, result, books, sources, reason, version):
     require(first.status == TreasuryDayStatus.AUTO_SUBMITTED)
     reopen_daily_ledger(db, first, reason=note)
     _reverse_cash_settlement(db, payment, actor, note)
+    # SessionLocal disables autoflush. Include the void in the original day's
+    # aggregates before relocking and validating the full carry chain.
+    db.flush()
+    recalculate_daily_ledger(db, first)
     first.status = TreasuryDayStatus.AUTO_SUBMITTED
     first.notes = (first.notes or "") + "\nRelocked in the same correction."
     audit = []
