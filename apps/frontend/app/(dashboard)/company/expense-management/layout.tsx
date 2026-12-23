@@ -3,7 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { CalendarClock, Landmark } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { api } from "@/lib/api";
 
 import { Button } from "@/components/ui/button";
 import { useTenant } from "@/provider/tenantProvider";
@@ -14,7 +15,18 @@ const HISTORICAL_PATH = "/company/expense-management/backdated-opening";
 
 export default function ExpenseManagementLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const { activeRole } = useTenant();
+  const { activeRole, activeBranchId, activeCompanyId } = useTenant();
+  const [enabled, setEnabled] = useState("");
+  const scope = [activeCompanyId, activeBranchId, activeRole].join("/");
+  useEffect(() => {
+    if (!activeCompanyId) return;
+    const abort = new AbortController();
+    void api.get<{ id: string } | null>("/expense-management/cash-reconciliation", { signal: abort.signal })
+      .then(({ data }) => {
+        if (!abort.signal.aborted) setEnabled(data && (!activeBranchId || activeBranchId === data.id) ? scope : "");
+      }).catch(() => { if (!abort.signal.aborted) setEnabled(""); });
+    return () => abort.abort();
+  }, [activeCompanyId, activeBranchId, scope]);
   const canUseHistoricalCorrection = hasRole(activeRole, COMPANY_MANAGEMENT_ROLES)
     || activeRole === "finance_officer";
 
@@ -34,6 +46,11 @@ export default function ExpenseManagementLayout({ children }: { children: ReactN
             Accounting & expenses
           </Link>
         </Button>
+        {enabled === scope && (
+          <Button asChild size="sm" variant={pathname === ROOT_PATH + "/cash-reconciliation" ? "secondary" : "ghost"}>
+            <Link href={ROOT_PATH + "/cash-reconciliation"}>Cash funding &amp; reconciliation</Link>
+          </Button>
+        )}
         {canUseHistoricalCorrection ? (
           <Button
             asChild
