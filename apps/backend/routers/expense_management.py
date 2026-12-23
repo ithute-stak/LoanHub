@@ -45,6 +45,7 @@ from database.schemas.treasury import (
     VoidOpeningSourceCreate,
 )
 from database.session import get_db
+from services import branch_cash_review as cash_review
 from services.branch_submission_report_service import ensure_branch_submission_pdf
 from services.financial_integrity_service import build_financial_integrity_report, repair_financial_integrity
 from services.treasury_service import (
@@ -759,3 +760,35 @@ def run_auto_submission(
 ):
     require_tenant_roles(context, COMPANY_MANAGEMENT_ROLES)
     return {"submitted_ledgers": auto_submit_due_ledgers(db, company_id=company_id_from(context))}
+
+
+@router.get("/cash-reconciliation/{branch_id}")
+def cash_reconciliation(branch_id: UUID, db: Session = Depends(get_db),
+                        context: TenantContext = Depends(get_tenant_context)):
+    require_tenant_roles(context, TREASURY_READ_ROLES)
+    return {
+        **cash_review.report(db, context, branch_id),
+        "can_capture": context.role in TREASURY_WRITE_ROLES,
+        "can_review": context.role in TREASURY_APPROVAL_ROLES,
+    }
+
+
+@router.post("/cash-reconciliation/{branch_id}/evidence", status_code=201)
+def capture_cash_evidence(branch_id: UUID, payload: cash_review.Evidence, db: Session = Depends(get_db),
+                          context: TenantContext = Depends(get_tenant_context)):
+    require_tenant_roles(context, TREASURY_WRITE_ROLES)
+    return cash_review.capture(db, context, branch_id, payload)
+
+
+@router.post("/cash-reconciliation/{branch_id}/evidence/{record_id}/review")
+def check_cash_evidence(branch_id: UUID, record_id: UUID, payload: cash_review.Decision,
+                        db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    require_tenant_roles(context, TREASURY_APPROVAL_ROLES)
+    return cash_review.review(db, context, branch_id, record_id, payload)
+
+
+@router.get("/cash-reconciliation")
+def cash_review_branch(db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context)):
+    if context.role not in TREASURY_READ_ROLES:
+        return None
+    return cash_review.configured_branch(db, context)
