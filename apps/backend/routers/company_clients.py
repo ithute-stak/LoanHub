@@ -27,6 +27,7 @@ from core.access_control import (
     require_tenant_roles,
 )
 from database.models.audit_log import AuditLog
+from services.loan_next_of_kin import stage_loan_contact
 from database.models.origination import BorrowerKYCProfile
 from database.models.borrower import Borrower
 from database.models.client_loan_company import ClientCompanyLoan
@@ -2353,6 +2354,8 @@ def create_internal_client_loan_request(
         submitted_at=datetime.now(timezone.utc),
         captured_by_user_id=context.user.id,
     )
+    if payload.kin_change is not None:
+        stage_loan_contact(db, context, account.borrower_id, payload.kin_change, account_id=account_id)
     db.add(application)
     db.commit()
     db.refresh(application)

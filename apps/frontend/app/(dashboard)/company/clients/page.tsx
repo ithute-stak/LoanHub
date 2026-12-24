@@ -1,5 +1,7 @@
 "use client";
 
+import { loanKinChange, loanNextOfKin } from "@/lib/loan-next-of-kin";
+
 import Link from "next/link";
 import { useReduxTableField } from "@/store/hooks/useReduxTableField";
 import { useRouter } from "next/navigation";
@@ -289,6 +291,7 @@ export default function CompanyClientsPage() {
     if (matching) setProfileClient(matching);
   }, [clients, loading]);
   const [clientForm, setClientForm] = useState<AssistedCompanyClientCreate>(emptyClient);
+  const [quickKin, setQuickKin] = useState<QuickKin | null>(null);
   const [loanForm, setLoanForm] = useState<InternalClientLoanRequestCreate>(emptyLoan);
   const [calculation, setCalculation] = useState<MicroLoanCalculation | null>(null);
   const [calculating, setCalculating] = useState(false);
@@ -1011,6 +1014,7 @@ export default function CompanyClientsPage() {
   }
 
   function startInternalLoan(client: CompanyClient) {
+    setQuickKin(null);
     const defaultProduct = products[0] ?? null;
     setSelectedClient(client);
     setLoanForm({
@@ -1050,6 +1054,9 @@ export default function CompanyClientsPage() {
     try {
       const created = await createInternalClientLoanRequest(selectedClient.id, {
         ...loanForm,
+        kin_change: quickKin?.borrower === selectedClient.borrower_id
+          ? loanKinChange(quickKin.expected ?? {}, quickKin.edited, quickKin.expected)
+          : undefined,
         product_id: selectedProduct.id,
         purpose: optional(loanForm.purpose),
       });
@@ -1881,7 +1888,7 @@ export default function CompanyClientsPage() {
           ) : (
             <>
               {loanDialog && selectedClient && (
-                <LoanKinSummary key={selectedClient.id} borrowerId={selectedClient.borrower_id} />
+                <LoanKinSummary saving={saving} onEdit={setQuickKin} key={selectedClient.id} borrowerId={selectedClient.borrower_id} />
               )}
               <Field label="Loan product"><Select value={loanForm.product_id ?? "none"} onValueChange={(value) => {
                 const product = products.find((item) => item.id === value) ?? null;
@@ -1951,9 +1958,16 @@ function Field({
   );
 }
 
-function LoanKinSummary({ borrowerId }: { borrowerId: string }) {
+type QuickKin = { borrower: string; expected: ClientNextOfKin | null; edited: Record<string, string> };
+
+function LoanKinSummary({ borrowerId, saving, onEdit }: {
+  borrowerId: string;
+  saving: boolean;
+  onEdit: (value: QuickKin | null) => void;
+}) {
   const [contact, setContact] = useState<ClientNextOfKin | null>();
   const [failed, setFailed] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
   useEffect(() => {
     let active = true;
     void getLoanNextOfKin(borrowerId).then(
@@ -1965,19 +1979,24 @@ function LoanKinSummary({ borrowerId }: { borrowerId: string }) {
 
   return (
     <ReviewCard icon={UsersRound} title="Next of kin · Client profile">
-      {contact ? (
-        <>
-          <ReviewItem label="Full name" value={contact.name} />
-          <ReviewItem label="Relationship" value={contact.relationship} />
-          <ReviewItem label="Phone" value={contact.phone} />
-          {contact.address && <ReviewItem label="Address" value={contact.address} />}
-        </>
+      {contact === undefined ? (
+        <p role="status">{failed ? "Could not load next of kin. Check the client profile." : "Loading next of kin…"}</p>
       ) : (
-        <p role="status" className="text-sm text-muted-foreground">
-          {failed ? "Could not load next of kin. Check the client profile."
-            : contact === undefined ? "Loading next of kin…"
-            : "No next of kin on file. You can add one in the client profile."}
-        </p>
+        <fieldset disabled={saving} className="grid gap-3 sm:col-span-2 sm:grid-cols-2">
+          {(["name", "relationship", "phone", "address"] as const).map((key, index) => (
+            <Field key={key} label={["Full name", "Relationship", "Phone", "Physical address (optional)"][index]}>
+              <Input type={key === "phone" ? "tel" : "text"} autoComplete="off"
+                maxLength={[200, 100, 30, 500][index]} value={(draft ?? contact)?.[key] ?? ""}
+                onChange={(event) => {
+                  const edited = { ...(draft ?? loanNextOfKin(contact)), [key]: event.target.value };
+                  setDraft(edited);
+                  onEdit({ borrower: borrowerId, expected: contact, edited });
+                }} />
+            </Field>
+          ))}
+          <p className="text-sm text-muted-foreground sm:col-span-2">Creating this request saves next-of-kin changes to the client profile. Include a full name, relationship and phone.</p>
+          {draft && <Button type="button" variant="outline" onClick={() => { setDraft(null); onEdit(null); }}>Discard contact edits</Button>}
+        </fieldset>
       )}
     </ReviewCard>
   );

@@ -23,6 +23,8 @@ from core.access_control import (
 )
 from database.models.borrower import Borrower
 from database.models.audit_log import AuditLog
+from services.loan_next_of_kin import stage_loan_contact
+from database.schemas.company_clients import LoanKinChange
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_client import CompanyBorrowerAccount
 from database.models.enums import LoanRequestStatus, LoanStatus, OfferStatus, UserRole
@@ -243,14 +245,31 @@ def get_financial_profile(
     return financial_profile_payload(db, company_id=context.company_id, borrower_id=borrower_id)
 
 
+class AssessmentKinChange(LoanKinChange):
+    application_id: UUID
+
+
+class StaffFinancialProfileUpdate(FinancialProfileUpdate):
+    kin_change: AssessmentKinChange | None = None
+
+
 @router.put("/borrowers/{borrower_id}/financial-profile")
 def put_financial_profile(
     borrower_id: UUID,
-    payload: FinancialProfileUpdate,
+    payload: StaffFinancialProfileUpdate,
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
     require_tenant_roles(context, ORIGINATION_EDIT_ROLES)
+    change = getattr(payload, "kin_change", None)
+    if change is not None:
+        application = _application(db, context=context, application_id=change.application_id, lock=True)
+        if (application.borrower_id != borrower_id or application.application_type != "new_loan"
+                or application.channel != "credit_origination" or application.status != "draft"
+                or application.loan_id):
+            raise HTTPException(409, "Contact edits require this client's new loan draft")
+        stage_loan_contact(db, context, borrower_id, change)
+        payload.kyc.next_of_kin = change.contact.model_dump(exclude_none=True)
     return save_financial_profile(
         db,
         company_id=context.company_id,

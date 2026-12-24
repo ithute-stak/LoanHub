@@ -140,3 +140,58 @@ def test_new_loan_kin_read_is_scoped_and_read_only():
     assert missing.value.status_code == 404
     db.commit.assert_not_called()
     db.add.assert_not_called()
+
+
+def test_loan_contact_staged_once_scoped_and_protected_against_stale_forms():
+    from fastapi import HTTPException
+    from database.models.enums import UserRole
+    from database.schemas.company_clients import LoanKinChange
+    from services.loan_next_of_kin import stage_loan_contact
+
+    db = MagicMock()
+    borrower = uuid4()
+    ctx = SimpleNamespace(company_id=uuid4(), branch_id=uuid4(), is_platform_admin=False,
+                          user=SimpleNamespace(id=uuid4()), role=UserRole.LOAN_OFFICER,
+                          staff=SimpleNamespace(role=UserRole.LOAN_OFFICER))
+    account = SimpleNamespace(id=uuid4(), branch_id=ctx.branch_id, next_of_kin=None)
+    query = db.query.return_value.filter_by
+    query.return_value.populate_existing.return_value.with_for_update.return_value.first.return_value = account
+    change = LoanKinChange(expected=None, contact=KIN)
+    stage_loan_contact(db, ctx, borrower, change)
+    query.assert_called_once_with(company_id=ctx.company_id, borrower_id=borrower, status="active")
+    assert account.next_of_kin["phone"] == "+26650000001"
+    assert "Example Contact" not in str(db.add.call_args.args[0].after_data)
+    stage_loan_contact(db, ctx, borrower, change)
+    db.add.assert_called_once()
+    edit = LoanKinChange(expected=account.next_of_kin, contact={**KIN, "name": "New Contact"})
+    stage_loan_contact(db, ctx, borrower, edit, account_id=account.id)
+    assert account.next_of_kin["name"] == "New Contact"
+    for code, branch, target in [(409, ctx.branch_id, account.id), (404, ctx.branch_id, uuid4()),
+                                 (403, uuid4(), account.id)]:
+        account.branch_id = branch
+        with pytest.raises(HTTPException) as err:
+            stage_loan_contact(db, ctx, borrower, change, account_id=target)
+        assert err.value.status_code == code
+    assert db.add.call_count == 2
+    assert account.next_of_kin["name"] == "New Contact"
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("invalid", [{"application_type": "top_up"}, {"status": "submitted"},
+                                      {"borrower_id": uuid4()}, {"channel": "other"}])
+def test_loan_contact_requires_matching_new_draft(monkeypatch, invalid):
+    from fastapi import HTTPException
+    from routers import origination
+
+    borrower = uuid4()
+    application = dict(application_type="new_loan", borrower_id=borrower, status="draft",
+                       channel="credit_origination", loan_id=None)
+    monkeypatch.setattr(origination, "require_tenant_roles", MagicMock())
+    monkeypatch.setattr(origination, "_application", MagicMock(return_value=SimpleNamespace(**{**application, **invalid})))
+    change = origination.AssessmentKinChange(expected=None, contact=KIN, application_id=uuid4())
+    db = MagicMock()
+    with pytest.raises(HTTPException) as err:
+        origination.put_financial_profile(borrower, SimpleNamespace(kin_change=change), db, MagicMock())
+    assert err.value.status_code == 409
+    db.add.assert_not_called()
+    db.commit.assert_not_called()

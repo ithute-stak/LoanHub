@@ -7,7 +7,7 @@ const source = readFileSync(new URL("../lib/loan-next-of-kin.ts", import.meta.ur
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { loanNextOfKin } = await import("data:text/javascript," + encodeURIComponent(js));
+const { loanNextOfKin, loanKinChange } = await import("data:text/javascript," + encodeURIComponent(js));
 
 const contact = Object.freeze({ name: "Test Contact", relationship: "Sister", phone: "50000001", address: "Maseru" });
 const saved = Object.freeze({ name: "Earlier Contact", relationship: "Brother", phone: "50000002", address: "Leribe" });
@@ -35,4 +35,18 @@ test("missing profile contact or resumed draft retains the saved details", () =>
 test("a borrower with neither contact starts with independent empty fields", () => {
   loanNextOfKin(null).name = "Unsaved";
   assert.deepEqual(loanNextOfKin(null), { name: "", phone: "", relationship: "" });
+});
+
+test("untouched profile, fallback KYC and blank contacts never write back", () => {
+  assert.equal(loanKinChange({}, { address: "" }, null), undefined);
+  assert.equal(loanKinChange(saved, { ...saved }, null), undefined);
+  assert.equal(loanKinChange(contact, { ...contact, phone: "5000 0001" }, contact), undefined);
+});
+
+test("new contacts and edits send the prior profile and complete replacement", () => {
+  assert.deepEqual(loanKinChange({}, contact, null), { expected: null, contact });
+  assert.deepEqual(loanKinChange(contact, { ...saved, address: "" }, contact),
+    { expected: contact, contact: { ...saved, address: null } });
+  assert.throws(() => loanKinChange(contact, {}, contact));
+  assert.throws(() => loanKinChange({}, { name: "Example" }, null));
 });

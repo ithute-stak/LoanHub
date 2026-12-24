@@ -34,7 +34,7 @@ import {
 
 import { getLoanNextOfKin, listCompanyClients } from "@/api/companyClients";
 import type { ClientNextOfKin } from "@/types/companyClient";
-import { loanNextOfKin } from "@/lib/loan-next-of-kin";
+import { loanKinChange, loanNextOfKin } from "@/lib/loan-next-of-kin";
 import { listLoanProducts } from "@/api/loanProducts";
 import { uploadManagedFile } from "@/api/files";
 import { calculateLoan } from "@/api/loans";
@@ -231,6 +231,7 @@ function OriginationWizard() {
   const topUpSettlement = topUpSettlementQuote ?? 0;
   const topUpTotal = topUpSettlement + Number(topUpCashRequested || 0);
 
+  const kinBaseline = useRef<{ borrower: string; initial: Record<string, string>; expected: ClientNextOfKin | null } | null>(null);
   const createdHere = useRef<string | null>(null);
   const loadSequence = useRef(0);
 
@@ -366,6 +367,7 @@ function OriginationWizard() {
     setTopUpCashRequested(0);
     setTopUpExceptionReason("");
     setCdasCollectionEnabled(false);
+    kinBaseline.current = { borrower: id, initial: loanNextOfKin(contact, financial.kyc?.next_of_kin), expected: contact };
     applyProfile(financial, rows.find((client) => client.borrower_id === id), contact);
     setTopUpEligibility(eligibility);
   }, [applyProfile, requestedLoanId]);
@@ -408,6 +410,10 @@ function OriginationWizard() {
           router.replace(`/company/loans/top-up?application=${encodeURIComponent(workspace.application.id)}`);
           return;
         }
+        const borrower = workspace.application.borrower_id;
+        const expected = workspace.application.status === "draft" ? await getLoanNextOfKin(borrower) : null;
+        if (sequence !== loadSequence.current) return;
+        kinBaseline.current = { borrower, expected, initial: loanNextOfKin(expected, workspace.profile.kyc?.next_of_kin) };
         setApplication(workspace.application);
         setIntegrationReadiness(workspace.integration_readiness);
         setBorrowerId(workspace.application.borrower_id);
@@ -424,7 +430,7 @@ function OriginationWizard() {
         setCdasCollectionEnabled(Boolean(workspace.application.cdas_collection_enabled));
         setRate(Number(workspace.application.interest_rate ?? 20));
         setStep(Math.min(Math.max((workspace.application.application_step ?? 1) - 1, 0), steps.length - 1));
-        applyProfile(workspace.profile, clientRows.find((client) => client.borrower_id === workspace.application.borrower_id));
+        applyProfile(workspace.profile, clientRows.find((client) => client.borrower_id === workspace.application.borrower_id), expected);
       } else if (requestedBorrowerId) {
         await loadBorrower(requestedBorrowerId, clientRows, sequence);
       }
@@ -608,6 +614,23 @@ function OriginationWizard() {
     return { kyc, employment, income_sources: incomeSources, expenses, debts, bank_accounts: bankAccounts };
   }
 
+  function contactEdit(current: OriginationApplication) {
+    if (current.application_type === "top_up" || current.status !== "draft") return;
+    const baseline = kinBaseline.current;
+    if (!baseline || baseline.borrower !== current.borrower_id) throw new Error("Reload this client before saving.");
+    const change = loanKinChange(baseline.initial, kyc.next_of_kin, baseline.expected);
+    return change && { ...change, application_id: current.id };
+  }
+
+  async function saveAssessment(current: OriginationApplication) {
+    const kin_change = contactEdit(current);
+    const saved = await originationApi.saveFinancialProfile(current.borrower_id, { ...profilePayload(), kin_change });
+    if (kin_change && kinBaseline.current?.borrower === current.borrower_id) {
+      kinBaseline.current = { borrower: current.borrower_id, expected: kin_change.contact, initial: loanNextOfKin(kin_change.contact) };
+    }
+    applyProfile(saved);
+  }
+
   async function saveCurrent() {
     setWorking(true);
     try {
@@ -615,11 +638,12 @@ function OriginationWizard() {
         await ensureApplication();
       } else {
         const current = await ensureApplication();
-        const saved = await originationApi.saveFinancialProfile(current.borrower_id, profilePayload());
-        applyProfile(saved);
+        await saveAssessment(current);
         await originationApi.updateApplication(current.id, { application_step: step + 1 });
       }
       toast.success("Progress saved");
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error, "Progress could not be saved."));
     } finally {
       setWorking(false);
     }
@@ -632,8 +656,7 @@ function OriginationWizard() {
         await ensureApplication();
       } else if (step <= 4) {
         const current = await ensureApplication();
-        const saved = await originationApi.saveFinancialProfile(current.borrower_id, profilePayload());
-        applyProfile(saved);
+        await saveAssessment(current);
         await originationApi.updateApplication(current.id, { application_step: step + 2 });
 
       }
@@ -691,6 +714,7 @@ function OriginationWizard() {
     if (!application) return;
     setWorking(true);
     try {
+      if (contactEdit(application)) await saveAssessment(application);
       const submitted = await originationApi.submit(application.id);
       setApplication(submitted);
       toast.success("Application submitted for manager review", { description: submitted.application_reference });
@@ -770,7 +794,7 @@ function OriginationWizard() {
               </div>
             ) : null}
 
-            {step === 1 ? <KycStep value={kyc} onChange={setKyc} uploading={uploadingKyc} onUpload={uploadKycDocuments} /> : null}
+            {step === 1 ? <KycStep saving={working} syncKin={applicationType === "new_loan" && application?.status === "draft"} value={kyc} onChange={setKyc} uploading={uploadingKyc} onUpload={uploadKycDocuments} /> : null}
             {step === 2 ? <EmploymentStep employment={employment} onEmploymentChange={setEmployment} incomes={incomeSources} onIncomesChange={setIncomeSources} /> : null}
             {step === 3 ? <ExpensesStep expenses={expenses} onExpensesChange={setExpenses} debts={debts} onDebtsChange={setDebts} /> : null}
             {step === 4 ? <BankingStep values={bankAccounts} onChange={setBankAccounts} identityName={profile?.identity.full_name ?? selectedClient?.full_name ?? ""} /> : null}
@@ -927,11 +951,15 @@ function TopUpPanel({
 }
 
 function KycStep({
+  saving,
+  syncKin,
   value,
   onChange,
   uploading,
   onUpload,
 }: {
+  saving: boolean;
+  syncKin: boolean;
   value: KYCProfileInput;
   onChange: (value: KYCProfileInput) => void;
   uploading: boolean;
@@ -967,7 +995,10 @@ function KycStep({
       </div>
 
       <div className="grid gap-5 sm:grid-cols-2">
-        <ContactGroup includeAddress title="Next of kin" value={value.next_of_kin} onChange={(next_of_kin) => onChange({ ...value, next_of_kin })} />
+        <fieldset disabled={saving} className="min-w-0 space-y-2">
+          <ContactGroup includeAddress title="Next of kin" value={value.next_of_kin} onChange={(next_of_kin) => onChange({ ...value, next_of_kin })} />
+          {syncKin && <p className="text-sm text-muted-foreground">Saving changes to next of kin also updates the client profile.</p>}
+        </fieldset>
         <ContactGroup title="Emergency contact" value={value.emergency_contact} onChange={(emergency_contact) => onChange({ ...value, emergency_contact })} />
       </div>
 
