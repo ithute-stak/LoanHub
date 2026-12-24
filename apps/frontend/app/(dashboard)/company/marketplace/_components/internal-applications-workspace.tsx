@@ -123,6 +123,9 @@ export function InternalApplicationsWorkspace() {
 
     const canReview = Boolean(activeRole && ["company_owner", "company_owner_copy", "company_admin", "branch_manager", "risk_manager"].includes(activeRole));
     const canApprove = Boolean(activeRole && ["company_owner", "company_owner_copy", "company_admin", "branch_manager"].includes(activeRole));
+    const [verifiedFor, setVerifiedFor] = useState<string | null>(null);
+    const canSupply = canApprove || activeRole === "loan_officer" || activeRole === "credit_analyst";
+    const documentsReady = !!selected && (selected.application_type === "top_up" || verifiedFor === selected.id);
     const canManageProducts = Boolean(activeRole && ["company_owner", "company_admin"].includes(activeRole));
 
     const load = useCallback(async () => {
@@ -164,6 +167,7 @@ export function InternalApplicationsWorkspace() {
 
     function closeApplication() {
         setSelected(null);
+        if (canSupply) void load();
         const nextUrl = urlAfterClosingApplication(window.location.href);
         if (nextUrl !== null) {
             window.history.replaceState(window.history.state, "", nextUrl);
@@ -240,6 +244,7 @@ export function InternalApplicationsWorkspace() {
 
     function openApplication(application: DirectLoanApplication) {
         const product = products.find((item) => item.id === application.product_id) ?? products[0] ?? null;
+        setVerifiedFor(null);
         setSelected(application);
         setApproval({
             product_id: product?.id ?? "",
@@ -290,7 +295,7 @@ export function InternalApplicationsWorkspace() {
 
     async function approveApplication(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (!selected || !selectedProduct || !calculation) return;
+        if (!selected || !selectedProduct || !calculation || !documentsReady) return;
         setWorking(true);
         try {
             const result = await professionalApi.approveDirect(selected.id, {
@@ -361,7 +366,9 @@ export function InternalApplicationsWorkspace() {
                             <TableCell><p className="font-black">{application.borrower_name}</p><p className="text-xs text-muted-foreground">{application.account_reference ?? "Registered borrower"}</p></TableCell>
                             <TableCell>{application.product_name ?? <span className="text-amber-700">Select during processing</span>}</TableCell>
                             <TableCell><p className="font-black">{formatMoney(application.requested_amount)}</p><p className="text-xs text-muted-foreground">{application.term_count} months</p></TableCell>
-                            <TableCell><StatusBadge status={application.status}/></TableCell>
+                            <TableCell><StatusBadge status={application.status}/>
+                                {canSupply && application.documents_need_attention && <p className="mt-1 text-xs font-bold text-destructive">Documents need attention</p>}
+                            </TableCell>
                             <TableCell><CommitteeBadge item={caseItem} awaitingIntake={waiting}/></TableCell>
                             <TableCell><div className="flex justify-end gap-2">
                                 {["submitted", "under_review"].includes(application.status) && waiting && canReview ? <Button size="sm" variant="outline" disabled={committeeWorking === application.id} onClick={() => void sendToCommittee(application)}>{committeeWorking === application.id ? <Loader2 className="h-4 w-4 animate-spin"/> : <Gavel className="h-4 w-4"/>}Send to Committee</Button> : null}
@@ -378,8 +385,10 @@ export function InternalApplicationsWorkspace() {
             {selected ? <form onSubmit={approveApplication} className="space-y-6 p-6 sm:p-8">
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Info label="Client number" value={selected.account_reference ?? "Not available"}/><Info label="Channel" value="Internal company application"/></div>
 
-                {canApprove && selected.application_type !== "top_up" && selected.status !== "draft" && (
-                    <ApplicationDocuments key={selected.id} applicationId={selected.id} reference={selected.application_reference} />
+                {canSupply && selected.application_type !== "top_up" && selected.status !== "draft" && (
+                    <ApplicationDocuments key={selected.id} applicationId={selected.id} reference={selected.application_reference}
+                        manager={canApprove} editable={["submitted", "under_review"].includes(selected.status) && !working}
+                        onVerified={setVerifiedFor} />
                 )}
 
                 {selected.status !== "approved" && selected.status !== "rejected" ? <Alert variant={selectedCase?.final_decision === "rejected" ? "destructive" : undefined}><Gavel className="h-4 w-4"/><AlertTitle>Credit Committee: {committeeLabel(selectedCase, selectedAwaitingIntake)} · Optional</AlertTitle><AlertDescription><div className="flex flex-wrap items-center justify-between gap-3"><span>{selectedCommitteeApproved ? "Committee review is complete. You may proceed with the lending decision." : selectedCase?.final_decision === "rejected" ? "The committee recorded a rejection. Credit Committee review is optional here, so authorised management may still make the lending decision using the available verified information and should record the approval rationale if proceeding." : "Credit Committee review is optional. You may approve using the available verified application information, or continue the committee workflow for additional governance review."}</span>{selectedCase ? <Button type="button" size="sm" variant="outline" asChild><Link href={`/company/credit-committee/cases/${selectedCase.id}`}>View Committee Case</Link></Button> : selectedAwaitingIntake && canReview ? <Button type="button" size="sm" variant="outline" onClick={() => void sendToCommittee(selected)} disabled={committeeWorking === selected.id}>Send to Committee</Button> : null}</div></AlertDescription></Alert> : null}
@@ -404,7 +413,7 @@ export function InternalApplicationsWorkspace() {
                         {selected.status === "draft" ? <Button type="button" variant="outline" asChild><Link href={selected.application_type === "top_up" ? `/company/loans/top-up?application=${encodeURIComponent(selected.id)}` : `/company/origination/new?application=${encodeURIComponent(selected.id)}`}>Complete application and submit draft</Link></Button> : null}
                         {selected.status === "submitted" && canReview ? <LoadingButton type="button" variant="secondary" loading={working} loadingText="Starting review…" onClick={() => void startReview()}><BookOpenCheck className="h-4 w-4"/>Start review</LoadingButton> : null}
                         {canApprove && ["submitted", "under_review"].includes(selected.status) ? <LoadingButton type="button" variant="destructive" loading={working} loadingText="Rejecting…" disabled={rejectReason.trim().length < 3} onClick={() => void rejectApplication()}><XCircle className="h-4 w-4"/>Reject</LoadingButton> : null}
-                        {canApprove && ["submitted", "under_review"].includes(selected.status) ? <LoadingButton type="submit" loading={working} loadingText="Approving and creating loan…" disabled={!selectedProduct || !calculation || calculating}><CheckCircle2 className="h-4 w-4"/>Approve and create loan</LoadingButton> : null}
+                        {canApprove && ["submitted", "under_review"].includes(selected.status) ? <LoadingButton type="submit" loading={working} loadingText="Approving and creating loan…" disabled={!documentsReady || !selectedProduct || !calculation || calculating}><CheckCircle2 className="h-4 w-4"/>Approve and create loan</LoadingButton> : null}
                     </DialogFooter>
                 </>}
             </form> : null}

@@ -29,6 +29,7 @@ from core.access_control import (
 )
 from database.models.audit_log import AuditLog
 from services.loan_next_of_kin import stage_loan_contact
+from services.application_document_review import check_document as _check_registration_document
 from services.new_loan_documents import IdentityReview, attach_documents, checklist, review_identity
 from database.models.origination import BorrowerKYCProfile
 from database.models.borrower import Borrower
@@ -2150,24 +2151,6 @@ def get_company_client(
     )
     assert_branch_scope(context, account.branch_id)
     return _client_read(account)
-
-
-_REGISTRATION_FORMATS = {
-    "pdf": (b"%PDF-", "application/pdf"),
-    "jpg": (b"\xff\xd8\xff", "image/jpeg"),
-    "jpeg": (b"\xff\xd8\xff", "image/jpeg"),
-    "png": (b"\x89PNG\r\n\x1a\n", "image/png"),
-}
-
-
-async def _check_registration_document(file: UploadFile) -> None:
-    extension = (file.filename or "").lower().rpartition(".")[2]
-    expected = _REGISTRATION_FORMATS.get(extension)
-    header = await file.read(8)
-    await file.seek(0)
-    if (not expected or not header.startswith(expected[0])
-            or file.content_type not in (expected[1], "application/octet-stream", None, "")):
-        raise HTTPException(415, "Choose a PDF, JPG or PNG matching its file extension.")
 
 
 @router.post("/register-with-documents", response_model=CompanyClientRead, status_code=201)
