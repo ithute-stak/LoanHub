@@ -26,6 +26,7 @@ def case(monkeypatch):
     db = MagicMock()
     query = db.query.return_value.filter.return_value
     query.first.return_value = app
+    query.with_for_update.return_value.first.return_value = app
     query.all.return_value = [file]
     db.execute.return_value.mappings.return_value.all.return_value = [link]
     read = MagicMock(return_value=b"%PDF-example")
