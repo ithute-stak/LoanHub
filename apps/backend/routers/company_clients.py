@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import calendar
+import logging
 from io import BytesIO
 import re
 import secrets
@@ -12,7 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, load_only
@@ -101,6 +102,7 @@ from services.borrower_identity_change_service import (
 )
 from services.borrower_profile_service import build_payment_rating
 from services.file_service import physical_path, read_file_bytes, save_upload
+from services.object_storage_service import get_storage
 from services.payment_service import build_idempotency_key, initiate_payment
 from services.receipt_service import ensure_payment_receipt
 from services.credential_service import encrypt_credential, decrypt_credential
@@ -2130,6 +2132,80 @@ def get_company_client(
     )
     assert_branch_scope(context, account.branch_id)
     return _client_read(account)
+
+
+_REGISTRATION_FORMATS = {
+    "pdf": (b"%PDF-", "application/pdf"),
+    "jpg": (b"\xff\xd8\xff", "image/jpeg"),
+    "jpeg": (b"\xff\xd8\xff", "image/jpeg"),
+    "png": (b"\x89PNG\r\n\x1a\n", "image/png"),
+}
+
+
+async def _check_registration_document(file: UploadFile) -> None:
+    extension = (file.filename or "").lower().rpartition(".")[2]
+    expected = _REGISTRATION_FORMATS.get(extension)
+    header = await file.read(8)
+    await file.seek(0)
+    if (not expected or not header.startswith(expected[0])
+            or file.content_type not in (expected[1], "application/octet-stream", None, "")):
+        raise HTTPException(415, "Choose a PDF, JPG or PNG matching its file extension.")
+
+
+@router.post("/register-with-documents", response_model=CompanyClientRead, status_code=201)
+async def register_with_documents(
+    registration: str = Form(...),
+    identity_type: str = Form("national_id"),
+    identity: UploadFile | None = File(None),
+    payslip: UploadFile | None = File(None),
+    bank_statement: UploadFile | None = File(None),
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    try:
+        payload = CompanyClientRegistration.model_validate_json(registration)
+    except ValidationError as exc:
+        # Never echo the registration body, credentials or bank details.
+        fields = sorted({".".join(map(str, e["loc"])) for e in exc.errors(include_input=False)})
+        raise HTTPException(422, "Check registration details: " + ", ".join(fields)) from None
+    if identity_type not in ("national_id", "passport"):
+        raise HTTPException(422, "Choose national ID or passport.")
+    number = payload.national_id if identity_type == "national_id" else payload.passport_number
+    if identity is not None and not (number or "").strip():
+        raise HTTPException(422, "Enter the number for the selected identity document.")
+    uploads = [(kind, upload) for kind, upload in (
+        (identity_type, identity), ("payslip", payslip), ("bank_statement", bank_statement)
+    ) if upload is not None]
+    if not uploads:
+        raise HTTPException(422, "Choose a document to upload.")
+    for _, upload in uploads:
+        await _check_registration_document(upload)
+
+    staged_keys: list[str] = []
+    try:
+        account = create_assisted_company_client(db, payload=payload, context=context, commit=False)
+        assert_branch_scope(context, account.branch_id)
+        for kind, upload in uploads:
+            await save_upload(
+                db, upload, context, category=PROFILE_DOCUMENT_CATEGORIES[kind],
+                visibility="private", is_confidential=True,
+                linked_entity_type=CLIENT_FILE_LINK_TYPE, linked_entity_id=str(account.id),
+                company_id=context.company_id, branch_id=account.branch_id,
+                staged_keys=staged_keys,
+            )
+        result = _client_read(account)
+        db.flush()
+    except BaseException:
+        db.rollback()
+        for key in staged_keys:
+            try:
+                get_storage().delete(key)
+            except Exception:
+                logging.getLogger(__name__).exception("Registration upload cleanup failed")
+        raise
+    db.commit()
+    return result
 
 
 @router.post("", response_model=CompanyClientRead, status_code=status.HTTP_201_CREATED)
