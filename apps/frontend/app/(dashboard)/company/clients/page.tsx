@@ -56,6 +56,7 @@ import {
   getLoanNextOfKin,
   listCompanyClients,
   openCompanyClientAccount,
+  type RegistrationFiles,
   settleCompanyClientOpeningFee,
 } from "@/api/companyClients";
 import { listLoanProducts } from "@/api/loanProducts";
@@ -194,9 +195,9 @@ const CLIENT_STEPS = [
     icon: UsersRound,
   },
   {
-    title: "Consent and review",
+    title: "Documents, consent and review",
     shortTitle: "Review",
-    description: "Confirm details and borrower consent",
+    description: "Attach optional files and confirm consent",
     icon: ClipboardCheck,
   },
 ] as const;
@@ -299,6 +300,9 @@ export default function CompanyClientsPage() {
   const [existingLoanCheckStatus, setExistingLoanCheckStatus] = useState<"idle" | "checking" | "ready" | "error">("idle");
   const [existingLoanCheckError, setExistingLoanCheckError] = useState<string | null>(null);
   const [existingLoanCheckNonce, setExistingLoanCheckNonce] = useState(0);
+  const [registrationFiles, setRegistrationFiles] = useState<RegistrationFiles>({});
+  const [identityChoice, setIdentityChoice] = useState<"national_id" | "passport" | null>(null);
+  const identityType = identityChoice ?? (clientForm.passport_number && !clientForm.national_id ? "passport" : "national_id");
   const [clientStep, setClientStep] = useState<ClientStep>(0);
   const [clientStepErrors, setClientStepErrors] = useState<string[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
@@ -349,6 +353,8 @@ export default function CompanyClientsPage() {
       return;
     }
 
+    setRegistrationFiles({});
+    setIdentityChoice(null);
     setClientForm({ ...emptyClient, national_id: nationalId });
     setExistingLoanCheck(null);
     setExistingLoanCheckStatus("idle");
@@ -686,6 +692,8 @@ export default function CompanyClientsPage() {
 
   function resetClientDialog() {
     invalidateCdasVerification();
+    setRegistrationFiles({});
+    setIdentityChoice(null);
     setClientForm(emptyClient);
     setExistingLoanCheck(null);
     setExistingLoanCheckStatus("idle");
@@ -721,6 +729,10 @@ export default function CompanyClientsPage() {
     value: AssistedCompanyClientCreate[K],
   ) {
     setClientStepErrors([]);
+    if ((key === "national_id" || key === "passport_number" || key === "branch_id") && clientForm[key] !== value) {
+      setRegistrationFiles({});
+      setIdentityChoice(null);
+    }
     setClientForm((current) => ({ ...current, [key]: value }));
   }
 
@@ -834,6 +846,9 @@ export default function CompanyClientsPage() {
     }
 
     if (step === 5) {
+      if (registrationFiles.identity && !(identityType === "passport" ? passport : nationalId)) {
+        errors.push("Enter the matching document number in Identity and address or remove the identity upload.");
+      }
       if (!clientForm.consent_to_credit_checks) {
         errors.push("Confirm the borrower’s consent to permitted credit checks.");
       }
@@ -992,7 +1007,7 @@ export default function CompanyClientsPage() {
         employer_name: clientForm.employment_status === "employed" ? optional(clientForm.employer_name) : null,
         job_title: ["employed", "self_employed"].includes(clientForm.employment_status) ? optional(clientForm.job_title) : null,
         salary_date: clientForm.income_day ? String(clientForm.income_day) : optional(clientForm.salary_date),
-      });
+      }, registrationFiles, identityType);
       setClients((current) => [created, ...current]);
       resetClientDialog();
       setClientDialog(false);
@@ -1777,6 +1792,63 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Loan check" value={existingLoanCheckStatus === "ready" ? "Completed" : clientForm.national_id ? titleCase(existingLoanCheckStatus) : "Not applicable"} />
                           </ReviewCard>
                         </div>
+                      </FormSection>
+
+                      <FormSection
+                        icon={FileText}
+                        title="Supporting documents"
+                        description="Optional · PDF, JPG or PNG up to 25 MB each. Saved as confidential files under Client profile → Documents when you open the account."
+                      >
+                        <fieldset disabled={saving} className="grid gap-4 lg:grid-cols-3">
+                          {(["identity", "payslip", "bank_statement"] as const).map((key) => {
+                            const label = { identity: "ID or passport", payslip: "Payslip", bank_statement: "Bank statement" }[key];
+                            const file = registrationFiles[key];
+                            return (
+                              <div key={key} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/20 p-4">
+                                <p className="text-sm font-bold">{label}</p>
+                                {key === "identity" && (
+                                  <Select value={identityType} disabled={saving} onValueChange={(choice) => {
+                                    setIdentityChoice(choice === "passport" ? "passport" : "national_id");
+                                    setRegistrationFiles((current) => ({ ...current, identity: undefined }));
+                                    setClientStepErrors([]);
+                                  }}>
+                                    <SelectTrigger aria-label="Identity document type"><SelectValue /></SelectTrigger>
+                                    <SelectContent>
+                                      <SelectItem value="national_id">National ID</SelectItem>
+                                      <SelectItem value="passport">Passport</SelectItem>
+                                    </SelectContent>
+                                  </Select>
+                                )}
+                                {file && (
+                                  <div className="flex items-center gap-2 text-sm">
+                                    <span className="min-w-0 flex-1 break-all">{file.name} · {Math.ceil(file.size / 1024)} KB</span>
+                                    <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${label}`}
+                                      onClick={() => {
+                                        setRegistrationFiles((current) => ({ ...current, [key]: undefined }));
+                                        setClientStepErrors([]);
+                                      }}>Remove</Button>
+                                  </div>
+                                )}
+                                <label className="mt-auto cursor-pointer rounded-lg border border-dashed border-primary/50 bg-background p-3 text-center text-sm font-semibold text-primary hover:bg-primary/5 focus-within:ring-2 focus-within:ring-primary">
+                                  {file ? "Replace" : "Choose file"}
+                                  <input className="sr-only" type="file" aria-label={`Upload ${label}`}
+                                    accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                                    onChange={(event) => {
+                                      const selected = event.currentTarget.files?.[0];
+                                      event.currentTarget.value = "";
+                                      if (!selected) return;
+                                      if (!/\.(pdf|jpe?g|png)$/i.test(selected.name) || !selected.size || selected.size > 25 * 1024 * 1024) {
+                                        toast.error(`Choose a non-empty PDF, JPG or PNG up to 25 MB for ${label}.`);
+                                        return;
+                                      }
+                                      setClientStepErrors([]);
+                                      setRegistrationFiles((current) => ({ ...current, [key]: selected }));
+                                    }} />
+                                </label>
+                              </div>
+                            );
+                          })}
+                        </fieldset>
                       </FormSection>
 
                       <FormSection

@@ -204,7 +204,27 @@ export async function checkCompanyClientExistingLoans(
   ).data;
 }
 
-export async function openCompanyClientAccount(payload: AssistedCompanyClientCreate): Promise<CompanyClient> {
+export type RegistrationFiles = {
+  identity?: File;
+  payslip?: File;
+  bank_statement?: File;
+};
+
+export async function openCompanyClientAccount(
+  payload: AssistedCompanyClientCreate,
+  documents: RegistrationFiles = {},
+  identityType: "national_id" | "passport" = "national_id",
+): Promise<CompanyClient> {
+  if (documents.identity || documents.payslip || documents.bank_statement) {
+    const body = new FormData();
+    body.append("registration", JSON.stringify(payload));
+    body.append("identity_type", identityType);
+    for (const key of ["identity", "payslip", "bank_statement"] as const) {
+      const file = documents[key];
+      if (file) body.append(key, file);
+    }
+    return (await api.post<CompanyClient>("/company-clients/register-with-documents", body, { timeout: 180000 })).data;
+  }
   return (await api.post<CompanyClient>("/company-clients", payload)).data;
 }
 

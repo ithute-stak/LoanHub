@@ -184,6 +184,7 @@ async def save_upload(
     is_confidential: bool = False,
     company_id=None,
     branch_id=None,
+    staged_keys: list[str] | None = None,
 ) -> ManagedFile:
     declared_mime = (upload.content_type or 'application/octet-stream').lower()
     original_name = safe_filename(upload.filename or 'document')
@@ -231,6 +232,8 @@ async def save_upload(
         payload, encryption_nonce, encryption_version = encrypt_file_bytes(plaintext)
 
     storage = _write_payload(str(relative_key), payload)
+    if staged_keys is not None:
+        staged_keys.append(str(relative_key))
 
     record = ManagedFile(
         owner_user_id=context.user.id,

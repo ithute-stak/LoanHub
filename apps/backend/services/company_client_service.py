@@ -558,6 +558,7 @@ def _create_company_borrower_account(
     source: str,
     fee_config,
     next_of_kin: dict | None = None,
+    commit: bool = True,
 ) -> CompanyBorrowerAccount:
     account = CompanyBorrowerAccount(
         company_id=context.company_id,
@@ -573,7 +574,10 @@ def _create_company_borrower_account(
     if account.opening_fee_amount and account.opening_fee_amount > 0:
         account.opening_fee_status = "accrued"
     db.add(account)
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
     return company_client_or_404(
         db,
         account_id=account.id,
@@ -593,7 +597,7 @@ def company_client_or_404(db: Session, *, account_id: UUID, company_id: UUID) ->
     return item
 
 
-def create_assisted_company_client(db: Session, *, payload, context: TenantContext, preserve_existing: bool = False) -> CompanyBorrowerAccount:
+def create_assisted_company_client(db: Session, *, payload, context: TenantContext, preserve_existing: bool = False, commit: bool = True) -> CompanyBorrowerAccount:
     """Open or link a borrower account for the active lending company.
 
     A national-ID match reuses the existing global borrower identity after a
@@ -666,6 +670,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                     db, borrower=borrower, branch_id=branch_id, context=context,
                     source="existing_borrower_link", fee_config=fee_config,
                     next_of_kin=next_of_kin,
+                    commit=commit,
                 )
             except IntegrityError as exc:
                 db.rollback()
@@ -726,6 +731,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                 source="existing_borrower_link",
                 fee_config=fee_config,
                 next_of_kin=next_of_kin,
+                commit=commit,
             )
         except IntegrityError as error:
             db.rollback()
@@ -837,6 +843,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             source="assisted_registration",
             fee_config=fee_config,
             next_of_kin=next_of_kin,
+            commit=commit,
         )
     except IntegrityError as error:
         db.rollback()
