@@ -7,7 +7,7 @@ const source = readFileSync(new URL("../lib/loan-next-of-kin.ts", import.meta.ur
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
-const { loanNextOfKin, loanKinChange } = await import("data:text/javascript," + encodeURIComponent(js));
+const { loanNextOfKin, loanKinChange, sameKin } = await import("data:text/javascript," + encodeURIComponent(js));
 
 const contact = Object.freeze({ name: "Test Contact", relationship: "Sister", phone: "50000001", address: "Maseru" });
 const saved = Object.freeze({ name: "Earlier Contact", relationship: "Brother", phone: "50000002", address: "Leribe" });
@@ -49,4 +49,10 @@ test("new contacts and edits send the prior profile and complete replacement", (
     { expected: contact, contact: { ...saved, address: null } });
   assert.throws(() => loanKinChange(contact, {}, contact));
   assert.throws(() => loanKinChange({}, { name: "Example" }, null));
+});
+
+test("resumed drafts detect a newer contact before edits", () => {
+  assert.equal(sameKin(saved, contact), false);
+  assert.equal(sameKin(contact, { ...contact, phone: "5000 0001" }), true);
+  assert.equal(loanKinChange(saved, saved, contact), undefined);
 });

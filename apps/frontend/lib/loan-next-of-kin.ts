@@ -28,9 +28,13 @@ function clean(value: Contact) {
   };
 }
 
+export function sameKin(a: Contact, b: Contact) {
+  return JSON.stringify(clean(a)) === JSON.stringify(clean(b));
+}
+
 export function loanKinChange(initial: Contact, edited: Contact, expected: ClientNextOfKin | null) {
   const contact = clean(edited);
-  if (JSON.stringify(clean(initial)) === JSON.stringify(contact)) return undefined;
+  if (sameKin(initial, contact)) return undefined;
   if (!contact.name || !contact.relationship || !/^\+?[0-9]{8,15}$/.test(contact.phone)) {
     throw new Error("Enter the next of kin’s full name, relationship and phone number (8–15 digits).");
   }

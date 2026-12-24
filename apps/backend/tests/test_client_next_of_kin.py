@@ -195,3 +195,30 @@ def test_loan_contact_requires_matching_new_draft(monkeypatch, invalid):
     assert err.value.status_code == 409
     db.add.assert_not_called()
     db.commit.assert_not_called()
+
+
+def test_assessment_and_profile_share_the_validated_contact(monkeypatch):
+    from database.models.enums import UserRole
+    from routers import origination
+
+    borrower, branch = uuid4(), uuid4()
+    ctx = SimpleNamespace(company_id=uuid4(), branch_id=branch, is_platform_admin=False,
+                          user=SimpleNamespace(id=uuid4()), role=UserRole.LOAN_OFFICER,
+                          staff=SimpleNamespace(role=UserRole.LOAN_OFFICER))
+    db = MagicMock()
+    account = SimpleNamespace(id=uuid4(), branch_id=branch, next_of_kin=None)
+    query = db.query.return_value.filter_by.return_value
+    query.populate_existing.return_value.with_for_update.return_value.first.return_value = account
+    application = SimpleNamespace(application_type="new_loan", borrower_id=borrower, status="draft",
+                                  channel="credit_origination", loan_id=None)
+    lookup = MagicMock(return_value=application)
+    monkeypatch.setattr(origination, "_application", lookup)
+    save = MagicMock()
+    monkeypatch.setattr(origination, "save_financial_profile", save)
+    change = origination.AssessmentKinChange(expected=None, contact=KIN, application_id=uuid4())
+    payload = SimpleNamespace(kin_change=change, kyc=SimpleNamespace(next_of_kin={}))
+    origination.put_financial_profile(borrower, payload, db, ctx)
+    lookup.assert_called_once_with(db, context=ctx, application_id=change.application_id, lock=True)
+    assert save.call_args.kwargs["payload"].kyc.next_of_kin == account.next_of_kin
+    assert account.next_of_kin["phone"] == "+26650000001"
+    db.commit.assert_not_called()
