@@ -1,5 +1,7 @@
 "use client";
 
+import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
+
 import Link from "next/link";
 import {promptAppDialog} from "@/lib/app-dialog";
 
@@ -195,6 +197,7 @@ function OriginationWizard() {
   const [profile, setProfile] = useState<FinancialProfile | null>(null);
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loanFiles, setLoanFiles] = useState<LoanSelection | null>(null);
   const [working, setWorking] = useState(false);
   const [calculating, setCalculating] = useState(false);
   const [uploadingKyc, setUploadingKyc] = useState(false);
@@ -719,10 +722,15 @@ function OriginationWizard() {
 
   async function submitApplication() {
     if (!application) return;
+    if (application.application_type !== "top_up" && loanFiles?.borrowerId !== application.borrower_id) {
+      toast.error("Complete the required loan documents first.");
+      return;
+    }
     setWorking(true);
     try {
       if (contactEdit(application)) await saveAssessment(application);
-      const submitted = await originationApi.submit(application.id);
+      const submitted = await originationApi.submit(application.id,
+        application.application_type === "top_up" ? undefined : loanFiles?.documents);
       setApplication(submitted);
       toast.success("Application submitted for manager review", { description: submitted.application_reference });
       router.push(`/company/marketplace?workspace=applications&application=${encodeURIComponent(submitted.id)}`);
@@ -812,6 +820,8 @@ function OriginationWizard() {
             {step === 3 ? <ExpensesStep expenses={expenses} onExpensesChange={setExpenses} debts={debts} onDebtsChange={setDebts} /> : null}
             {step === 4 ? <BankingStep values={bankAccounts} onChange={setBankAccounts} identityName={profile?.identity.full_name ?? selectedClient?.full_name ?? ""} /> : null}
             {step === 5 ? <>
+              {application && application.application_type !== "top_up" && application.status === "draft" &&
+                <NewLoanDocumentPanel key={application.id} borrowerId={application.borrower_id} disabled={working} onChange={setLoanFiles} />}
               <ReviewStep application={application} profile={profile} calculation={calculation} product={selectedProduct} totalExpenses={totalExpenses} totalDebts={totalDebts} />
               {application?.application_type === "top_up" && application.top_up_exception_requested && !application.top_up_exception_approved ? (
                 <div className="space-y-3 rounded-2xl border border-amber-500/40 bg-amber-500/5 p-4">
@@ -827,7 +837,7 @@ function OriginationWizard() {
 
             <div className="flex flex-wrap justify-between gap-3 border-t pt-5">
               <Button type="button" variant="outline" disabled={step === 0 || working} onClick={() => setStep((current) => Math.max(current - 1, 0))}><ArrowLeft className="h-4 w-4" />Previous</Button>
-              {step < steps.length - 1 ? <LoadingButton type="button" loading={working} loadingText="Saving step…" onClick={() => void goNext()}>Save and continue<ArrowRight className="h-4 w-4" /></LoadingButton> : <LoadingButton type="button" loading={working} loadingText="Submitting…" onClick={() => void submitApplication()}><CheckCircle2 className="h-4 w-4" />Submit for manager decision</LoadingButton>}
+              {step < steps.length - 1 ? <LoadingButton type="button" loading={working} loadingText="Saving step…" onClick={() => void goNext()}>Save and continue<ArrowRight className="h-4 w-4" /></LoadingButton> : <LoadingButton type="button" loading={working} loadingText="Submitting…" disabled={!application || (application.application_type !== "top_up" && loanFiles?.borrowerId !== application.borrower_id)} onClick={() => void submitApplication()}><CheckCircle2 className="h-4 w-4" />Submit for manager decision</LoadingButton>}
             </div>
           </CardContent>
         </Card>
@@ -1029,7 +1039,7 @@ function KycStep({
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
           <div>
             <h3 className="flex items-center gap-2 font-black"><FileText className="h-4 w-4 text-primary" />KYC evidence</h3>
-            <p className="mt-1 text-xs text-muted-foreground">Upload identity, proof of address, payslip or other lawful evidence. Files are encrypted by the managed-file service when file encryption is enabled.</p>
+            <p className="mt-1 text-xs text-muted-foreground">Upload supporting KYC evidence. Add the required payslip and bank statement in Review & submit. Files are encrypted by the managed-file service when file encryption is enabled.</p>
           </div>
           <Label htmlFor="kyc-document-upload" className="inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-black text-primary-foreground hover:bg-primary/90">
             <Upload className="h-4 w-4" />{uploading ? "Uploading…" : "Upload document"}

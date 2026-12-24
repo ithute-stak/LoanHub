@@ -345,7 +345,10 @@ export type CompanyClientProfile = {
 
 export type LoanKinChange = { expected: ClientNextOfKin | null; contact: ClientNextOfKin };
 
+export type NewLoanDocuments = { identity: string; payslip: string; bank_statement: string };
+
 export type InternalClientLoanRequestCreate = {
+    documents?: NewLoanDocuments;
     kin_change?: LoanKinChange;
     branch_id?: string | null;
     product_id?: string | null;

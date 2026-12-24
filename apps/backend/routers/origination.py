@@ -24,7 +24,8 @@ from core.access_control import (
 from database.models.borrower import Borrower
 from database.models.audit_log import AuditLog
 from services.loan_next_of_kin import stage_loan_contact
-from database.schemas.company_clients import LoanKinChange
+from database.schemas.company_clients import LoanKinChange, NewLoanDocuments
+from services.new_loan_documents import attach_documents
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_client import CompanyBorrowerAccount
 from database.models.enums import LoanRequestStatus, LoanStatus, OfferStatus, UserRole
@@ -907,6 +908,7 @@ def approve_top_up_exception(
 @router.post("/applications/{application_id}/submit")
 def submit_application(
     application_id: UUID,
+    documents: NewLoanDocuments | None = None,
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_user_context),
 ):
@@ -951,6 +953,8 @@ def submit_application(
             company_id=context.company_id,
             borrower_id=application.borrower_id,
         )
+    if application.application_type != "top_up":
+        attach_documents(db, context, application, documents)
     application.status = "submitted"
     application.submitted_at = datetime.now(timezone.utc)
     application.application_step = 10
