@@ -152,7 +152,16 @@ def approval_documents(db, application, context, *, lock=False):
     """Read only the file IDs captured at submission, never the current checklist."""
     links = db.execute(text("""
         SELECT d.kind, d.file_id, d.checksum, d.account_id, d.attached_at, d.attached_by,
-               v.decision, v.reason, v.reviewed_at,
+               v.decision, v.reason, v.reviewed_at, v.reviewed_by,
+               COALESCE((
+                   SELECT initial.attached_by FROM (
+                       SELECT attached_at, attached_by FROM loan_document_decisions
+                       WHERE application_id=d.application_id AND account_id=d.account_id
+                       UNION ALL
+                       SELECT attached_at, attached_by FROM loan_application_documents
+                       WHERE application_id=d.application_id AND account_id=d.account_id
+                   ) initial ORDER BY initial.attached_at LIMIT 1
+               ), d.attached_by) AS original_attached_by,
                c.branch_id, r.expires_on, r.non_expiring
         FROM loan_application_documents d
         JOIN company_borrower_accounts c ON c.id = d.account_id

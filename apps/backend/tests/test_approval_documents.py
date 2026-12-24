@@ -108,6 +108,8 @@ def test_authorized_review_roles_and_reason(case, role, monkeypatch):
     app.application_type, app.status, app.loan_id = "new_loan", "submitted", None
     link.attached_by = uuid4()
     monkeypatch.setattr(review, "approval_documents", lambda *a, **kw: [(link, file)])
+    notify = MagicMock()
+    monkeypatch.setattr(review, "notify_rejection", notify)
     with pytest.raises(HTTPException) as error:
         router.decide_document(app.id, file.id, review.DocumentDecision(decision="rejected", reason="   "), db, ctx)
     assert error.value.status_code == 422
@@ -115,6 +117,7 @@ def test_authorized_review_roles_and_reason(case, role, monkeypatch):
     result = router.decide_document(app.id, file.id, review.DocumentDecision(
         decision="rejected", reason="Please attach a complete statement"), db, ctx)
     assert result == {"decision": "rejected"}
+    notify.assert_called_once_with(db, app, link, ctx.user.id, "Please attach a complete statement")
     assert db.execute.call_args.args[1]["reviewer"] == ctx.user.id
     assert db.execute.call_args.args[1]["reason"] == "Please attach a complete statement"
     assert app.status == "submitted"
