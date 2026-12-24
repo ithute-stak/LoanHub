@@ -47,6 +47,9 @@ def _available(db, account, context, *, lock=False, exclude=None):
                 ('borrower_national_id','borrower_passport','borrower_payslip','borrower_bank_statement'))
                OR (f.linked_entity_type = 'borrower_evaluation'
                    AND f.linked_entity_id = :borrower_key AND f.category = 'borrower_identity'))
+          AND NOT EXISTS (SELECT 1 FROM loan_document_decisions rejected
+                          WHERE rejected.account_id = :account AND rejected.checksum = f.checksum_sha256
+                            AND rejected.decision = 'rejected')
           AND f.is_confidential AND NOT f.is_deleted AND f.scan_status IN ('validated','clean')
           AND f.size_bytes > 0 AND f.mime_type IN ('application/pdf','image/jpeg','image/png','image/webp')
           AND (f.category NOT IN ('borrower_payslip','borrower_bank_statement') OR (
@@ -145,13 +148,17 @@ def attach_documents(db, context, application, documents, *, account_id=None):
                 checksum=f.checksum_sha256, actor=context.user.id) for kind, f in selected.items()])
 
 
-def approval_documents(db, application, context):
+def approval_documents(db, application, context, *, lock=False):
     """Read only the file IDs captured at submission, never the current checklist."""
     links = db.execute(text("""
-        SELECT d.kind, d.file_id, d.checksum, d.account_id, d.attached_at,
+        SELECT d.kind, d.file_id, d.checksum, d.account_id, d.attached_at, d.attached_by,
+               v.decision, v.reason, v.reviewed_at,
                c.branch_id, r.expires_on, r.non_expiring
         FROM loan_application_documents d
         JOIN company_borrower_accounts c ON c.id = d.account_id
+        LEFT JOIN loan_document_decisions v
+          ON v.application_id = d.application_id AND v.kind = d.kind AND v.account_id = d.account_id
+             AND v.file_id = d.file_id AND v.checksum = d.checksum
         LEFT JOIN client_identity_reviews r
           ON d.kind = 'identity' AND r.account_id = c.id AND r.checksum = d.checksum
         WHERE d.application_id = :application AND c.company_id = :company
@@ -163,14 +170,15 @@ def approval_documents(db, application, context):
         return []
     for link in links:
         assert_branch_scope(context, link.branch_id)
-    files = db.query(ManagedFile).filter(
+    query = db.query(ManagedFile).filter(
         ManagedFile.id.in_([link.file_id for link in links]),
         ManagedFile.company_id == context.company_id,
         ManagedFile.is_confidential.is_(True),
         ManagedFile.is_deleted.is_(False),
         ManagedFile.scan_status.in_(["validated", "clean"]),
         ManagedFile.mime_type.in_(["application/pdf", "image/jpeg", "image/png", "image/webp"]),
-    ).all()
+    )
+    files = (query.order_by(ManagedFile.id).with_for_update() if lock else query).all()
     by_id = {file.id: file for file in files}
     results = []
     for link in links:

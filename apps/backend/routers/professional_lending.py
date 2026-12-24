@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
-from sqlalchemy import or_
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Response, UploadFile, status
+from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -59,6 +59,7 @@ from database.session import get_db
 from services.cdas_collection_policy import build_cdas_collection_plan
 from services.file_service import read_file_bytes
 from services.new_loan_documents import approval_documents
+from services.application_document_review import DocumentDecision, decide, require_verified, status_for, supply_document
 from services.interest_calculation_service import calculate_loan_terms
 from services.lending_integration_service import assert_application_integration_readiness_for_approval
 from services.top_up_settlement import preview_top_up_settlement, replacement_principal
@@ -339,7 +340,27 @@ def list_direct(
     if context.branch_id and context.role not in COMPANY_MANAGEMENT_ROLES:
         query = query.filter(DirectLoanApplication.branch_id == context.branch_id)
     applications = query.order_by(DirectLoanApplication.created_at.desc()).limit(500).all()
-    return [_application_payload(db, application) for application in applications]
+    items = [_application_payload(db, application) for application in applications]
+    pending = [a.id for a in applications if a.application_type != "top_up"
+               and a.status in {"submitted", "under_review"}]
+    if pending and context.role in LENDING_ROLES:
+        corrections = set(db.execute(text("""
+            SELECT a.id FROM direct_loan_applications a
+            LEFT JOIN loan_application_documents d ON d.application_id=a.id
+            LEFT JOIN loan_document_decisions v ON v.application_id=d.application_id
+                AND v.kind=d.kind AND v.file_id=d.file_id AND v.checksum=d.checksum
+            LEFT JOIN managed_files f ON f.id=d.file_id AND f.company_id=a.company_id
+            LEFT JOIN client_identity_reviews r ON d.kind='identity'
+                AND r.account_id=d.account_id AND r.checksum=d.checksum
+            WHERE a.company_id=:company AND a.id=ANY(:pending)
+            GROUP BY a.id
+            HAVING count(d.file_id)<3 OR bool_or(v.decision='rejected' OR f.is_deleted
+              OR f.scan_status NOT IN ('clean','validated') OR f.checksum_sha256<>d.checksum
+              OR r.expires_on < (now() AT TIME ZONE 'Africa/Maseru')::date)
+        """), dict(company=context.company_id, pending=pending)).scalars())
+        for app, item in zip(applications, items):
+            item["documents_need_attention"] = app.id in corrections
+    return items
 
 
 @router.get("/direct-applications/{application_id}")
@@ -374,6 +395,10 @@ def list_approval_documents(
     return [
         {
             "kind": link.kind,
+            "current_id": link.file_id,
+            "status": status_for(link, file),
+            "reason": link.reason,
+            "reviewed_at": link.reviewed_at,
             "file_id": file.id if file else None,
             "name": file.original_name if file else None,
             "mime_type": file.mime_type if file else None,
@@ -400,6 +425,43 @@ def preview_approval_document(
                 "X-Content-Type-Options": "nosniff",
             })
     raise HTTPException(404, "Document unavailable for this application")
+
+
+@router.get("/direct-applications/{application_id}/document-checks")
+def staff_document_checks(
+    application_id: UUID, response: Response,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_user_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    application = _direct_application_or_404(db, application_id=application_id, context=context)
+    response.headers["Cache-Control"] = "private, no-store"
+    return [dict(kind=link.kind, current_id=link.file_id, status=status_for(link, file), reason=link.reason)
+            for link, file in approval_documents(db, application, context)]
+
+
+@router.post("/direct-applications/{application_id}/documents/{file_id}/decision")
+def decide_document(
+    application_id: UUID, file_id: UUID, payload: DocumentDecision,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_user_context),
+):
+    require_tenant_roles(context, DIRECT_APPLICATION_APPROVAL_ROLES)
+    if context.role not in DIRECT_APPLICATION_APPROVAL_ROLES:
+        raise HTTPException(403, "A company approval role is required.")
+    application = _direct_application_or_404(db, application_id=application_id, context=context, lock=True)
+    return decide(db, application, context, file_id, payload)
+
+
+@router.post("/direct-applications/{application_id}/documents/{kind}/supply")
+async def supply_application_document(
+    application_id: UUID, kind: str, file: UploadFile = File(...),
+    previous: UUID | None = Form(None), identity_type: str = Form("national_id"),
+    expires_on: date | None = Form(None), non_expiring: bool = Form(False),
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_user_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    application = _direct_application_or_404(db, application_id=application_id, context=context, lock=True)
+    return await supply_document(db, application, context, kind, file, previous,
+                                 identity_type, expires_on, non_expiring)
 
 
 @router.post("/direct-applications/{application_id}/review")
@@ -552,6 +614,7 @@ def approve_direct(
         product_id=product_id,
         proposed_installment=monthly,
     )
+    require_verified(db, application, context)
     application.installment_due_dates = [value.isoformat() for value in payload.installment_due_dates]
     application.first_payment_date = payload.installment_due_dates[0]
     application.preferred_payment_day = None
