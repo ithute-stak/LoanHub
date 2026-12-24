@@ -103,7 +103,7 @@ def test_unified_decision_centre_surfaces_core_bureau_cdas_and_final_outcome() -
     assert "/company/marketplace?workspace=applications&application=" in page
 
     assert "/company/origination/decision-centre/${application.id}" in dashboard
-    assert 'new URLSearchParams(window.location.search).get("application")' in manager
+    assert 'useSearchParams().get("application")' in manager
     assert "openApplication(requested)" in manager
 
 
