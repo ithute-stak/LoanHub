@@ -1,6 +1,7 @@
 import { api } from "@/lib/api";
 import type {
   AssistedCompanyClientCreate,
+  ClientNextOfKin,
   CompanyClient,
   CompanyClientExistingLoanCheck,
   CompanyClientExternalDebt,
@@ -72,6 +73,13 @@ export async function issueCompanyClientCdasAffordabilityPdf(
 ): Promise<CdasAffordabilityPdfIssue> {
   return (await api.post<CdasAffordabilityPdfIssue>(
     `/cdas/clients/${encodeURIComponent(accountId)}/affordability-report`,
+  )).data;
+}
+
+export async function getLoanNextOfKin(borrowerId: string): Promise<ClientNextOfKin | null> {
+  return (await api.get<ClientNextOfKin | null>(
+    `/company-clients/borrowers/${encodeURIComponent(borrowerId)}/next-of-kin`,
+    { loanHubCache: { mode: "refresh" } },
   )).data;
 }
 
