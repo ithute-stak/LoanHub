@@ -294,6 +294,7 @@ export type CompanyClientNationalIdChangeRequest = {
 };
 
 export type CompanyClientProfileUpdate = {
+    next_of_kin?: ClientNextOfKin;
     first_name?: string | null;
     middle_name?: string | null;
     last_name?: string | null;
