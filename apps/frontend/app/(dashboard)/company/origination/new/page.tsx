@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -31,7 +32,9 @@ import {
   WalletCards,
 } from "lucide-react";
 
-import { listCompanyClients } from "@/api/companyClients";
+import { getLoanNextOfKin, listCompanyClients } from "@/api/companyClients";
+import type { ClientNextOfKin } from "@/types/companyClient";
+import { loanNextOfKin } from "@/lib/loan-next-of-kin";
 import { listLoanProducts } from "@/api/loanProducts";
 import { uploadManagedFile } from "@/api/files";
 import { calculateLoan } from "@/api/loans";
@@ -228,7 +231,13 @@ function OriginationWizard() {
   const topUpSettlement = topUpSettlementQuote ?? 0;
   const topUpTotal = topUpSettlement + Number(topUpCashRequested || 0);
 
-  const applyProfile = useCallback((row: FinancialProfile, registeredClient?: CompanyClient | null) => {
+  const createdHere = useRef<string | null>(null);
+  const loadSequence = useRef(0);
+
+  const applyProfile = useCallback((row: FinancialProfile, registeredClient?: CompanyClient | null, contact?: ClientNextOfKin | null) => {
+    // Only new-loan entry points supply the lender contact. Do not mix
+    // fields from a different KYC contact or reapply defaults after saves.
+    const nextOfKin = loanNextOfKin(contact, row.kyc?.next_of_kin);
     setProfile(row);
     setKyc(row.kyc ? {
       status: row.kyc.status,
@@ -243,12 +252,12 @@ function OriginationWizard() {
       residence_status: row.kyc.residence_status,
       years_at_address: row.kyc.years_at_address,
       dependants: row.kyc.dependants,
-      next_of_kin: row.kyc.next_of_kin,
+      next_of_kin: nextOfKin,
       emergency_contact: row.kyc.emergency_contact,
       document_file_ids: row.kyc.document_file_ids,
       verification_notes: row.kyc.verification_notes,
       expires_at: row.kyc.expires_at,
-    } : { ...emptyKyc });
+    } : { ...emptyKyc, next_of_kin: nextOfKin });
     setEmployment(row.employment ? {
       employment_status: row.employment.employment_status || registeredClient?.employment_status || emptyEmployment.employment_status,
       employer_name: row.employment.employer_name || registeredClient?.employer_name || null,
@@ -344,7 +353,43 @@ function OriginationWizard() {
     })));
   }, []);
 
+  const loadBorrower = useCallback(async (id: string, rows: CompanyClient[], sequence: number) => {
+    const [financial, eligibility, contact] = await Promise.all([
+      originationApi.getFinancialProfile(id),
+      originationApi.topUpEligibility(id, requestedLoanId).catch(() => null),
+      getLoanNextOfKin(id),
+    ]);
+    if (sequence !== loadSequence.current) return;
+    if (financial.identity.borrower_id !== id) throw new Error("Borrower profile mismatch");
+    setBorrowerId(id);
+    setApplicationType("new_loan");
+    setTopUpCashRequested(0);
+    setTopUpExceptionReason("");
+    setCdasCollectionEnabled(false);
+    applyProfile(financial, rows.find((client) => client.borrower_id === id), contact);
+    setTopUpEligibility(eligibility);
+  }, [applyProfile, requestedLoanId]);
+
+  async function chooseBorrower(id: string) {
+    if (id === borrowerId && profile) return;
+    const sequence = ++loadSequence.current;
+    setLoading(true);
+    try {
+      await loadBorrower(id, clients, sequence);
+    } catch (error) {
+      if (sequence === loadSequence.current) {
+        toast.error(getErrorMessage(error, "Could not load the selected client. Please try again."));
+      }
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
+    }
+  }
+
   const load = useCallback(async () => {
+    // Updating the URL after step one must not reload the workspace and
+    // discard the contact selected for this new application.
+    if (requestedApplicationId && createdHere.current === requestedApplicationId) return;
+    const sequence = ++loadSequence.current;
     if (requestedType === "top_up") {
       router.replace(requestedLoanId ? `/company/loans/top-up?loan=${encodeURIComponent(requestedLoanId)}` : "/company/loans");
       return;
@@ -352,11 +397,13 @@ function OriginationWizard() {
     setLoading(true);
     try {
       const [clientRows, productRows] = await Promise.all([listCompanyClients(), listLoanProducts()]);
+      if (sequence !== loadSequence.current) return;
       setClients(clientRows.filter((item) => item.status === "active"));
       setProducts(productRows.filter((item) => item.is_active));
 
       if (requestedApplicationId) {
         const workspace = await originationApi.getWorkspace(requestedApplicationId);
+        if (sequence !== loadSequence.current) return;
         if (workspace.application.application_type === "top_up") {
           router.replace(`/company/loans/top-up?application=${encodeURIComponent(workspace.application.id)}`);
           return;
@@ -379,19 +426,14 @@ function OriginationWizard() {
         setStep(Math.min(Math.max((workspace.application.application_step ?? 1) - 1, 0), steps.length - 1));
         applyProfile(workspace.profile, clientRows.find((client) => client.borrower_id === workspace.application.borrower_id));
       } else if (requestedBorrowerId) {
-        const [profileRow, eligibility] = await Promise.all([
-          originationApi.getFinancialProfile(requestedBorrowerId),
-          originationApi.topUpEligibility(requestedBorrowerId, requestedLoanId).catch(() => null),
-        ]);
-        applyProfile(profileRow, clientRows.find((client) => client.borrower_id === requestedBorrowerId));
-        setTopUpEligibility(eligibility);
+        await loadBorrower(requestedBorrowerId, clientRows, sequence);
       }
     } catch (error: unknown) {
-      toast.error(getErrorMessage(error, "The origination workspace could not be loaded."));
+      if (sequence === loadSequence.current) toast.error(getErrorMessage(error, "The origination workspace could not be loaded."));
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
-  }, [applyProfile, requestedApplicationId, requestedBorrowerId, requestedLoanId, requestedType, router]);
+  }, [applyProfile, loadBorrower, requestedApplicationId, requestedBorrowerId, requestedLoanId, requestedType, router]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => void load(), 0);
@@ -516,7 +558,7 @@ function OriginationWizard() {
   }
 
   async function ensureApplication(): Promise<OriginationApplication> {
-    if (!borrowerId) throw new Error("Select a borrower first");
+    if (!borrowerId || profile?.identity.borrower_id !== borrowerId) throw new Error("Select a borrower and wait for their profile to load");
     if (!productId) throw new Error("Select a loan product");
     if (applicationType === "top_up") {
       if (!topUpEligibility?.loan) throw new Error("No active loan is available for a top-up");
@@ -555,6 +597,7 @@ function OriginationWizard() {
       installment_due_dates: installmentDueDates,
       cdas_collection_enabled: cdasCollectionEnabled,
     });
+    createdHere.current = created.id;
     setApplication(created);
     void refreshIntegrationReadiness(created.id);
     window.history.replaceState(null, "", `/company/origination/new?application=${created.id}`);
@@ -690,7 +733,7 @@ function OriginationWizard() {
               <div className="space-y-6">
                 <p className="text-sm text-muted-foreground">New loan application. For top-ups, open the existing loan under Loans &amp; Contracts.</p>
                 <div className="grid gap-5 sm:grid-cols-2">
-                  <Field label="Borrower"><Select value={borrowerId} onValueChange={(value) => { setBorrowerId(value); setApplicationType("new_loan"); setTopUpCashRequested(0); setTopUpExceptionReason(""); setCdasCollectionEnabled(false); void Promise.all([originationApi.getFinancialProfile(value), originationApi.topUpEligibility(value).catch(() => null)]).then(([profileRow, eligibility]) => { applyProfile(profileRow, clients.find((client) => client.borrower_id === value)); setTopUpEligibility(eligibility); }); }} disabled={Boolean(application)}><SelectTrigger><SelectValue placeholder="Select company client" /></SelectTrigger><SelectContent>{clients.map((client) => <SelectItem key={client.id} value={client.borrower_id}>{client.full_name} · {client.account_reference}</SelectItem>)}</SelectContent></Select></Field>
+                  <Field label="Borrower"><Select value={borrowerId} onValueChange={(value) => void chooseBorrower(value)} disabled={working || Boolean(application)}><SelectTrigger><SelectValue placeholder="Select company client" /></SelectTrigger><SelectContent>{clients.map((client) => <SelectItem key={client.id} value={client.borrower_id}>{client.full_name} · {client.account_reference}</SelectItem>)}</SelectContent></Select></Field>
                   <Field label="Loan product"><Select value={productId} onValueChange={chooseProduct}><SelectTrigger><SelectValue placeholder="Select product" /></SelectTrigger><SelectContent>{products.map((product) => <SelectItem key={product.id} value={product.id}>{product.name} · {interestMethodLabel(product.interest_method)} · {Number(product.interest_rate_percent)}%</SelectItem>)}</SelectContent></Select>{selectedProduct ? <p className="text-xs text-muted-foreground">Allowed {formatMoney(selectedProduct.min_amount)}–{formatMoney(selectedProduct.max_amount)} · {selectedProduct.min_term_months}–{selectedProduct.max_term_months} months</p> : null}</Field>
                   {applicationType === "new_loan" ? <NumberField label="Requested amount" value={requestedAmount} min={selectedProduct ? Number(selectedProduct.min_amount) : 1} max={selectedProduct ? Number(selectedProduct.max_amount) : undefined} onChange={setRequestedAmount} /> : <Field label="Total replacement facility"><Input value={formatMoney(topUpTotal)} disabled /><p className="text-xs text-muted-foreground">Old balance {formatMoney(topUpSettlement)} + extra cash {formatMoney(topUpCashRequested)}</p></Field>}
                   <NumberField label="Term in months" value={termCount} min={selectedProduct?.min_term_months ?? 1} max={selectedProduct?.max_term_months ?? 120} step="1" onChange={setTermCount} />
@@ -924,7 +967,7 @@ function KycStep({
       </div>
 
       <div className="grid gap-5 sm:grid-cols-2">
-        <ContactGroup title="Next of kin" value={value.next_of_kin} onChange={(next_of_kin) => onChange({ ...value, next_of_kin })} />
+        <ContactGroup includeAddress title="Next of kin" value={value.next_of_kin} onChange={(next_of_kin) => onChange({ ...value, next_of_kin })} />
         <ContactGroup title="Emergency contact" value={value.emergency_contact} onChange={(emergency_contact) => onChange({ ...value, emergency_contact })} />
       </div>
 
@@ -1092,7 +1135,22 @@ function stepDescription(step: number): string {
 function Field({ label, children }: { label: string; children: ReactNode }) { return <div className="space-y-2"><Label>{label}</Label>{children}</div>; }
 function NumberField({ label, value, onChange, min = 0, max, step = "0.01" }: { label: string; value: number; onChange: (value: number) => void; min?: number; max?: number; step?: string }) { return <Field label={label}><Input type="number" min={min} max={max} step={step} value={Number.isFinite(value) ? value : 0} onChange={(event) => onChange(Number(event.target.value || 0))} /></Field>; }
 function Check({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) { return <label className="flex cursor-pointer items-center gap-3 rounded-2xl border bg-card p-3 text-sm font-bold"><Checkbox checked={checked} onCheckedChange={(value) => onChange(value === true)} />{label}</label>; }
-function ContactGroup({ title, value, onChange }: { title: string; value: Record<string, string>; onChange: (value: Record<string, string>) => void }) { return <div className="space-y-3 rounded-3xl border p-5"><h3 className="font-black">{title}</h3><Input value={value.name ?? ""} onChange={(event) => onChange({ ...value, name: event.target.value })} placeholder="Full name" /><Input value={value.phone ?? ""} onChange={(event) => onChange({ ...value, phone: event.target.value })} placeholder="Phone" /><Input value={value.relationship ?? ""} onChange={(event) => onChange({ ...value, relationship: event.target.value })} placeholder="Relationship" /></div>; }
+function ContactGroup({ title, value, onChange, includeAddress = false }: {
+  title: string;
+  value: Record<string, string>;
+  onChange: (value: Record<string, string>) => void;
+  includeAddress?: boolean;
+}) {
+  return (
+    <div className="space-y-3 rounded-3xl border p-5">
+      <h3 className="font-black">{title}</h3>
+      <Input aria-label={`${title} full name`} value={value.name ?? ""} onChange={(event) => onChange({ ...value, name: event.target.value })} placeholder="Full name" />
+      <Input aria-label={`${title} phone`} type="tel" value={value.phone ?? ""} onChange={(event) => onChange({ ...value, phone: event.target.value })} placeholder="Phone" />
+      <Input aria-label={`${title} relationship`} value={value.relationship ?? ""} onChange={(event) => onChange({ ...value, relationship: event.target.value })} placeholder="Relationship" />
+      {includeAddress && <Textarea aria-label="Next of kin physical address" rows={2} maxLength={500} value={value.address ?? ""} onChange={(event) => onChange({ ...value, address: event.target.value })} placeholder="Physical address (optional)" />}
+    </div>
+  );
+}
 function ArrayHeader({ title, onAdd }: { title: string; onAdd: () => void }) { return <div className="flex items-center justify-between gap-3"><h3 className="text-lg font-black">{title}</h3><Button type="button" size="sm" variant="outline" onClick={onAdd}><Plus className="h-4 w-4" />Add row</Button></div>; }
 function EmptyRows({ message }: { message: string }) { return <div className="mt-3 rounded-3xl border border-dashed p-6 text-center text-sm text-muted-foreground">{message}</div>; }
 function replaceAt<T>(items: T[], index: number, value: T, setter: (items: T[]) => void) { setter(items.map((item, rowIndex) => rowIndex === index ? value : item)); }

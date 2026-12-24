@@ -110,3 +110,33 @@ def test_branch_officer_can_add_and_update_kin_on_scoped_account(monkeypatch):
     assert denied.value.status_code == 403
     assert db.commit.call_count == 3
     assert account.next_of_kin == updated
+
+
+def test_new_loan_kin_read_is_scoped_and_read_only():
+    from fastapi import HTTPException, Response
+    from database.models.enums import UserRole
+    from routers.company_clients import get_loan_next_of_kin
+
+    db = MagicMock()
+    borrower_id, branch_id = uuid4(), uuid4()
+    ctx = SimpleNamespace(company_id=uuid4(), branch_id=branch_id, is_platform_admin=False,
+                          staff=SimpleNamespace(role=UserRole.LOAN_OFFICER))
+    query = db.query.return_value.filter_by
+    account = SimpleNamespace(next_of_kin=KIN, branch_id=branch_id)
+    query.return_value.first.return_value = account
+    response = Response()
+    assert get_loan_next_of_kin(borrower_id, response, db, ctx) == KIN
+    query.assert_called_once_with(company_id=ctx.company_id, borrower_id=borrower_id, status="active")
+    assert "no-store" in response.headers["Cache-Control"]
+    account.next_of_kin = None
+    assert get_loan_next_of_kin(borrower_id, response, db, ctx) is None
+    account.branch_id = uuid4()
+    with pytest.raises(HTTPException) as denied:
+        get_loan_next_of_kin(borrower_id, response, db, ctx)
+    assert denied.value.status_code == 403
+    query.return_value.first.return_value = None
+    with pytest.raises(HTTPException) as missing:
+        get_loan_next_of_kin(borrower_id, response, db, ctx)
+    assert missing.value.status_code == 404
+    db.commit.assert_not_called()
+    db.add.assert_not_called()

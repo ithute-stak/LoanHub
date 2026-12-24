@@ -51,6 +51,7 @@ import {
   checkCompanyClientExistingLoans,
   createInternalClientLoanRequest,
   getCompanyClientPortfolioInsights,
+  getLoanNextOfKin,
   listCompanyClients,
   openCompanyClientAccount,
   settleCompanyClientOpeningFee,
@@ -94,6 +95,7 @@ import { formatDate, formatMoney, titleCase } from "@/lib/format";
 import type { Branch } from "@/types/branch";
 import type {
   AssistedCompanyClientCreate,
+  ClientNextOfKin,
   CompanyClient,
   CompanyClientCaseEntry,
   CompanyClientExistingLoanCheck,
@@ -1878,6 +1880,9 @@ export default function CompanyClientsPage() {
             </div>
           ) : (
             <>
+              {loanDialog && selectedClient && (
+                <LoanKinSummary key={selectedClient.id} borrowerId={selectedClient.borrower_id} />
+              )}
               <Field label="Loan product"><Select value={loanForm.product_id ?? "none"} onValueChange={(value) => {
                 const product = products.find((item) => item.id === value) ?? null;
                 setLoanForm((current) => ({
@@ -1943,6 +1948,38 @@ function Field({
       </div>
       {children}
     </div>
+  );
+}
+
+function LoanKinSummary({ borrowerId }: { borrowerId: string }) {
+  const [contact, setContact] = useState<ClientNextOfKin | null>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void getLoanNextOfKin(borrowerId).then(
+      (value) => { if (active) setContact(value); },
+      () => { if (active) setFailed(true); },
+    );
+    return () => { active = false; };
+  }, [borrowerId]);
+
+  return (
+    <ReviewCard icon={UsersRound} title="Next of kin · Client profile">
+      {contact ? (
+        <>
+          <ReviewItem label="Full name" value={contact.name} />
+          <ReviewItem label="Relationship" value={contact.relationship} />
+          <ReviewItem label="Phone" value={contact.phone} />
+          {contact.address && <ReviewItem label="Address" value={contact.address} />}
+        </>
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">
+          {failed ? "Could not load next of kin. Check the client profile."
+            : contact === undefined ? "Loading next of kin…"
+            : "No next of kin on file. You can add one in the client profile."}
+        </p>
+      )}
+    </ReviewCard>
   );
 }
 

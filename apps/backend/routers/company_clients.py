@@ -51,6 +51,7 @@ from database.models.user import User
 from database.schemas.company_clients import (
     AssistedCompanyClientCreate,
     CompanyClientRegistration,
+    ClientNextOfKin,
     CashOpeningFeeSettlementCreate,
     CompanyClientExistingLoanCheckRead,
     CompanyClientExternalDebtCreate,
@@ -1458,6 +1459,25 @@ def reveal_company_client_bank_account(
     response.headers["Cache-Control"] = "no-store, private"
     response.headers["Pragma"] = "no-cache"
     return {"account_number": account_number}
+
+
+@router.get("/borrowers/{borrower_id}/next-of-kin", response_model=ClientNextOfKin | None)
+def get_loan_next_of_kin(
+    borrower_id: UUID,
+    response: Response,
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    """Read only the selected lender's active contact for a new loan."""
+    require_tenant_roles(context, LENDING_ROLES)
+    response.headers["Cache-Control"] = "private, no-store"
+    account = db.query(CompanyBorrowerAccount).filter_by(
+        company_id=context.company_id, borrower_id=borrower_id, status="active",
+    ).first()
+    if not account:
+        raise HTTPException(404, "Active client account not found")
+    assert_branch_scope(context, account.branch_id)
+    return account.next_of_kin
 
 
 @router.get("/{account_id}/profile", response_model=CompanyClientProfileRead)
