@@ -343,7 +343,10 @@ export type CompanyClientProfile = {
     recent_case_entries: CompanyClientCaseEntry[];
 };
 
+export type LoanKinChange = { expected: ClientNextOfKin | null; contact: ClientNextOfKin };
+
 export type InternalClientLoanRequestCreate = {
+    kin_change?: LoanKinChange;
     branch_id?: string | null;
     product_id?: string | null;
     requested_amount: number;

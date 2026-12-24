@@ -16,3 +16,27 @@ export function loanNextOfKin(
   }
   return { ...(saved ?? { name: "", phone: "", relationship: "" }) };
 }
+
+type Contact = Partial<ClientNextOfKin>;
+
+function clean(value: Contact) {
+  return {
+    name: value.name?.trim() ?? "",
+    relationship: value.relationship?.trim() ?? "",
+    phone: value.phone?.trim().replace(/[ ()-]/g, "") ?? "",
+    address: value.address?.trim() || null,
+  };
+}
+
+export function sameKin(a: Contact, b: Contact) {
+  return JSON.stringify(clean(a)) === JSON.stringify(clean(b));
+}
+
+export function loanKinChange(initial: Contact, edited: Contact, expected: ClientNextOfKin | null) {
+  const contact = clean(edited);
+  if (sameKin(initial, contact)) return undefined;
+  if (!contact.name || !contact.relationship || !/^\+?[0-9]{8,15}$/.test(contact.phone)) {
+    throw new Error("Enter the next of kin’s full name, relationship and phone number (8–15 digits).");
+  }
+  return { expected, contact };
+}

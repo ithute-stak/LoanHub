@@ -192,6 +192,13 @@ class ClientNextOfKin(BaseModel):
         return number
 
 
+class LoanKinChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected: ClientNextOfKin | None
+    contact: ClientNextOfKin
+
+
 class CompanyClientRegistration(AssistedCompanyClientCreate):
     next_of_kin: ClientNextOfKin
 
@@ -587,6 +594,7 @@ class CashOpeningFeeSettlementCreate(BaseModel):
 
 
 class InternalClientLoanRequestCreate(BaseModel):
+    kin_change: LoanKinChange | None = None
     branch_id: UUID | None = None
     product_id: UUID | None = None
     requested_amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)

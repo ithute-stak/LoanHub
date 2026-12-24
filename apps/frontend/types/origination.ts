@@ -145,6 +145,7 @@ export type BankAccountInput = {
 };
 
 export type FinancialProfileUpdate = {
+  kin_change?: import("./companyClient").LoanKinChange & { application_id: string };
   kyc: KYCProfileInput;
   employment: EmploymentProfileInput;
   income_sources: IncomeSourceInput[];
