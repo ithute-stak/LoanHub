@@ -113,6 +113,7 @@ import {
 } from "@/utils/borrowerLookup";
 
 const emptyClient: AssistedCompanyClientCreate = {
+  next_of_kin: { name: "", relationship: "", phone: "", address: "" },
   branch_id: null,
   email: null,
   phone: "",
@@ -183,6 +184,12 @@ const CLIENT_STEPS = [
     icon: Landmark,
   },
   {
+    title: "Next of kin",
+    shortTitle: "Next of kin",
+    description: "Relationship and contact details",
+    icon: UsersRound,
+  },
+  {
     title: "Consent and review",
     shortTitle: "Review",
     description: "Confirm details and borrower consent",
@@ -190,7 +197,7 @@ const CLIENT_STEPS = [
   },
 ] as const;
 
-type ClientStep = 0 | 1 | 2 | 3 | 4;
+type ClientStep = 0 | 1 | 2 | 3 | 4 | 5;
 
 type DirectoryFilters = {
   loanStatus: string;
@@ -813,6 +820,15 @@ export default function CompanyClientsPage() {
     }
 
     if (step === 4) {
+      const contact = clientForm.next_of_kin;
+      if (!contact.name.trim()) errors.push("Enter the full name of the next of kin.");
+      if (!contact.relationship.trim()) errors.push("Enter their relationship to the borrower.");
+      if (!/^\+?[0-9]{8,15}$/.test(contact.phone.trim().replace(/[ ()-]/g, ""))) {
+        errors.push("Enter a next-of-kin phone number with 8 to 15 digits.");
+      }
+    }
+
+    if (step === 5) {
       if (!clientForm.consent_to_credit_checks) {
         errors.push("Confirm the borrower’s consent to permitted credit checks.");
       }
@@ -877,7 +893,7 @@ export default function CompanyClientsPage() {
       return;
     }
 
-    const firstInvalidStep = ([0, 1, 2, 3, 4] as ClientStep[]).find(
+    const firstInvalidStep = CLIENT_STEPS.map((_, index) => index as ClientStep).find(
       (step) => validateClientStep(step).length > 0,
     );
     if (firstInvalidStep !== undefined) {
@@ -944,6 +960,12 @@ export default function CompanyClientsPage() {
         : null;
       const created = await openCompanyClientAccount({
         ...clientForm,
+        next_of_kin: {
+          name: clientForm.next_of_kin.name.trim(),
+          relationship: clientForm.next_of_kin.relationship.trim(),
+          phone: clientForm.next_of_kin.phone.trim().replace(/[ ()-]/g, ""),
+          address: optional(clientForm.next_of_kin.address),
+        },
         bank_account: normalizedBankAccount,
         external_debts: normalizedDebts,
         has_existing_loans: normalizedDebts.some((debt) => Number(debt.current_balance || 0) > 0) || Number(existingLoanCheck?.active_loan_count || 0) > 0,
@@ -1315,7 +1337,7 @@ export default function CompanyClientsPage() {
           if (!open) resetClientDialog();
         }}
         title="Open a borrower account"
-        description="A guided five-step registration with automatic national-ID and existing-loan checks."
+        description="A guided six-step registration with automatic national-ID and existing-loan checks."
         banner="/loanhub-horizontal-logo.png"
         bannerAlt="LoanHub assisted borrower registration"
         contentClassName="w-[calc(100%-0.75rem)] max-w-[calc(100%-0.75rem)] sm:w-[85vw] sm:max-w-[85vw]"
@@ -1356,7 +1378,7 @@ export default function CompanyClientsPage() {
           </div>
 
           <div className="grid min-h-0 flex-1 lg:grid-cols-[250px_minmax(0,1fr)]">
-            <aside className="hidden min-h-0 border-r bg-muted/15 p-4 lg:flex lg:flex-col">
+            <aside className="hidden min-h-0 overflow-y-auto border-r bg-muted/15 p-4 lg:flex lg:flex-col">
               <div className="space-y-2">
                 {CLIENT_STEPS.map((step, index) => {
                   const Icon = step.icon;
@@ -1658,6 +1680,37 @@ export default function CompanyClientsPage() {
                   )}
 
                   {clientStep === 4 && (
+                    <FormSection
+                      icon={UsersRound}
+                      title="Next of kin"
+                      description="Ask the borrower who to contact if you cannot reach them. This contact is not a guarantor."
+                    >
+                      <div className="grid gap-4 md:grid-cols-2">
+                        <Field label="Full name" required>
+                          <Input className="h-11" aria-label="Next of kin full name" autoComplete="off" required maxLength={200}
+                            value={clientForm.next_of_kin.name} placeholder="First name and surname"
+                            onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, name: event.target.value })} />
+                        </Field>
+                        <Field label="Relationship to borrower" required>
+                          <Input className="h-11" aria-label="Relationship to borrower" autoComplete="off" required maxLength={100}
+                            value={clientForm.next_of_kin.relationship} placeholder="e.g. Sister, father or spouse"
+                            onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, relationship: event.target.value })} />
+                        </Field>
+                        <Field label="Phone number" required description="Enter a local number or include the country code.">
+                          <Input className="h-11" type="tel" aria-label="Next of kin phone number" autoComplete="off" required maxLength={30}
+                            value={clientForm.next_of_kin.phone} placeholder="+266 5XXX XXXX"
+                            onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, phone: event.target.value })} />
+                        </Field>
+                        <Field label="Physical address (optional)">
+                          <Textarea aria-label="Next of kin physical address" autoComplete="off" maxLength={500} rows={3}
+                            value={clientForm.next_of_kin.address ?? ""} placeholder="Village or street, town and district"
+                            onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, address: event.target.value })} />
+                        </Field>
+                      </div>
+                    </FormSection>
+                  )}
+
+                  {clientStep === 5 && (
                     <div className="space-y-5">
                       <FormSection
                         icon={ClipboardCheck}
@@ -1676,6 +1729,12 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Passport" value={clientForm.passport_number || "Not supplied"} />
                             <ReviewItem label="District" value={clientForm.district || "Not supplied"} />
                             <ReviewItem label="Address" value={[clientForm.town_or_village, clientForm.physical_address].filter(Boolean).join(", ") || "Not supplied"} />
+                          </ReviewCard>
+                          <ReviewCard icon={UsersRound} title="Next of kin">
+                            <ReviewItem label="Full name" value={clientForm.next_of_kin.name} />
+                            <ReviewItem label="Relationship" value={clientForm.next_of_kin.relationship} />
+                            <ReviewItem label="Phone" value={clientForm.next_of_kin.phone} />
+                            <ReviewItem label="Address" value={clientForm.next_of_kin.address || "Not supplied"} />
                           </ReviewCard>
                           <ReviewCard icon={BriefcaseBusiness} title="Employment and affordability">
                             <ReviewItem label="Employment" value={titleCase(clientForm.employment_status)} />
