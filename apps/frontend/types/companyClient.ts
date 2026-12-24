@@ -124,7 +124,15 @@ export type CompanyClient = {
     updated_at: string;
 };
 
+export type ClientNextOfKin = {
+    name: string;
+    relationship: string;
+    phone: string;
+    address?: string | null;
+};
+
 export type AssistedCompanyClientCreate = {
+    next_of_kin: ClientNextOfKin;
     branch_id?: string | null;
     email?: string | null;
     phone: string;
@@ -319,6 +327,7 @@ export type CompanyClientProfileUpdate = {
 };
 
 export type CompanyClientProfile = {
+    next_of_kin?: ClientNextOfKin | null;
     client: CompanyClient;
     is_government_employee: boolean;
     cdas_employee_number: string | null;

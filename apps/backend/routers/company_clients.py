@@ -50,6 +50,7 @@ from database.models.repayment import RepaymentInstallment
 from database.models.user import User
 from database.schemas.company_clients import (
     AssistedCompanyClientCreate,
+    CompanyClientRegistration,
     CashOpeningFeeSettlementCreate,
     CompanyClientExistingLoanCheckRead,
     CompanyClientExternalDebtCreate,
@@ -1624,6 +1625,7 @@ def get_company_client_profile(
     )
 
     return CompanyClientProfileRead(
+        next_of_kin=account.next_of_kin,
         client=_client_read(account, summary),
         is_government_employee=is_government_employee,
         cdas_employee_number=(payroll_profile.employee_number if payroll_profile else None),
@@ -2095,7 +2097,7 @@ def get_company_client(
 
 @router.post("", response_model=CompanyClientRead, status_code=status.HTTP_201_CREATED)
 def open_company_client_account(
-    payload: AssistedCompanyClientCreate,
+    payload: CompanyClientRegistration,
     db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
 ):

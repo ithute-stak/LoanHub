@@ -557,6 +557,7 @@ def _create_company_borrower_account(
     context: TenantContext,
     source: str,
     fee_config,
+    next_of_kin: dict | None = None,
 ) -> CompanyBorrowerAccount:
     account = CompanyBorrowerAccount(
         company_id=context.company_id,
@@ -565,6 +566,7 @@ def _create_company_borrower_account(
         opened_by_user_id=context.user.id,
         account_reference=account_reference(),
         source=source,
+        next_of_kin=next_of_kin,
         status="active",
     )
     apply_company_account_opening_fee_snapshot(account, fee_config=fee_config)
@@ -602,6 +604,8 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
     assert_branch_scope(context, branch_id)
     email = clean_optional(str(payload.email) if payload.email else None)
     phone = payload.phone.strip()
+    contact = getattr(payload, "next_of_kin", None)
+    next_of_kin = contact.model_dump(exclude_none=True) if contact else None
     national_id = clean_optional(payload.national_id)
     passport_number = clean_optional(payload.passport_number)
     fee_config = active_company_account_opening_fee_configuration(
@@ -661,6 +665,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                 return _create_company_borrower_account(
                     db, borrower=borrower, branch_id=branch_id, context=context,
                     source="existing_borrower_link", fee_config=fee_config,
+                    next_of_kin=next_of_kin,
                 )
             except IntegrityError as exc:
                 db.rollback()
@@ -720,6 +725,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                 context=context,
                 source="existing_borrower_link",
                 fee_config=fee_config,
+                next_of_kin=next_of_kin,
             )
         except IntegrityError as error:
             db.rollback()
@@ -830,6 +836,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             context=context,
             source="assisted_registration",
             fee_config=fee_config,
+            next_of_kin=next_of_kin,
         )
     except IntegrityError as error:
         db.rollback()

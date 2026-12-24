@@ -601,6 +601,17 @@ export function CompanyClientProfileDialog({
                           <span className="text-sm text-muted-foreground">No currently active or approved loan folios.</span>}
                       </CardContent>
                     </Card>
+                    {profile.next_of_kin && (
+                      <Card className="rounded-2xl shadow-none">
+                        <CardHeader><CardTitle className="text-base">Next of kin</CardTitle></CardHeader>
+                        <CardContent className="grid gap-x-6 md:grid-cols-2">
+                          <InfoRow label="Full name" value={profile.next_of_kin.name} />
+                          <InfoRow label="Relationship" value={profile.next_of_kin.relationship} />
+                          <InfoRow label="Phone" value={profile.next_of_kin.phone} />
+                          <InfoRow label="Address" value={profile.next_of_kin.address} />
+                        </CardContent>
+                      </Card>
+                    )}
                     <CompanyClientProfileEditorCards
                       profile={profile}
                       onUpdated={setProfile}

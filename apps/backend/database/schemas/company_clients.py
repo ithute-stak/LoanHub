@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 from database.models.enums import (
     EmploymentStatus,
@@ -172,6 +172,28 @@ class AssistedCompanyClientCreate(BaseModel):
     consent_to_share_profile: bool = False
     consent_to_credit_checks: bool = False
     bank_account: BankAccountInput | None = None
+
+
+class ClientNextOfKin(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    name: str = Field(min_length=1, max_length=200)
+    relationship: str = Field(min_length=1, max_length=100)
+    phone: str = Field(min_length=8, max_length=30)
+    address: str | None = Field(default=None, max_length=500)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        number = value.translate(str.maketrans("", "", " ()-"))
+        digits = number.removeprefix("+")
+        if not (digits.isascii() and digits.isdigit() and 8 <= len(digits) <= 15):
+            raise ValueError("Enter a phone number with 8 to 15 digits")
+        return number
+
+
+class CompanyClientRegistration(AssistedCompanyClientCreate):
+    next_of_kin: ClientNextOfKin
 
 
 class CompanyClientExistingLoanCheckRead(BaseModel):
@@ -459,6 +481,7 @@ class CompanyClientProfileDocumentRead(BaseModel):
 
 
 class CompanyClientProfileRead(BaseModel):
+    next_of_kin: ClientNextOfKin | None = None
     client: CompanyClientRead
     is_government_employee: bool = False
     cdas_employee_number: str | None = None

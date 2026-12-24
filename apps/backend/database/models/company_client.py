@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from sqlalchemy import Column, ForeignKey, Numeric, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import relationship
 
 from database.base import Base
@@ -52,6 +52,8 @@ class CompanyBorrowerAccount(Base):
     )
 
     account_reference = Column(String(70), nullable=False, index=True)
+    # Contact information belongs to this lender, never the shared borrower identity.
+    next_of_kin = Column(JSONB(none_as_null=True), nullable=True)
     source = Column(String(30), nullable=False, default="assisted_registration")
     status = Column(String(30), nullable=False, default="pending_fee", index=True)
 
