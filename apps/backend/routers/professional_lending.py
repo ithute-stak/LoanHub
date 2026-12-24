@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -58,6 +58,7 @@ from database.schemas.professional_lending import (
 from database.session import get_db
 from services.cdas_collection_policy import build_cdas_collection_plan
 from services.file_service import read_file_bytes
+from services.new_loan_documents import approval_documents
 from services.interest_calculation_service import calculate_loan_terms
 from services.lending_integration_service import assert_application_integration_readiness_for_approval
 from services.top_up_settlement import preview_top_up_settlement, replacement_principal
@@ -354,6 +355,51 @@ def get_direct_application(
         context=context,
     )
     return _application_payload(db, application)
+
+
+def _manager_documents(db, context, application_id):
+    require_tenant_roles(context, DIRECT_APPLICATION_APPROVAL_ROLES)
+    application = _direct_application_or_404(db, application_id=application_id, context=context)
+    return approval_documents(db, application, context)
+
+
+@router.get("/direct-applications/{application_id}/documents")
+def list_approval_documents(
+    application_id: UUID,
+    response: Response,
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_user_context),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return [
+        {
+            "kind": link.kind,
+            "file_id": file.id if file else None,
+            "name": file.original_name if file else None,
+            "mime_type": file.mime_type if file else None,
+            "attached_at": link.attached_at,
+            "expires_on": link.expires_on if file else None,
+            "non_expiring": link.non_expiring if file else None,
+        }
+        for link, file in _manager_documents(db, context, application_id)
+    ]
+
+
+@router.get("/direct-applications/{application_id}/documents/{file_id}")
+def preview_approval_document(
+    application_id: UUID,
+    file_id: UUID,
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_user_context),
+):
+    for _, file in _manager_documents(db, context, application_id):
+        if file and file.id == file_id:
+            return Response(read_file_bytes(file), media_type=file.mime_type, headers={
+                "Content-Disposition": "inline",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            })
+    raise HTTPException(404, "Document unavailable for this application")
 
 
 @router.post("/direct-applications/{application_id}/review")

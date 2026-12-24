@@ -31,6 +31,7 @@ import {professionalApi} from "@/api/professional";
 import {originationApi} from "@/api/origination";
 import {InstallmentDueDateFields, installmentDueDatesComplete, resizeInstallmentDueDates} from "@/components/loans/installment-due-date-fields";
 import {LoanProductDialog} from "@/components/loans/loan-product-dialog";
+import {ApplicationDocuments} from "./application-documents";
 import {MicroLoanPreview} from "@/components/loans/micro-loan-preview";
 import {Alert, AlertDescription, AlertTitle} from "@/components/ui/alert";
 import {Badge} from "@/components/ui/badge";
@@ -376,6 +377,10 @@ export function InternalApplicationsWorkspace() {
         <CustomDialog open={Boolean(selected)} onOpenChange={(open) => !open && !working && closeApplication()} title={selected ? `${selected.application_reference} — ${selected.borrower_name}` : "Process application"} description={selected ? `${formatMoney(selected.requested_amount)} requested for ${selected.term_count} months · ${titleCase(selected.status)}` : undefined}>
             {selected ? <form onSubmit={approveApplication} className="space-y-6 p-6 sm:p-8">
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Info label="Client number" value={selected.account_reference ?? "Not available"}/><Info label="Channel" value="Internal company application"/></div>
+
+                {canApprove && selected.application_type !== "top_up" && selected.status !== "draft" && (
+                    <ApplicationDocuments key={selected.id} applicationId={selected.id} reference={selected.application_reference} />
+                )}
 
                 {selected.status !== "approved" && selected.status !== "rejected" ? <Alert variant={selectedCase?.final_decision === "rejected" ? "destructive" : undefined}><Gavel className="h-4 w-4"/><AlertTitle>Credit Committee: {committeeLabel(selectedCase, selectedAwaitingIntake)} · Optional</AlertTitle><AlertDescription><div className="flex flex-wrap items-center justify-between gap-3"><span>{selectedCommitteeApproved ? "Committee review is complete. You may proceed with the lending decision." : selectedCase?.final_decision === "rejected" ? "The committee recorded a rejection. Credit Committee review is optional here, so authorised management may still make the lending decision using the available verified information and should record the approval rationale if proceeding." : "Credit Committee review is optional. You may approve using the available verified application information, or continue the committee workflow for additional governance review."}</span>{selectedCase ? <Button type="button" size="sm" variant="outline" asChild><Link href={`/company/credit-committee/cases/${selectedCase.id}`}>View Committee Case</Link></Button> : selectedAwaitingIntake && canReview ? <Button type="button" size="sm" variant="outline" onClick={() => void sendToCommittee(selected)} disabled={committeeWorking === selected.id}>Send to Committee</Button> : null}</div></AlertDescription></Alert> : null}
 
