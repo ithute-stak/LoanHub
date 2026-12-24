@@ -1832,6 +1832,22 @@ def update_company_client_profile(
             }
             changed_fields.append("bank_account")
 
+    if "next_of_kin" in changes:
+        if not permissions.can_edit_profile:
+            raise HTTPException(status_code=403, detail="This role cannot edit next of kin")
+        # The contact belongs only to this lender's account. Keep personal
+        # details out of audit snapshots and preserve omitted optional fields.
+        previous = account.next_of_kin or {}
+        contact = {**previous, **changes["next_of_kin"]}
+        if not contact.get("address"):
+            contact.pop("address", None)
+        if contact != previous:
+            fields = sorted(k for k in previous.keys() | contact.keys() if previous.get(k) != contact.get(k))
+            before_data["next_of_kin"] = {"present": bool(previous)}
+            after_data["next_of_kin"] = {"present": True, "fields": fields}
+            changed_fields.append("next_of_kin")
+            account.next_of_kin = contact
+
     if not changed_fields:
         raise HTTPException(status_code=400, detail="The submitted values do not change the borrower profile")
 

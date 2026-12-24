@@ -363,6 +363,14 @@ class CompanyClientProfileUpdate(BaseModel):
     existing_loan_total: Decimal | None = Field(default=None, ge=0, max_digits=15, decimal_places=2)
 
     bank_account: CompanyClientBankAccountUpdate | None = None
+    next_of_kin: ClientNextOfKin | None = None
+
+    @field_validator("next_of_kin")
+    @classmethod
+    def require_contact_if_supplied(cls, value: ClientNextOfKin | None) -> ClientNextOfKin:
+        if value is None:
+            raise ValueError("Supply complete next-of-kin details to update this contact")
+        return value
 
 
 class CompanyClientProfilePermissionsRead(BaseModel):

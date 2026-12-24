@@ -14,6 +14,7 @@ import {
   Pencil,
   Save,
   ShieldCheck,
+  UsersRound,
   X,
 } from "lucide-react";
 
@@ -50,7 +51,7 @@ import type {
 import { getErrorMessage } from "@/utils/apiError";
 import { toast } from "@/utils/toast";
 
-type EditSection = "personal" | "contact" | "employment" | "banking";
+type EditSection = "kin" | "personal" | "contact" | "employment" | "banking";
 
 function valueOrDash(value: string | number | null | undefined) {
   return value === null || value === undefined || value === "" ? "—" : value;
@@ -106,7 +107,9 @@ function CardHeading({
   canEdit,
   onEdit,
   onCancel,
+  editLabel = "Edit",
 }: {
+  editLabel?: string;
   icon: typeof IdCard;
   title: string;
   editing: boolean;
@@ -123,7 +126,7 @@ function CardHeading({
         {canEdit ? (
           <Button type="button" variant="ghost" size="sm" onClick={editing ? onCancel : onEdit}>
             {editing ? <X className="h-4 w-4" /> : <Pencil className="h-4 w-4" />}
-            {editing ? "Cancel" : "Edit"}
+            {editing ? "Cancel" : editLabel}
           </Button>
         ) : null}
       </div>
@@ -202,6 +205,8 @@ export function CompanyClientProfileEditorCards({
         physical_address: client.physical_address,
         is_login_active: client.is_login_active,
       });
+    } else if (section === "kin") {
+      setDraft({ next_of_kin: profile.next_of_kin ?? { name: "", relationship: "", phone: "", address: "" } });
     } else if (section === "employment") {
       setDraft({
         employment_status: client.employment_status as CompanyClientProfileUpdate["employment_status"],
@@ -231,6 +236,22 @@ export function CompanyClientProfileEditorCards({
   async function saveSection() {
     if (!editing) return;
     const payload: CompanyClientProfileUpdate = { ...draft };
+    if (editing === "kin") {
+      const kin = draft.next_of_kin;
+      if (!kin?.name.trim() || !kin.relationship.trim()) {
+        toast.warning("Enter a full name and relationship to the borrower.");
+        return;
+      }
+      const phone = kin.phone.trim().replace(/[ ()-]/g, "");
+      if (!/^\+?[0-9]{8,15}$/.test(phone)) {
+        toast.warning("Enter a next-of-kin phone number with 8 to 15 digits.");
+        return;
+      }
+      payload.next_of_kin = {
+        name: kin.name.trim(), relationship: kin.relationship.trim(),
+        phone, address: kin.address?.trim() || null,
+      };
+    }
     if (editing === "contact") {
       if (!permissions.can_edit_contact) {
         delete payload.email;
@@ -342,6 +363,12 @@ export function CompanyClientProfileEditorCards({
 
   const identityRequest = profile.latest_national_id_change_request;
   const pendingIdentityRequest = identityRequest?.status === "pending" ? identityRequest : null;
+  function updateKin(field: "name" | "relationship" | "phone" | "address", value: string) {
+    setDraft((current) => current.next_of_kin
+      ? { next_of_kin: { ...current.next_of_kin, [field]: value } }
+      : current);
+  }
+
   const draftBankName = draft.bank_account?.bank_name ?? null;
   const draftAccountNumber = draft.bank_account?.account_number ?? null;
   const draftBankError = bankAccountValidationMessage(draftBankName, draftAccountNumber);
@@ -349,6 +376,51 @@ export function CompanyClientProfileEditorCards({
 
   return (
     <div className="grid gap-5 lg:grid-cols-2">
+      <Card className="rounded-2xl shadow-none lg:col-span-2">
+        <CardHeading icon={UsersRound} title="Next of kin" editing={editing === "kin"}
+          editLabel={profile.next_of_kin ? "Edit" : "Add next of kin"}
+          canEdit={permissions.can_edit_profile && !saving}
+          onEdit={() => startEditing("kin")} onCancel={() => { setEditing(null); setDraft({}); }} />
+        <CardContent>
+          {editing === "kin" && draft.next_of_kin ? (
+            <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); if (!saving) void saveSection(); }}>
+              <fieldset className="grid gap-4 sm:grid-cols-2" disabled={saving}>
+                <label className="space-y-2 text-sm font-medium">
+                  Full name
+                  <Input required autoComplete="off" maxLength={200} value={draft.next_of_kin.name}
+                    onChange={(e) => updateKin("name", e.target.value)} />
+                </label>
+                <label className="space-y-2 text-sm font-medium">
+                  Relationship to borrower
+                  <Input required autoComplete="off" maxLength={100} placeholder="e.g. Sister, father or spouse"
+                    value={draft.next_of_kin.relationship} onChange={(e) => updateKin("relationship", e.target.value)} />
+                </label>
+                <label className="space-y-2 text-sm font-medium">
+                  Phone number
+                  <Input required type="tel" autoComplete="off" maxLength={30} placeholder="+266 5XXX XXXX"
+                    value={draft.next_of_kin.phone} onChange={(e) => updateKin("phone", e.target.value)} />
+                </label>
+                <label className="space-y-2 text-sm font-medium">
+                  Physical address (optional)
+                  <Textarea rows={2} autoComplete="off" maxLength={500} value={draft.next_of_kin.address ?? ""}
+                    onChange={(e) => updateKin("address", e.target.value)} />
+                </label>
+              </fieldset>
+              <LoadingButton type="submit" loading={saving} loadingText="Saving next of kin…">
+                <Save className="h-4 w-4" />Save next of kin
+              </LoadingButton>
+            </form>
+          ) : profile.next_of_kin ? (
+            <div className="grid gap-x-6 md:grid-cols-2">
+              <EditableRow label="Full name" value={profile.next_of_kin.name} />
+              <EditableRow label="Relationship" value={profile.next_of_kin.relationship} />
+              <EditableRow label="Phone" value={profile.next_of_kin.phone} />
+              <EditableRow label="Address" value={profile.next_of_kin.address} />
+            </div>
+          ) : <p className="text-sm text-muted-foreground">No next of kin recorded for this client.</p>}
+        </CardContent>
+      </Card>
+
       <Card className="rounded-2xl shadow-none">
         <CardHeading icon={IdCard} title="Personal profile" editing={editing === "personal"} canEdit={permissions.can_edit_profile} onEdit={() => startEditing("personal")} onCancel={() => setEditing(null)} />
         <CardContent className="pt-0">

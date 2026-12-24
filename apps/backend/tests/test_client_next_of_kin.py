@@ -55,3 +55,58 @@ def test_contact_is_stored_on_company_account(monkeypatch, source):
     assert account.next_of_kin == contact
     assert not hasattr(borrower, "next_of_kin")
     db.commit.assert_called_once()
+
+
+@pytest.mark.parametrize("invalid", [None, {}, {**KIN, "phone": "short"}, {**KIN, "name": "  "},
+                                     {**KIN, "relationship": ""}])
+def test_profile_update_rejects_clear_or_incomplete_contact(invalid):
+    from database.schemas.company_clients import CompanyClientProfileUpdate
+
+    with pytest.raises(ValidationError):
+        CompanyClientProfileUpdate(next_of_kin=invalid)
+    assert "next_of_kin" not in CompanyClientProfileUpdate(district="Maseru").model_dump(exclude_unset=True)
+
+
+def test_branch_officer_can_add_and_update_kin_on_scoped_account(monkeypatch):
+    from fastapi import HTTPException
+    from routers import company_clients as router
+    from database.models.enums import UserRole
+    from database.schemas.company_clients import CompanyClientProfileUpdate
+
+    db = MagicMock()
+    role = UserRole.LOAN_OFFICER
+    ctx = SimpleNamespace(company_id=uuid4(), branch_id=uuid4(), user=SimpleNamespace(id=uuid4()),
+                          is_platform_admin=False, role=role, staff=SimpleNamespace(role=role))
+    user = SimpleNamespace(person=SimpleNamespace(), phone="50000000", is_verified=True)
+    account = SimpleNamespace(id=uuid4(), borrower_id=uuid4(), company_id=ctx.company_id,
+                              branch_id=ctx.branch_id, next_of_kin=None, borrower=SimpleNamespace(user=user))
+    lookup = MagicMock(return_value=account)
+    monkeypatch.setattr(router, "company_client_or_404", lookup)
+    monkeypatch.setattr(router, "get_company_client_profile", lambda **kwargs: account.next_of_kin)
+
+    def save(contact):
+        return router.update_company_client_profile(
+            account.id, CompanyClientProfileUpdate(next_of_kin=contact), db, ctx,
+        )
+
+    first = save({**KIN, "address": "Example Street"})
+    lookup.assert_called_once_with(db, account_id=account.id, company_id=ctx.company_id)
+    assert first["phone"] == "+26650000001"
+    assert save({**KIN, "name": "New Contact"})["address"] == "Example Street"
+    updated = save({**KIN, "name": "New Contact", "phone": "50000002", "address": None})
+    assert updated == dict(name="New Contact", relationship="Sister", phone="50000002")
+    assert user.phone == "50000000" and user.is_verified
+    audit = db.add.call_args.args[0]
+    assert audit.changed_fields == ["next_of_kin"]
+    assert audit.after_data["next_of_kin"]["fields"] == ["address", "phone"]
+    assert "50000002" not in str(audit.after_data)
+    assert "Example Street" not in str(audit.before_data)
+    with pytest.raises(HTTPException) as unchanged:
+        save(updated)
+    assert unchanged.value.status_code == 400
+    ctx.branch_id = uuid4()
+    with pytest.raises(HTTPException) as denied:
+        save(KIN)
+    assert denied.value.status_code == 403
+    assert db.commit.call_count == 3
+    assert account.next_of_kin == updated
