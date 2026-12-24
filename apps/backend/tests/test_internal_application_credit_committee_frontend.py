@@ -32,9 +32,10 @@ def test_internal_application_queue_has_optional_committee_actions() -> None:
 
 def test_final_loan_approval_is_not_blocked_by_committee_state() -> None:
     text = source()
-    assert 'if (!selected || !selectedProduct || !calculation) return;' in text
-    assert 'disabled={!selectedProduct || !calculation || calculating}' in text
-    assert '!selectedCommitteeApproved || !selectedProduct || !calculation || calculating' not in text
+    assert 'if (!selected || !selectedProduct || !calculation || !documentsReady) return;' in text
+    assert 'disabled={!documentsReady || !selectedProduct || !calculation || calculating}' in text
+    assert 'const documentsReady = !!selected && (selected.application_type === "top_up" || verifiedFor === selected.id)' in text
+    assert '!selectedCommitteeApproved' not in text.split('async function approveApplication(', 1)[1].split('async function rejectApplication(', 1)[0]
     assert 'Credit Committee approval is required first' not in text
     assert 'Final loan approval remains locked until Credit Committee approval' not in text
 
