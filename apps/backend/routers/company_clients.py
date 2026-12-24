@@ -29,6 +29,7 @@ from core.access_control import (
 )
 from database.models.audit_log import AuditLog
 from services.loan_next_of_kin import stage_loan_contact
+from services.new_loan_documents import IdentityReview, attach_documents, checklist, review_identity
 from database.models.origination import BorrowerKYCProfile
 from database.models.borrower import Borrower
 from database.models.client_loan_company import ClientCompanyLoan
@@ -1464,6 +1465,23 @@ def reveal_company_client_bank_account(
     return {"account_number": account_number}
 
 
+@router.get("/borrowers/{borrower_id}/loan-documents")
+def get_new_loan_documents(
+    borrower_id: UUID, response: Response,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return checklist(db, context, borrower_id)
+
+
+@router.post("/borrowers/{borrower_id}/loan-documents/identity")
+def record_identity_expiry(
+    borrower_id: UUID, payload: IdentityReview,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context),
+):
+    return review_identity(db, context, borrower_id, payload)
+
+
 @router.get("/borrowers/{borrower_id}/next-of-kin", response_model=ClientNextOfKin | None)
 def get_loan_next_of_kin(
     borrower_id: UUID,
@@ -2433,6 +2451,7 @@ def create_internal_client_loan_request(
     if payload.kin_change is not None:
         stage_loan_contact(db, context, account.borrower_id, payload.kin_change, account_id=account_id)
     db.add(application)
+    attach_documents(db, context, application, payload.documents, account_id=account.id)
     db.commit()
     db.refresh(application)
     return InternalClientLoanRequestRead.model_validate(

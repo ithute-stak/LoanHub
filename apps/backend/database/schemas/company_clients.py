@@ -593,7 +593,15 @@ class CashOpeningFeeSettlementCreate(BaseModel):
     idempotency_key: str | None = Field(default=None, min_length=8, max_length=160)
 
 
+class NewLoanDocuments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    payslip: UUID
+    bank_statement: UUID
+    identity: UUID
+
+
 class InternalClientLoanRequestCreate(BaseModel):
+    documents: NewLoanDocuments | None = None
     kin_change: LoanKinChange | None = None
     branch_id: UUID | None = None
     product_id: UUID | None = None

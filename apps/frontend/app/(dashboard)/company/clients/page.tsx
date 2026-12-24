@@ -1,5 +1,7 @@
 "use client";
 
+import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
+
 import { loanKinChange, loanNextOfKin } from "@/lib/loan-next-of-kin";
 
 import Link from "next/link";
@@ -277,6 +279,7 @@ export default function CompanyClientsPage() {
   const [directoryPageSize, setDirectoryPageSize] = useReduxTableField("clients-page", "pageSize", 15);
   const [portfolioInsights, setPortfolioInsights] = useState<CompanyClientPortfolioInsights | null>(null);
   const [clientDialog, setClientDialog] = useState(false);
+  const [loanFiles, setLoanFiles] = useState<LoanSelection | null>(null);
   const [loanDialog, setLoanDialog] = useState(false);
   const [feeDialog, setFeeDialog] = useState(false);
   const [settlingFee, setSettlingFee] = useState(false);
@@ -1030,6 +1033,7 @@ export default function CompanyClientsPage() {
 
   function startInternalLoan(client: CompanyClient) {
     setQuickKin(null);
+    setLoanFiles(null);
     const defaultProduct = products[0] ?? null;
     setSelectedClient(client);
     setLoanForm({
@@ -1065,10 +1069,15 @@ export default function CompanyClientsPage() {
   async function submitInternalLoan(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!selectedClient || !selectedProduct || !calculation) return;
+    if (!loanFiles || loanFiles.borrowerId !== selectedClient.borrower_id) {
+      toast.error("Complete the required loan documents first.");
+      return;
+    }
     setSaving(true);
     try {
       const created = await createInternalClientLoanRequest(selectedClient.id, {
         ...loanForm,
+        documents: loanFiles.documents,
         kin_change: quickKin?.borrower === selectedClient.borrower_id
           ? loanKinChange(quickKin.expected ?? {}, quickKin.edited, quickKin.expected)
           : undefined,
@@ -1962,6 +1971,9 @@ export default function CompanyClientsPage() {
               {loanDialog && selectedClient && (
                 <LoanKinSummary saving={saving} onEdit={setQuickKin} key={selectedClient.id} borrowerId={selectedClient.borrower_id} />
               )}
+              {loanDialog && selectedClient && (
+                <NewLoanDocumentPanel key={selectedClient.borrower_id} borrowerId={selectedClient.borrower_id} disabled={saving} onChange={setLoanFiles} />
+              )}
               <Field label="Loan product"><Select value={loanForm.product_id ?? "none"} onValueChange={(value) => {
                 const product = products.find((item) => item.id === value) ?? null;
                 setLoanForm((current) => ({
@@ -1999,7 +2011,7 @@ export default function CompanyClientsPage() {
               <MicroLoanPreview calculation={calculation} calculating={calculating} />
             </>
           )}
-          <DialogFooter className="mx-0 mb-0"><Button type="button" variant="outline" onClick={() => setLoanDialog(false)} disabled={saving}>Cancel</Button><LoadingButton type="submit" loading={saving} loadingText="Creating request…" disabled={!selectedProduct || !calculation || calculating}>Create and process request</LoadingButton></DialogFooter>
+          <DialogFooter className="mx-0 mb-0"><Button type="button" variant="outline" onClick={() => setLoanDialog(false)} disabled={saving}>Cancel</Button><LoadingButton type="submit" loading={saving} loadingText="Creating request…" disabled={!selectedProduct || !calculation || calculating || !loanFiles || loanFiles.borrowerId !== selectedClient?.borrower_id}>Create and process request</LoadingButton></DialogFooter>
         </form>
       </CustomDialog>
     </div>

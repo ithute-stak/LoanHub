@@ -117,8 +117,8 @@ export const originationApi = {
   approveTopUpException: async (applicationId: string, reason: string): Promise<OriginationApplication> =>
     (await api.post<OriginationApplication>(`/origination/applications/${applicationId}/top-up-exception/approve`, { reason })).data,
 
-  submit: async (applicationId: string): Promise<OriginationApplication> =>
-    (await api.post<OriginationApplication>(`/origination/applications/${applicationId}/submit`)).data,
+  submit: async (applicationId: string, documents?: import("@/types/companyClient").NewLoanDocuments): Promise<OriginationApplication> =>
+    (await api.post<OriginationApplication>(`/origination/applications/${applicationId}/submit`, documents)).data,
 
   listContracts: async (): Promise<LoanContract[]> =>
     (await api.get<LoanContract[]>("/origination/contracts")).data,
