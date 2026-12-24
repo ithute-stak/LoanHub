@@ -9,6 +9,7 @@ from sqlalchemy import text
 
 from core.access_control import COMPANY_MANAGEMENT_ROLES, LENDING_ROLES, assert_branch_scope, require_tenant_roles
 from database.models.company_client import CompanyBorrowerAccount
+from database.models.file_management import ManagedFile
 
 
 class IdentityReview(BaseModel):
@@ -142,3 +143,55 @@ def attach_documents(db, context, application, documents, *, account_id=None):
         VALUES (:application, :account, :kind, :file, :checksum, :actor)
     """), [dict(application=application.id, account=account.id, kind=kind, file=f.id,
                 checksum=f.checksum_sha256, actor=context.user.id) for kind, f in selected.items()])
+
+
+def approval_documents(db, application, context):
+    """Read only the file IDs captured at submission, never the current checklist."""
+    links = db.execute(text("""
+        SELECT d.kind, d.file_id, d.checksum, d.account_id, d.attached_at,
+               c.branch_id, r.expires_on, r.non_expiring
+        FROM loan_application_documents d
+        JOIN company_borrower_accounts c ON c.id = d.account_id
+        LEFT JOIN client_identity_reviews r
+          ON d.kind = 'identity' AND r.account_id = c.id AND r.checksum = d.checksum
+        WHERE d.application_id = :application AND c.company_id = :company
+          AND c.borrower_id = :borrower
+        ORDER BY d.kind
+    """), dict(application=application.id, company=context.company_id,
+               borrower=application.borrower_id)).mappings().all()
+    if not links:
+        return []
+    for link in links:
+        assert_branch_scope(context, link.branch_id)
+    files = db.query(ManagedFile).filter(
+        ManagedFile.id.in_([link.file_id for link in links]),
+        ManagedFile.company_id == context.company_id,
+        ManagedFile.is_confidential.is_(True),
+        ManagedFile.is_deleted.is_(False),
+        ManagedFile.scan_status.in_(["validated", "clean"]),
+        ManagedFile.mime_type.in_(["application/pdf", "image/jpeg", "image/png", "image/webp"]),
+    ).all()
+    by_id = {file.id: file for file in files}
+    results = []
+    for link in links:
+        file = by_id.get(link.file_id)
+        if file and file.branch_id is not None:
+            assert_branch_scope(context, file.branch_id)
+        if file and (file.checksum_sha256 != link.checksum or not _matches_attachment(
+                file, link, application.borrower_id)):
+            file = None
+        results.append((link, file))
+    return results
+
+
+def _matches_attachment(file, link, borrower_id):
+    if file.linked_entity_type == "borrower_evaluation":
+        return (link.kind == "identity" and file.category == "borrower_identity"
+                and file.linked_entity_id == str(borrower_id))
+    if file.linked_entity_type != "company_borrower_account" or file.linked_entity_id != str(link.account_id):
+        return False
+    return file.category in {
+        "identity": {"borrower_national_id", "borrower_passport"},
+        "payslip": {"borrower_payslip"},
+        "bank_statement": {"borrower_bank_statement"},
+    }.get(link.kind, set())
