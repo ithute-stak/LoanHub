@@ -74,3 +74,8 @@ def test_unreadable_scan_never_echoes_identity(monkeypatch):
         submit()
     assert error.value.status_code == 422
     assert "SENSITIVE" not in error.value.detail
+
+
+def test_date_with_sex_label_between_birth_label_and_date():
+    text = SAMPLE.replace("05/11/1990 Sex Female", "Sex Female 05/11/1990")
+    assert reader.fields(text, "123456789012")["date_of_birth"] == "1990-11-05"

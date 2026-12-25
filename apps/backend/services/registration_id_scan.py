@@ -13,8 +13,11 @@ slots = BoundedSemaphore(1)
 def _card(image):
     w, h = image.size
     small = image.resize((w // 8, h // 8))
-    mask = small.point(lambda p: 255 if p < 205 else 0).filter(
-        ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
+    for threshold in (205, 235):
+        mask = small.point(lambda p: 255 if p < threshold else 0).filter(
+            ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
+        if mask.histogram()[255] >= small.width * small.height * .03:
+            break
     if not mask.getbbox():
         raise ValueError
 
@@ -62,7 +65,7 @@ def fields(transcript, number):
     sex = re.search(r"\bSex\s+(male|female)\b", lines, re.I)
     if sex:
         result["gender"] = sex[1].lower()
-    birth = re.search(r"Date of Birth\s+(\d{2}/\d{2}/\d{4})\b", lines, re.I)
+    birth = re.search(r"Date of Birth\s+(?:Sex\s+(?:male|female)\s+)?(\d{2}/\d{2}/\d{4})\b", lines, re.I)
     if birth:
         try:
             dob = datetime.strptime(birth[1], "%d/%m/%Y").date()
@@ -94,7 +97,8 @@ def scan(data):
         if not re.search(r"\bID Number\s+\d{12}\b", " ".join(transcript.split()), re.I):
             continue
         w, h = front.size
-        number = _read(front.crop((round(.47*w), round(.244*h), round(.90*w), round(.368*h))), True)
+        box = (round(.495*w), round(.26*h), round(.88*w), round(.344*h))
+        number = "".join(_read(front.crop(box), True).split())
         result = fields(transcript, number)
         if result:
             return result
