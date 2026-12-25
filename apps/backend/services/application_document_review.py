@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 
 from services.file_service import read_file_bytes, save_upload
+from services.loan_document_notifications import notify_rejection, notify_correction
 from services.new_loan_documents import _account, _today, approval_documents
 from services.object_storage_service import get_storage
 
@@ -91,6 +92,8 @@ def decide(db, application, context, file_id, payload):
                    attached=link.attached_at, decision=payload.decision,
                    reason=reason if payload.decision == "rejected" else None,
                    reviewer=context.user.id, role=context.role.value))
+        if payload.decision == "rejected":
+            notify_rejection(db, application, link, context.user.id, reason)
         db.commit()
         return {"decision": payload.decision}
     raise HTTPException(409, "This file is no longer attached. Refresh the application.")
@@ -166,6 +169,8 @@ async def supply_document(db, app, context, kind: str, file: UploadFile, previou
             staged_keys=staged,
         )
         _attach(db, app, account, context, kind, record, previous, expires_on, non_expiring)
+        if current and current[0].decision == "rejected":
+            notify_correction(db, app, current[0], context.user.id, record.id)
         db.flush()
     except BaseException:
         db.rollback()

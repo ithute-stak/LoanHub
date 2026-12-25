@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import {useSearchParams} from "next/navigation";
 import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode} from "react";
 import {
     BadgeCheck,
@@ -148,8 +149,12 @@ export function InternalApplicationsWorkspace() {
 
     useEffect(() => { void load(); }, [load]);
 
+    const requestedApplicationId = useSearchParams().get("application");
     useEffect(() => {
-        const requestedApplicationId = new URLSearchParams(window.location.search).get("application");
+        if (!requestedApplicationId) {
+            lastAutoOpenedApplicationId.current = null;
+            return;
+        }
         // Consumed once, even if a refreshed list causes this effect to run again.
         const autoOpenId = applicationToAutoOpen(
             requestedApplicationId,
@@ -163,7 +168,7 @@ export function InternalApplicationsWorkspace() {
             lastAutoOpenedApplicationId.current = requestedApplicationId;
             openApplication(requested);
         }
-    }, [applications, products, selected]);
+    }, [applications, products, selected, requestedApplicationId]);
 
     function closeApplication() {
         setSelected(null);
