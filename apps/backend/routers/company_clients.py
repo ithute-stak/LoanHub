@@ -2153,6 +2153,44 @@ def get_company_client(
     return _client_read(account)
 
 
+@router.post("/registration-id-scan")
+def registration_id_scan(
+    response: Response,
+    identity: UploadFile = File(...),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    from subprocess import SubprocessError
+    from PIL.Image import DecompressionBombError
+    from services import registration_id_scan as reader
+    from services.file_service import _scan_content, _validate_content
+
+    require_tenant_roles(context, LENDING_ROLES)
+    if not context.company_id:
+        raise HTTPException(403, "Select a company first.")
+    response.headers["Cache-Control"] = "private, no-store"
+    if not reader.slots.acquire(blocking=False):
+        raise HTTPException(429, "Another ID is being read. Please retry shortly.")
+    try:
+        limit = 10 * 1024 * 1024
+        raw = identity.file.read(limit + 1)
+        if len(raw) > limit:
+            raise HTTPException(413, "Choose an ID up to 10 MB.")
+        mime, _ = _validate_content(raw, original_name=identity.filename or "",
+                                    declared_mime=identity.content_type or "")
+        if mime not in {"application/pdf", "image/jpeg", "image/png"}:
+            raise HTTPException(415, "Choose a PDF, JPG or PNG.")
+        _scan_content(raw)
+        try:
+            result = reader.scan(raw)
+        except (OSError, ValueError, TypeError, SyntaxError, SubprocessError, DecompressionBombError):
+            result = {}
+        if not result:
+            raise HTTPException(422, "Could not confirm the ID number. Try a clearer front scan or enter details manually.")
+        return result
+    finally:
+        reader.slots.release()
+
+
 @router.post("/register-with-documents", response_model=CompanyClientRead, status_code=201)
 async def register_with_documents(
     registration: str = Form(...),

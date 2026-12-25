@@ -1,5 +1,6 @@
 "use client";
 
+import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
 import { loanKinChange, loanNextOfKin } from "@/lib/loan-next-of-kin";
@@ -1506,6 +1507,16 @@ export default function CompanyClientsPage() {
                       description="Capture the borrower’s legal name, contact channels and secure account access."
                     >
                       <div className="space-y-3">
+                        <RegistrationIdScan
+                          currentId={clientForm.national_id ?? ""}
+                          attached={identityType === "national_id" ? registrationFiles.identity : undefined}
+                          onApply={(details, file) => {
+                            setClientStepErrors([]);
+                            setClientForm(current => ({ ...current, ...details }));
+                            setIdentityChoice("national_id");
+                            setRegistrationFiles(current => ({ ...current, identity: file }));
+                          }}
+                        />
                         <Field label="Check national ID first" description="Enter the national ID before capturing personal details. LoanHub checks existing borrower and loan records automatically.">
                           <div className="relative">
                             <Input className="h-11 pr-10" autoFocus autoComplete="off" value={clientForm.national_id ?? ""} aria-describedby="national-id-first-check" onChange={(event) => updateClient("national_id", event.target.value)} />
