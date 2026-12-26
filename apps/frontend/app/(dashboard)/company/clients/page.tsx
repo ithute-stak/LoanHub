@@ -781,6 +781,7 @@ export default function CompanyClientsPage() {
     if (step === 1) {
       if (!nationalId && !passport) errors.push("Enter either a national ID or passport number.");
       if (nationalId && nationalId.length < 8) errors.push("The national ID must contain at least 8 characters.");
+      if (!clientForm.nationality?.trim()) errors.push("Enter the borrower’s nationality.");
       if (!clientForm.district.trim()) errors.push("Enter the borrower’s district.");
       if (existingLoanCheckStatus === "checking") errors.push("Wait for the national-ID loan check to finish.");
       if (nationalId && existingLoanCheckStatus === "error") {
@@ -1603,6 +1604,9 @@ export default function CompanyClientsPage() {
                         <Field label="Passport number" description="Use this when the borrower has no national ID.">
                           <Input className="h-11" value={clientForm.passport_number ?? ""} onChange={(event) => updateClient("passport_number", event.target.value)} />
                         </Field>
+                        <Field label="Nationality" required description="Check the nationality against the borrower’s ID or passport and correct it if needed.">
+                          <Input className="h-11" required maxLength={100} value={clientForm.nationality ?? ""} onChange={(event) => updateClient("nationality", event.target.value)} />
+                        </Field>
                         <Field label="Branch">
                           <Select value={clientForm.branch_id ?? "none"} onValueChange={(value) => updateClient("branch_id", value === "none" ? null : value)}>
                             <SelectTrigger className="h-11 w-full"><SelectValue /></SelectTrigger>
@@ -1771,6 +1775,7 @@ export default function CompanyClientsPage() {
                           <ReviewCard icon={MapPin} title="Identity and residence">
                             <ReviewItem label="National ID" value={clientForm.national_id || "Not supplied"} />
                             <ReviewItem label="Passport" value={clientForm.passport_number || "Not supplied"} />
+                            <ReviewItem label="Nationality" value={optional(clientForm.nationality) || "Not supplied"} />
                             <ReviewItem label="District" value={clientForm.district || "Not supplied"} />
                             <ReviewItem label="Address" value={[clientForm.town_or_village, clientForm.physical_address].filter(Boolean).join(", ") || "Not supplied"} />
                           </ReviewCard>
