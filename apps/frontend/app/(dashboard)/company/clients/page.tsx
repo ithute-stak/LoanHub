@@ -423,6 +423,7 @@ export default function CompanyClientsPage() {
       setBranches([]);
       setProducts([]);
       setLoanDialog(false);
+      setFeeDialog(false);
       setPortfolioInsights(null);
     }
     pendingDirectory.current?.cancel();
@@ -454,24 +455,33 @@ export default function CompanyClientsPage() {
       }
     })();
 
-    // The register is interactive before optional configuration is needed.
     await directoryTask;
-    if (sequence !== loadSequenceRef.current || !loadedClientsRef.current) return;
-    const enrichmentTask = (async () => {
-      const [branchesResult, methodsResult] =
-        await Promise.allSettled([
-          branchApi.getAll(),
-          expenseManagementApi.paymentMethods(),
-        ]);
-      if (sequence !== loadSequenceRef.current) return;
-      if (branchesResult.status === "fulfilled") {
-        setBranches(branchesResult.value.data.filter((item) => item.is_active));
-      }
-      if (methodsResult.status === "fulfilled") setPaymentMethods(methodsResult.value);
-    })();
-
-    await enrichmentTask;
   }, [scopeKey]);
+
+  useEffect(() => {
+    if (!(directoryOpen || clientDialog) || loadedScopeKey !== scopeKey) return;
+    let active = true;
+    void branchApi.getAll().then(result => {
+      if (active) setBranches(result.data.filter(item => item.is_active));
+    }).catch(() => {
+      if (active) toast.error("Branches could not be loaded.");
+    });
+    return () => { active = false; };
+  }, [directoryOpen, clientDialog, loadedScopeKey, scopeKey]);
+
+  const [loadingMethods, setLoadingMethods] = useState(false);
+  useEffect(() => {
+    if (!feeDialog || loadedScopeKey !== scopeKey) return;
+    let active = true;
+    void expenseManagementApi.paymentMethods().then(methods => {
+      if (active) setPaymentMethods(methods);
+    }).catch(() => {
+      if (active) setPaymentMethods(DEFAULT_PAYMENT_METHOD_OPTIONS);
+    }).finally(() => {
+      if (active) setLoadingMethods(false);
+    });
+    return () => { active = false; };
+  }, [feeDialog, loadedScopeKey, scopeKey]);
 
   useEffect(() => {
     if (!loading && loadedScopeKey === scopeKey) registerPainted();
@@ -1162,12 +1172,13 @@ export default function CompanyClientsPage() {
   function startOpeningFeeSettlement(client: CompanyClient) {
     setFeeClient(client);
     setFeeEvidence(EMPTY_PAYMENT_EVIDENCE);
+    setLoadingMethods(true);
     setFeeDialog(true);
   }
 
   async function submitOpeningFeeSettlement(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!feeClient) return;
+    if (!feeClient || loadingMethods) return;
     setSettlingFee(true);
     try {
       if (feeEvidence.payment_method !== "cash" && feeEvidence.payment_method !== "lelefapaygate" && !feeEvidence.proof_reference.trim() && !feeEvidence.proof_url.trim()) {
@@ -2038,8 +2049,8 @@ export default function CompanyClientsPage() {
             <p className="mt-2 text-3xl font-black">{formatMoney(feeClient?.opening_fee_amount ?? 0, feeClient?.opening_fee_currency ?? "LSL")}</p>
             <p className="mt-2 text-sm text-muted-foreground">Company money out → platform owner money in</p>
           </div>
-          <PaymentMethodFields methods={paymentMethods} value={feeEvidence} onChange={setFeeEvidence} />
-          <DialogFooter className="mx-0 mb-0"><Button type="button" variant="outline" onClick={() => setFeeDialog(false)} disabled={settlingFee}>Cancel</Button><LoadingButton type="submit" loading={settlingFee} loadingText="Recording payment…"><Banknote className="h-4 w-4" />Confirm payment</LoadingButton></DialogFooter>
+          {loadingMethods ? <p role="status">Loading payment methods…</p> : <PaymentMethodFields methods={paymentMethods} value={feeEvidence} onChange={setFeeEvidence} />}
+          <DialogFooter className="mx-0 mb-0"><Button type="button" variant="outline" onClick={() => setFeeDialog(false)} disabled={settlingFee}>Cancel</Button><LoadingButton type="submit" disabled={loadingMethods} loading={settlingFee} loadingText="Recording payment…"><Banknote className="h-4 w-4" />Confirm payment</LoadingButton></DialogFooter>
         </form>
       </CustomDialog>
 
