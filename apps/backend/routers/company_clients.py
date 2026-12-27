@@ -13,7 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response, status
 from fastapi.responses import StreamingResponse
-from services import register_snapshot
+from services import register_snapshot, registration_id_scan as reader
 from pydantic import TypeAdapter, BaseModel, Field, ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
@@ -2206,7 +2206,6 @@ def registration_id_scan(
 ):
     from subprocess import SubprocessError
     from PIL.Image import DecompressionBombError
-    from services import registration_id_scan as reader
     from services.file_service import _scan_content, _validate_content
 
     require_tenant_roles(context, LENDING_ROLES)

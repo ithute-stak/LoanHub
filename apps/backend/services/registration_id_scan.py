@@ -11,6 +11,8 @@ from threading import BoundedSemaphore
 from pypdf import PdfReader
 from PIL import Image, ImageFilter, ImageOps
 
+# Initialise JPEG and PPM codecs once per worker, before the first upload.
+Image.preinit()
 slots = BoundedSemaphore(1)
 
 
@@ -29,7 +31,12 @@ def _card(image, *, region_only=False):
         x, y, r, b = mask.rotate(angle, expand=True).getbbox()
         return (r - x) * (b - y)
 
-    angle = min(range(-90, 90, 2), key=area)
+    # Refine a coarse estimate only on the optional quick path.
+    if region_only:
+        coarse = min(range(-90, 90, 6), key=area)
+        angle = min(range(coarse - 4, coarse + 5, 2), key=area)
+    else:
+        angle = min(range(-90, 90, 2), key=area)
     angle = min(range(angle - 2, angle + 3), key=area)
     x, y, r, b = [v * 8 for v in mask.rotate(angle, expand=True).getbbox()]
     if min(r - x, b - y) < 220:
