@@ -8,7 +8,14 @@ def mask_thresholds(small):
     pixels = small.width * small.height
     peak = max(range(90, 201), key=hist.__getitem__)
     if hist[peak] > pixels * .02 and sum(hist[235:]) > pixels * .25:
-        return round(peak * .86), 205, 235
+        # A narrow dark border also has a strong peak. Require a broad
+        # interior patch before changing the normal card detector.
+        patch = small.point(lambda p: 255 if abs(p - peak) < 6 else 0)
+        interior = patch.filter(ImageFilter.MinFilter(7)).crop(
+            (3, 3, small.width - 3, small.height - 3)
+        )
+        if interior.histogram()[255] > pixels * .01:
+            return round(peak * .86), 205, 235
     return 205, 235
 
 
