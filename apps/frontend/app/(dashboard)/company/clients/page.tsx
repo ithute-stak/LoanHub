@@ -171,7 +171,7 @@ const CLIENT_STEPS = [
   {
     title: "Personal details",
     shortTitle: "Personal",
-    description: "Name, contact and login access",
+    description: "Name and contact details",
     icon: ContactRound,
   },
   {
@@ -201,7 +201,7 @@ const CLIENT_STEPS = [
   {
     title: "Documents, consent and review",
     shortTitle: "Review",
-    description: "Attach optional files and confirm consent",
+    description: "Documents, login access and consent",
     icon: ClipboardCheck,
   },
 ] as const;
@@ -819,9 +819,6 @@ export default function CompanyClientsPage() {
       if (clientForm.email && !String(clientForm.email).includes("@")) {
         errors.push("Enter a valid email address or leave the email field blank.");
       }
-      if (!existingBorrowerFound && String(clientForm.temporary_password ?? "").length < 10) {
-        errors.push("Create a temporary password with at least 10 characters.");
-      }
     }
 
     if (step === 1) {
@@ -897,6 +894,9 @@ export default function CompanyClientsPage() {
     }
 
     if (step === 5) {
+      if (!existingBorrowerFound && String(clientForm.temporary_password ?? "").trim().length < 10) {
+        errors.push("Create a temporary password with at least 10 characters.");
+      }
       if (registrationFiles.identity && !(identityType === "passport" ? passport : nationalId)) {
         errors.push("Enter the matching document number in Identity and address or remove the identity upload.");
       }
@@ -1591,7 +1591,7 @@ export default function CompanyClientsPage() {
                     <FormSection
                       icon={ContactRound}
                       title="Personal and contact details"
-                      description="Capture the borrower’s legal name, contact channels and secure account access."
+                      description="Finish in this tab. Other tabs and devices do not share this draft. Set the password for a new login in Step 6."
                     >
                       <div className="space-y-3">
                         <RegistrationIdScan
@@ -1634,16 +1634,6 @@ export default function CompanyClientsPage() {
                         </Field>
                         <Field label="Email" description="Optional, but recommended for statements and account recovery.">
                           <Input className="h-11" type="email" autoComplete="email" value={clientForm.email ?? ""} onChange={(event) => updateClient("email", event.target.value)} />
-                        </Field>
-                        <Field
-                          label={existingBorrowerFound ? "Existing login account" : "Temporary password"}
-                          required={!existingBorrowerFound}
-                          description={existingBorrowerFound ? "The existing LoanHub login will be linked; no replacement password is created." : "At least 10 characters. The borrower should change it after signing in."}
-                        >
-                          <div className="relative">
-                            <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                            <Input className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
-                          </div>
                         </Field>
                         <Field label="Date of birth" required>
                           <Input className="h-11" required type="date" value={clientForm.date_of_birth} onChange={(event) => updateClient("date_of_birth", event.target.value)} />
@@ -1960,6 +1950,23 @@ export default function CompanyClientsPage() {
                             );
                           })}
                         </fieldset>
+                      </FormSection>
+
+                      <FormSection
+                        icon={LockKeyhole}
+                        title="Login access"
+                        description="Check the login details before opening the account."
+                      >
+                          <Field
+                            label={existingBorrowerFound ? "Existing login account" : "Temporary password"}
+                            required={!existingBorrowerFound}
+                            description={existingBorrowerFound ? "The existing LoanHub login will be linked; no replacement password is created." : "At least 10 characters. The borrower should change it after signing in."}
+                          >
+                            <div className="relative">
+                              <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                              <Input className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
+                            </div>
+                          </Field>
                       </FormSection>
 
                       <FormSection
