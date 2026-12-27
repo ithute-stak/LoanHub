@@ -92,6 +92,9 @@ export default function RootLayout({children}: Readonly<{
               className="h-full antialiased"
         >
         <head>
+            {process.env.NEXT_PUBLIC_API_URL && (
+                <link rel="preconnect" href={process.env.NEXT_PUBLIC_API_URL} crossOrigin="anonymous" />
+            )}
             <script dangerouslySetInnerHTML={{__html: interfacePreferencesBootScript}} />
         </head>
         <body className="min-h-full flex flex-col">

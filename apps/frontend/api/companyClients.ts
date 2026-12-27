@@ -1,3 +1,6 @@
+import { getStoredJson, getStoredValue, StorageKeys } from "@/lib/storage";
+import { startDirectoryRequest } from "@/lib/directory-request";
+import type { AuthUser } from "@/types/auth";
 import { api } from "@/lib/api";
 import type {
   AssistedCompanyClientCreate,
@@ -310,4 +313,48 @@ export async function updateCompanyClientCaseEntryStatus(
   status: string,
 ): Promise<CompanyClientCaseEntry> {
   return (await api.patch<CompanyClientCaseEntry>(`/company-clients/${accountId}/case-entries/${entryId}`, { status })).data;
+}
+// One in-flight read per page load. Never persist borrower data. The API
+// authorizes the request and the authenticated page checks its scope again.
+function startRegisterRead() {
+  return startDirectoryRequest(signal => listCompanyClients({ limit: 1000 }, { signal }));
+}
+let startup: {
+  token: string;
+  scope: string;
+  expires: number;
+  request: ReturnType<typeof startRegisterRead>;
+} | undefined;
+
+export function warmClientRegister(token: string) {
+  const user = getStoredJson<AuthUser>(StorageKeys.authUser);
+  const company = getStoredValue(StorageKeys.activeCompanyId);
+  const role = getStoredValue(StorageKeys.activeRole);
+  if (!company || !role || !user?.id || !Array.isArray(user.memberships)) return;
+  const membership = user.memberships.find(m => m.is_active && m.company_id === company && m.role === role);
+  if (!membership || getStoredValue(StorageKeys.impersonation)) return;
+  startup?.request.cancel();
+  const request = startRegisterRead();
+  const entry = {
+    token, request, expires: Date.now() + 5000,
+    scope: JSON.stringify([user.id, company, membership.branch_id ?? null, role]),
+  };
+  startup = entry;
+  const discard = () => {
+    if (startup === entry) {
+      startup = undefined;
+      request.cancel();
+    }
+  };
+  void request.result.catch(discard);
+  window.setTimeout(discard, 5000);
+}
+
+export function readClientRegister(scope: string, refresh: boolean) {
+  const entry = startup;
+  startup = undefined;
+  if (entry && !refresh && entry.scope === scope && Date.now() < entry.expires &&
+      entry.token === getStoredValue(StorageKeys.accessToken)) return entry.request;
+  entry?.request.cancel();
+  return startRegisterRead();
 }

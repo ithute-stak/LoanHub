@@ -57,14 +57,13 @@ import {
   createInternalClientLoanRequest,
   getCompanyClientPortfolioInsights,
   getLoanNextOfKin,
-  listCompanyClients,
+  readClientRegister,
   openCompanyClientAccount,
   type RegistrationFiles,
   settleCompanyClientOpeningFee,
 } from "@/api/companyClients";
 import { listLoanProducts } from "@/api/loanProducts";
 import { calculateLoan } from "@/api/loans";
-import { startDirectoryRequest } from "@/lib/directory-request";
 import { api } from "@/lib/api";
 import { MicroLoanPreview } from "@/components/loans/micro-loan-preview";
 import { CompanyClientDirectoryWorkspace } from "@/components/clients/company-client-directory-workspace";
@@ -272,7 +271,7 @@ export default function CompanyClientsPage() {
   const [products, setProducts] = useState<LoanProduct[]>([]);
   const [directoryFailed, setDirectoryFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const pendingDirectory = useRef<ReturnType<typeof startDirectoryRequest> | null>(null);
+  const pendingDirectory = useRef<ReturnType<typeof readClientRegister> | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedScopeKey, setLoadedScopeKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -426,9 +425,7 @@ export default function CompanyClientsPage() {
 
     const directoryTask = (async () => {
       try {
-        const request = startDirectoryRequest((signal) =>
-          listCompanyClients({ limit: 1000 }, { refresh: forceRefresh, signal }),
-        );
+        const request = readClientRegister(scopeKey, forceRefresh);
         pendingDirectory.current = request;
         const rows = await request.result;
         if (sequence !== loadSequenceRef.current) return;
@@ -477,6 +474,7 @@ export default function CompanyClientsPage() {
 
   useEffect(() => {
     // A microtask avoids background-tab timer throttling and skips discarded mounts.
+    if (!activeCompanyId || !activeRole || !currentUserId) return;
     let active = true;
     queueMicrotask(() => { if (active) void load(); });
     return () => {
@@ -485,7 +483,7 @@ export default function CompanyClientsPage() {
       pendingDirectory.current?.cancel();
       pendingDirectory.current = null;
     };
-  }, [load]);
+  }, [activeCompanyId, activeRole, currentUserId, load]);
 
   useEffect(() => {
     const nationalId = String(clientForm.national_id ?? "").trim();
