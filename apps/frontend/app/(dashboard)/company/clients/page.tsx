@@ -447,16 +447,15 @@ export default function CompanyClientsPage() {
       }
     })();
 
-    // Give the directory priority over the four optional requests.
+    // The register is interactive before optional configuration is needed.
     await directoryTask;
     if (sequence !== loadSequenceRef.current || !loadedClientsRef.current) return;
     const enrichmentTask = (async () => {
-      const [branchesResult, productsResult, methodsResult, insightsResult] =
+      const [branchesResult, productsResult, methodsResult] =
         await Promise.allSettled([
           branchApi.getAll(),
           listLoanProducts(),
           expenseManagementApi.paymentMethods(),
-          getCompanyClientPortfolioInsights(14),
         ]);
       if (sequence !== loadSequenceRef.current) return;
       if (branchesResult.status === "fulfilled") {
@@ -466,11 +465,21 @@ export default function CompanyClientsPage() {
         setProducts(productsResult.value.filter((item) => item.is_active));
       }
       if (methodsResult.status === "fulfilled") setPaymentMethods(methodsResult.value);
-      if (insightsResult.status === "fulfilled") setPortfolioInsights(insightsResult.value);
     })();
 
     await enrichmentTask;
   }, [scopeKey]);
+
+  useEffect(() => {
+    // Only the expanded directory displays portfolio insights.
+    if (!directoryOpen || loadedScopeKey !== scopeKey || !clients.length) return;
+    let active = true;
+    void getCompanyClientPortfolioInsights(14).then(
+      result => { if (active) setPortfolioInsights(result); },
+      () => { if (active) setPortfolioInsights(null); },
+    );
+    return () => { active = false; };
+  }, [clients, directoryOpen, loadedScopeKey, scopeKey]);
 
   useEffect(() => {
     // A microtask avoids background-tab timer throttling and skips discarded mounts.
@@ -1320,7 +1329,7 @@ export default function CompanyClientsPage() {
                   <TableRow key={client.id}>
                     <TableCell><button type="button" onClick={() => setProfileClient(client)} className="text-left font-black text-primary hover:underline">{client.full_name}</button><p className="text-xs text-muted-foreground">{client.account_reference} · {client.phone}</p></TableCell>
                     <TableCell><p className="font-semibold">{titleCase(client.employment_status)}</p><p className="text-xs text-muted-foreground">{client.employer_name || "No employer recorded"}</p></TableCell>
-                    <TableCell><Link href={`/company/loans?borrower=${encodeURIComponent(client.borrower_id)}`} className="inline-block rounded text-left font-black text-primary underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" title={`View all loans for ${client.full_name}`}>{client.loan_count} loan{client.loan_count === 1 ? "" : "s"}<span className="sr-only"> — view loan history for {client.full_name}</span></Link><p className="text-xs text-muted-foreground">{formatMoney(client.outstanding_balance)} outstanding</p></TableCell>
+                    <TableCell><Link prefetch={false} href={`/company/loans?borrower=${encodeURIComponent(client.borrower_id)}`} className="inline-block rounded text-left font-black text-primary underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" title={`View all loans for ${client.full_name}`}>{client.loan_count} loan{client.loan_count === 1 ? "" : "s"}<span className="sr-only"> — view loan history for {client.full_name}</span></Link><p className="text-xs text-muted-foreground">{formatMoney(client.outstanding_balance)} outstanding</p></TableCell>
                     <TableCell>
                       <p className="font-semibold">{client.next_due_date ? formatDate(client.next_due_date) : "—"}</p>
                       <p className="text-xs text-muted-foreground">{client.next_due_amount !== null ? formatMoney(client.next_due_amount) : client.overdue_installment_count > 0 ? `${client.overdue_installment_count} overdue` : "No upcoming installment"}</p>
@@ -1333,9 +1342,9 @@ export default function CompanyClientsPage() {
                           <Button size="sm" variant="outline" onClick={() => startOpeningFeeSettlement(client)}><Banknote className="h-4 w-4" />Settle charge</Button>
                         ) : null}
                         <Button size="sm" variant="outline" onClick={() => setProfileClient(client)}><UserRound className="h-4 w-4" />Profile</Button>
-                        <Button size="sm" variant="outline" asChild><Link href={`/company/calls?borrower=${encodeURIComponent(client.borrower_id)}`}><Phone className="h-4 w-4" />Call</Link></Button>
-                        <Button size="sm" variant="outline" asChild><Link href={`/company/documents?client=${client.id}`}><FileText className="h-4 w-4" />Letters</Link></Button>
-                        <Button size="sm" variant="outline" asChild disabled={client.status !== "active"}><Link href={`/company/origination/new?borrower=${client.borrower_id}`}><BookOpenCheck className="h-4 w-4" />Full assessment</Link></Button>
+                        <Button size="sm" variant="outline" asChild><Link prefetch={false} href={`/company/calls?borrower=${encodeURIComponent(client.borrower_id)}`}><Phone className="h-4 w-4" />Call</Link></Button>
+                        <Button size="sm" variant="outline" asChild><Link prefetch={false} href={`/company/documents?client=${client.id}`}><FileText className="h-4 w-4" />Letters</Link></Button>
+                        <Button size="sm" variant="outline" asChild disabled={client.status !== "active"}><Link prefetch={false} href={`/company/origination/new?borrower=${client.borrower_id}`}><BookOpenCheck className="h-4 w-4" />Full assessment</Link></Button>
                         <Button size="sm" disabled={client.status !== "active"} onClick={() => startInternalLoan(client)}><Plus className="h-4 w-4" />Quick request</Button>
                       </div>
                     </TableCell>
