@@ -13,7 +13,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response, status
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from services import register_snapshot
+from pydantic import TypeAdapter, BaseModel, Field, ValidationError
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, load_only
@@ -737,6 +738,13 @@ def _client_query(db: Session, context: TenantContext):
     return query
 
 
+_register_adapter = TypeAdapter(list[CompanyClientRead])
+
+
+def _register_response(body: bytes):
+    return Response(content=body, media_type="application/json", headers={"Cache-Control": "private, no-store"})
+
+
 @router.get("", response_model=list[CompanyClientRead])
 def list_company_clients(
     search: str | None = Query(default=None, max_length=120),
@@ -808,6 +816,13 @@ def list_company_clients(
         due_within_days is not None,
         salary_due_within_days is not None,
     ))
+    ticket = None
+    if (not needs_summary_filter and not search and not status_filter
+            and branch_id is None and limit == 1000 and getattr(db, "info", {}).get("register_snapshot")):
+        branch = None if context.role.value in {"company_owner", "company_owner_copy", "company_admin"} else context.branch_id
+        ticket, body = register_snapshot.lookup(db, context, branch)
+        if body is not None:
+            return _register_response(body)
     ordered_query = query.order_by(CompanyBorrowerAccount.created_at.desc())
     accounts = (
         ordered_query.all()
@@ -856,6 +871,11 @@ def list_company_clients(
         if len(result) >= limit:
             break
 
+    if ticket is not None:
+        # _client_read has already validated each row as CompanyClientRead.
+        body = _register_adapter.dump_json(result, by_alias=True)
+        register_snapshot.remember(ticket, body)
+        return _register_response(body)
     return result
 
 

@@ -4,6 +4,7 @@ from decimal import Decimal
 from enum import Enum
 from uuid import UUID
 
+from starlette.requests import Request
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -39,7 +40,7 @@ engine = create_engine(
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # FastAPI dependency
-def get_db():
+def get_db(request: Request = None):
     db = SessionLocal()
     try:
         # LelefaPayGate operational configuration is database-owned. Refresh
@@ -47,6 +48,12 @@ def get_db():
         # changes become effective across workers without editing .env files.
         from services.lelefa_paygate_config_service import synchronize_runtime_settings
 
+        # Keep version checks and register reads on a single MVCC snapshot.
+        if (request is not None and request.method == "GET"
+                and request.url.path == "/api/v1/company-clients"
+                and db.get_bind().dialect.name == "postgresql"):
+            db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            db.info["register_snapshot"] = True
         synchronize_runtime_settings(db)
         yield db
     finally:
