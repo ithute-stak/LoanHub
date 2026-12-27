@@ -9,7 +9,7 @@ from datetime import date, datetime
 from threading import BoundedSemaphore
 
 from pypdf import PdfReader
-from PIL import Image, ImageFilter, ImageOps, ImageStat
+from PIL import Image, ImageFilter, ImageOps
 
 # Initialise JPEG and PPM codecs once per worker, before the first upload.
 Image.preinit()
@@ -161,15 +161,17 @@ def _page_image(data):
 def _fast_fields(image, *, orient=False):
     card = _card(image, region_only=True)
     w, h = card.size
-    box = (round(.495 * w), round(.26 * h), round(.88 * w), round(.344 * h))
     if orient:
-        # Deskew leaves two possible directions. The number is normally on
-        # lighter stock than the opposite portrait area. Use this only to
-        # order recognition, never to decide whether to trust a result.
-        left, top, right, bottom = box
-        opposite = (w - right, h - bottom, w - left, h - top)
-        if ImageStat.Stat(card.crop(opposite)).mean[0] > ImageStat.Stat(card.crop(box)).mean[0]:
+        # Deskew leaves two possible directions. Prefer the end with the
+        # printed heading. This only orders OCR, never validates the result.
+        left, top = round(.30 * w), round(.05 * h)
+        right, bottom = round(.76 * w), round(.20 * h)
+        heading = card.crop((left, top, right, bottom))
+        opposite = card.crop((w - right, h - bottom, w - left, h - top))
+        if sum(opposite.histogram()[:120]) > sum(heading.histogram()[:120]):
             card = card.transpose(Image.Transpose.ROTATE_180)
+    # Leave room below the digits for rounding during quarter turns.
+    box = (round(.495 * w), round(.26 * h), round(.88 * w), round((.36 if orient else .344) * h))
     # Keep the headings and six labels, skipping the portrait and issue metadata.
     text = card.crop((round(.285 * w), 0, w, round(.70 * h)))
     digits = card.crop(box)
