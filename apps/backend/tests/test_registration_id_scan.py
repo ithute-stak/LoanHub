@@ -182,3 +182,50 @@ def test_sharpen_only_soft_print():
     restored = reader._restore_edges(soft)
     assert restored.getpixel((15, 300)) < soft.getpixel((15, 300))
     assert restored.getpixel((16, 300)) > soft.getpixel((16, 300))
+
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_concurrent_text_blocks_require_matching_digits(monkeypatch, matches):
+    text = reader.Image.new("L", (600, 400), 255)
+    calls = []
+
+    def read(image, digits=False):
+        calls.append(image.height)
+        if digits:
+            return "123456789012" if matches else "123456789013"
+        if image is text:
+            return SAMPLE
+        if image.height == 248:
+            return SAMPLE.split("First Name")[0]
+        return "First Name" + SAMPLE.split("First Name")[1]
+
+    monkeypatch.setattr(reader, "_read", read)
+    result = reader._read_regions(text, text.crop((0, 0, 100, 40)), split_rows=True)
+    assert calls.count(40) == 1
+    assert 248 in calls and 152 in calls
+    if matches:
+        assert 400 not in calls
+        assert result == reader.fields(SAMPLE, "123456789012")
+    else:
+        assert result == {}
+
+
+@pytest.mark.parametrize("ink", [False, True])
+def test_no_text_cut_and_recovery_for_partial_blocks(monkeypatch, ink):
+    text = reader.Image.new("L", (600, 400), 255)
+    if ink:
+        text.putpixel((100, 248), 0)
+    calls = []
+
+    def read(image, digits=False):
+        if digits:
+            return "123456789012"
+        calls.append(image.height)
+        return SAMPLE if image is text else ""
+
+    monkeypatch.setattr(reader, "_read", read)
+    result = reader._read_regions(text, text.crop((0, 0, 100, 40)), split_rows=True)
+    assert result == reader.fields(SAMPLE, "123456789012")
+    assert calls[-1] == 400
+    assert len(calls) == (1 if ink else 3)

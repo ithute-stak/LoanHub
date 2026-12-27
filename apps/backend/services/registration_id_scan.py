@@ -1,5 +1,6 @@
 """Ephemeral OCR of a Lesotho national ID front. Never store the image or OCR transcript."""
 import io
+import logging
 import math
 import os
 import re
@@ -7,6 +8,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from threading import BoundedSemaphore
+from time import perf_counter
 
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
@@ -18,7 +20,7 @@ slots = BoundedSemaphore(1)
 
 def _card(image, *, region_only=False):
     w, h = image.size
-    small = image.resize((w // 8, h // 8))
+    small = image.resize((w // 8, h // 8), reducing_gap=2.0 if region_only else None)
     for threshold in (205, 235):
         mask = small.point(lambda p: 255 if p < threshold else 0).filter(
             ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
@@ -178,6 +180,30 @@ def _restore_edges(card):
     return card
 
 
+def _read_regions(text, digits, *, split_rows):
+    # The blank gutter between surname and first name lets both blocks run
+    # concurrently. Keep the original layout when ink crosses that gutter.
+    split = round(text.height * .62)
+    pad = max(2, round(text.height * .007))
+    parallel = split_rows and text.height >= 200 and (
+        text.crop((0, split - pad, text.width, split + pad)).getextrema()[0] >= 128
+    )
+    with ThreadPoolExecutor(max_workers=2 if parallel else 1) as pool:
+        number = pool.submit(_read, digits, True)
+        if parallel:
+            upper = pool.submit(_read, text.crop((0, 0, text.width, split)))
+            lower = _read(text.crop((0, split, text.width, text.height)))
+            transcript = upper.result() + "\n" + lower
+        else:
+            transcript = _read(text)
+        digits_read = "".join(number.result().split())
+    result = fields(transcript, digits_read)
+    if parallel and len(result) != 6:
+        # Retry the original layout with the independent digit check intact.
+        result = fields(_read(text), digits_read)
+    return result
+
+
 def _fast_fields(image, *, orient=False):
     card = _card(image, region_only=True)
     w, h = card.size
@@ -200,10 +226,7 @@ def _fast_fields(image, *, orient=False):
         text = text.resize((round(text.width * .95), round(text.height * .95)),
                            Image.Resampling.BICUBIC)
     digits = card.crop(box)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        number = pool.submit(_read, digits, True)
-        transcript = _read(text)
-        return fields(transcript, "".join(number.result().split()))
+    return _read_regions(text, digits, split_rows=orient)
 
 
 def _prepare(data, formats):
@@ -216,6 +239,7 @@ def _prepare(data, formats):
 
 
 def scan(data):
+    started = perf_counter()
     pdf = data.startswith(b"%PDF-")
     if pdf:
         try:
@@ -225,10 +249,17 @@ def scan(data):
             image = None
     else:
         image = _normalize_light(_prepare(data, ["JPEG", "PNG"]))
+    prepared = perf_counter()
     if image is not None:
         try:
             result = _fast_fields(image) if pdf else _fast_fields(image, orient=True)
             if len(result) == 6:
+                finished = perf_counter()
+                if finished - started >= 1:
+                    logging.getLogger(__name__).info(
+                        "Slow ID preview prepare_ms=%d recognition_ms=%d",
+                        (prepared - started) * 1000, (finished - prepared) * 1000,
+                    )
                 return result
         except (ValueError, OSError, subprocess.SubprocessError):
             pass
