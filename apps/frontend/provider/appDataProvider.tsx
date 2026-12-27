@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import {
     createContext,
     useCallback,
@@ -257,6 +258,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     const dispatch = useAppDispatch();
     const { activeCompanyId, activeMembership } = useTenant();
     const user = useAppSelector((state) => state.auth.user);
+    const registerRoute = usePathname() === "/company/clients";
     const authInitialized = useAppSelector((state) => state.auth.initialized);
 
     const {
@@ -615,7 +617,12 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         const onDatabaseCommit = (event: Event) => {
             const detail = (event as CustomEvent<DbCommitBatchDetail>).detail;
             const resources = resourcesForCommitBatch(detail);
+            // A first socket connection is a synthetic wildcard, not a data edit.
+            // Keep the gate and billing fresh without loading every workspace.
+            const registerStartup = window.location.pathname === "/company/clients" &&
+                detail?.events?.length === 1 && detail.events[0].action === "initial_socket_catchup";
             for (const resource of resources) {
+                if (registerStartup && resource !== "companies" && resource !== "billing") continue;
                 pendingResources.add(resource);
             }
 
@@ -700,6 +707,27 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         if (loadedScopeRef.current === scope) {
             return;
         }
+        // Direct register visits need the company gate and billing. Load the
+        // other datasets on navigation, retaining the full path for scope changes.
+        const registerScope = "register:" + scope;
+        if (registerRoute && isCompanyRole(user.role) &&
+            (loadedScopeRef.current === null || loadedScopeRef.current === registerScope)) {
+            if (loadedScopeRef.current === registerScope) return;
+            loadedScopeRef.current = registerScope;
+            let cancelled = false;
+            let requested = false;
+            queueMicrotask(() => {
+                if (cancelled) return;
+                requested = true;
+                setLoanOffers([]);
+                setSelectedMarketplaceRequest(null);
+                void Promise.allSettled([dispatch(fetchCompanies()).unwrap(), loadBilling()]);
+            });
+            return () => {
+                cancelled = true;
+                if (!requested && loadedScopeRef.current === registerScope) loadedScopeRef.current = null;
+            };
+        }
         loadedScopeRef.current = scope;
         let started = false;
         const timer = window.setTimeout(() => {
@@ -716,7 +744,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
                 loadedScopeRef.current = null;
             }
         };
-    }, [activeCompanyId, activeMembership?.role, activeMembership?.branch_id, authInitialized, loadAllData, user]);
+    }, [activeCompanyId, activeMembership?.role, activeMembership?.branch_id, authInitialized, dispatch, loadAllData, loadBilling, registerRoute, user]);
 
     const companyMap = useMemo(
         () => new Map(companies.map((company) => [company.id, company])),
