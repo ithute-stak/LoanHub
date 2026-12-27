@@ -156,3 +156,29 @@ def test_partial_image_preview_reuses_prepared_image(monkeypatch):
     monkeypatch.setattr(reader, "_fast_fields", lambda *a, **kw: {"national_id": "123456789012"})
     monkeypatch.setattr(reader, "_full_fields", lambda gray: {"reused": gray is image})
     assert reader.scan(b"fixture") == {"reused": True}
+
+
+def test_dim_paper_is_separated_from_card():
+    from PIL import Image, ImageDraw
+
+    page = Image.new("L", (1200, 1600), 165)
+    ImageDraw.Draw(page).rectangle((120, 480, 1079, 1079), fill=90)
+    page.putpixel((0, 0), 255)
+    corrected = reader._normalize_light(page)
+    card = reader._card(corrected, region_only=True)
+    assert 940 <= card.width <= 1000 and 580 <= card.height <= 640
+    assert reader._normalize_light(corrected) is corrected
+
+
+def test_sharpen_only_soft_print():
+    from PIL import Image, ImageDraw, ImageFilter
+
+    card = Image.new("L", (960, 600), 225)
+    draw = ImageDraw.Draw(card)
+    for x in range(0, card.width, 32):
+        draw.rectangle((x, 0, x + 15, 599), fill=30)
+    assert reader._restore_edges(card) is card
+    soft = card.filter(ImageFilter.GaussianBlur(1))
+    restored = reader._restore_edges(soft)
+    assert restored.getpixel((15, 300)) < soft.getpixel((15, 300))
+    assert restored.getpixel((16, 300)) > soft.getpixel((16, 300))
