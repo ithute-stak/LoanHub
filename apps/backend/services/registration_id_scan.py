@@ -158,49 +158,68 @@ def _page_image(data):
         return gray.resize(size, Image.Resampling.BILINEAR)
 
 
-def _fast_fields(image):
+def _fast_fields(image, *, orient=False):
     card = _card(image, region_only=True)
     w, h = card.size
+    if orient:
+        # Deskew leaves two possible directions. Prefer the end with the
+        # printed heading. This only orders OCR, never validates the result.
+        left, top = round(.30 * w), round(.05 * h)
+        right, bottom = round(.76 * w), round(.20 * h)
+        heading = card.crop((left, top, right, bottom))
+        opposite = card.crop((w - right, h - bottom, w - left, h - top))
+        if sum(opposite.histogram()[:120]) > sum(heading.histogram()[:120]):
+            card = card.transpose(Image.Transpose.ROTATE_180)
+    # Leave room below the digits for rounding during quarter turns.
+    box = (round(.495 * w), round(.26 * h), round(.88 * w), round((.36 if orient else .344) * h))
     # Keep the headings and six labels, skipping the portrait and issue metadata.
     text = card.crop((round(.285 * w), 0, w, round(.70 * h)))
-    digits = card.crop((round(.495 * w), round(.26 * h), round(.88 * w), round(.344 * h)))
+    digits = card.crop(box)
     with ThreadPoolExecutor(max_workers=1) as pool:
         number = pool.submit(_read, digits, True)
         transcript = _read(text)
         return fields(transcript, "".join(number.result().split()))
 
 
+def _prepare(data, formats):
+    with Image.open(io.BytesIO(data), formats=formats) as source:
+        if min(source.size) < 220 or source.width * source.height > 24000000:
+            raise ValueError
+        source.thumbnail((3600, 3600))
+        ImageOps.exif_transpose(source, in_place=True)
+        return source.convert("L")
+
+
 def scan(data):
-    if data.startswith(b"%PDF-"):
+    pdf = data.startswith(b"%PDF-")
+    if pdf:
         try:
             image = _page_image(data)
         except Exception:
             # Unsupported PDF structures are handled by the bounded renderer below.
             image = None
-        if image is not None:
-            try:
-                result = _fast_fields(image)
-                if len(result) == 6:
-                    return result
-            except (ValueError, OSError, subprocess.SubprocessError):
-                pass
-    return _render_scan(data)
+    else:
+        image = _prepare(data, ["JPEG", "PNG"])
+    if image is not None:
+        try:
+            result = _fast_fields(image) if pdf else _fast_fields(image, orient=True)
+            if len(result) == 6:
+                return result
+        except (ValueError, OSError, subprocess.SubprocessError):
+            pass
+    return _render_scan(data) if pdf else _full_fields(image)
 
 
 def _render_scan(data):
-    if data.startswith(b"%PDF-"):
-        data = subprocess.run(
-            ["pdftoppm", "-singlefile", "-scale-to", "3600", "-gray", "-"],
-            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=8,
-        ).stdout
-        formats = ["PPM"]
-    else:
-        formats = ["JPEG", "PNG"]
-    with Image.open(io.BytesIO(data), formats=formats) as source:
-        if min(source.size) < 220 or source.width * source.height > 24000000:
-            raise ValueError
-        source.thumbnail((3600, 3600))
-        card = _card(ImageOps.exif_transpose(source).convert("L"))
+    page = subprocess.run(
+        ["pdftoppm", "-singlefile", "-scale-to", "3600", "-gray", "-"],
+        input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True, timeout=8,
+    ).stdout
+    return _full_fields(_prepare(page, ["PPM"]))
+
+
+def _full_fields(image):
+    card = _card(image)
     for front in (card, card.transpose(Image.Transpose.ROTATE_180)):
         transcript = _read(front)
         if not re.search(r"\bID Number\s+\d{12}\b", " ".join(transcript.split()), re.I):
