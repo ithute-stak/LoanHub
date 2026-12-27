@@ -19,6 +19,7 @@ import {
     markChatConversationRead,
 } from "@/api/chat";
 import { useRealtime } from "@/provider/realtimeProvider";
+import { afterRegisterPaint } from "@/lib/register-startup";
 import { useTenant } from "@/provider/tenantProvider";
 import { useAppSelector } from "@/store/hooks";
 import { isCompanyRole } from "@/types/auth";
@@ -224,7 +225,7 @@ export function ChatProvider({
             return () => window.clearTimeout(resetTimer);
         }
 
-        const initialTimer = window.setTimeout(refreshSilently, 0);
+        const cancelInitial = afterRegisterPaint(refreshSilently);
 
         const interval = window.setInterval(() => {
             if (document.visibilityState === "visible") {
@@ -239,7 +240,7 @@ export function ChatProvider({
         window.addEventListener("focus", handleFocus);
 
         return () => {
-            window.clearTimeout(initialTimer);
+            cancelInitial();
             window.clearInterval(interval);
             window.removeEventListener(
                 "focus",

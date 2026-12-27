@@ -64,6 +64,7 @@ import {
 } from "@/api/companyClients";
 import { listLoanProducts } from "@/api/loanProducts";
 import { calculateLoan } from "@/api/loans";
+import { registerPainted } from "@/lib/register-startup";
 import { api } from "@/lib/api";
 import { MicroLoanPreview } from "@/components/loans/micro-loan-preview";
 import { CompanyClientDirectoryWorkspace } from "@/components/clients/company-client-directory-workspace";
@@ -469,6 +470,10 @@ export default function CompanyClientsPage() {
 
     await enrichmentTask;
   }, [scopeKey]);
+
+  useEffect(() => {
+    if (!loading && loadedScopeKey === scopeKey) registerPainted();
+  }, [loading, loadedScopeKey, scopeKey]);
 
   useEffect(() => {
     // Only the expanded directory displays portfolio insights.

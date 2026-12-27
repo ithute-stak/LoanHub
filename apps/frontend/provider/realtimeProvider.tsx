@@ -18,6 +18,7 @@ import { resolveApiBaseUrl } from "@/lib/api";
 import { createUuid } from "@/lib/uuid";
 import { beginRealtimeCatchupWindow, DB_COMMIT_EVENT_NAME, isLocalMutationRequest } from "@/lib/realtime-commit";
 import { cacheTagsForResources, resourcesForCommitBatch, shouldRefreshRouteForCommit } from "@/lib/realtime-resources";
+import { isCompanyRole } from "@/types/auth";
 import { useTenant } from "@/provider/tenantProvider";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { cacheScopeInvalidated, cacheTagsInvalidated } from "@/store/features/slices/httpCacheSlice";
@@ -162,7 +163,8 @@ export function RealtimeProvider({
         if (
             !authInitialized ||
             !userId ||
-            !accessToken
+            !accessToken ||
+            (isCompanyRole(userRole) && !activeCompanyId)
         ) {
             disposedRef.current = true;
             closeCurrentSocket();
@@ -494,6 +496,7 @@ export function RealtimeProvider({
         closeCurrentSocket,
         dispatch,
         userId,
+        userRole,
         activeMembership?.branch_id,
         router,
     ]);
