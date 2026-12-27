@@ -19,6 +19,8 @@ import {
     markAllNotificationsRead,
     markNotificationRead,
 } from "@/api/notifications";
+import { afterRegisterPaint } from "@/lib/register-startup";
+import { isCompanyRole } from "@/types/auth";
 import { useTenant } from "@/provider/tenantProvider";
 import { useRealtime } from "@/provider/realtimeProvider";
 import { useAppSelector } from "@/store/hooks";
@@ -270,11 +272,12 @@ export function NotificationProvider({
             return;
         }
 
-        const timer = window.setTimeout(() => void refresh(), 0);
-        return () => window.clearTimeout(timer);
+        if (user && isCompanyRole(user.role) && !activeCompanyId) return;
+        return afterRegisterPaint(() => void refresh());
     }, [
         activeCompanyId,
         authInitialized,
+        user,
         refresh,
     ]);
 

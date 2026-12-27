@@ -721,7 +721,10 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
                 requested = true;
                 setLoanOffers([]);
                 setSelectedMarketplaceRequest(null);
-                void Promise.allSettled([dispatch(fetchCompanies()).unwrap(), loadBilling()]);
+                // Keep approval on the critical path. Begin billing once the gate resolves.
+                void dispatch(fetchCompanies()).then(() => {
+                    if (!cancelled) void loadBilling();
+                });
             });
             return () => {
                 cancelled = true;
