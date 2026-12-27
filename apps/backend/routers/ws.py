@@ -8,6 +8,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session, selectinload
+from starlette.concurrency import run_in_threadpool
 
 from core.websocket_manager import manager
 from core.access_control import PLATFORM_ROLES
@@ -62,14 +63,60 @@ def _chat_contact_ids(db: Session, user_id: UUID) -> list[UUID]:
     ]
 
 
-async def _broadcast_presence(db: Session, user_id: UUID, online: bool, at: datetime) -> None:
+def _load_socket_user(db: Session, user_id: UUID):
+    # Detach the eagerly loaded memberships before waiting for any socket I/O.
+    try:
+        return (
+            db.query(User)
+            .options(selectinload(User.company_staff))
+            .filter(User.id == user_id)
+            .first()
+        )
+    finally:
+        db.close()
+
+
+def _typing_recipients(user_id: UUID, conversation_id: UUID) -> list[UUID]:
+    with SessionLocal() as db:
+        membership = db.query(ChatParticipant.id).filter(
+            ChatParticipant.conversation_id == conversation_id,
+            ChatParticipant.user_id == user_id,
+            ChatParticipant.is_active.is_(True),
+        ).first()
+        if not membership:
+            return []
+        return [item[0] for item in db.query(ChatParticipant.user_id).filter(
+            ChatParticipant.conversation_id == conversation_id,
+            ChatParticipant.user_id != user_id,
+            ChatParticipant.is_active.is_(True),
+        ).all()]
+
+
+def _record_presence(user_id: UUID, at: datetime) -> list[UUID]:
+    with SessionLocal() as db:
+        # A reconnect can finish before the previous disconnect.
+        user = db.query(User).filter(
+            User.id == user_id,
+            User.last_seen_at.is_(None) | (User.last_seen_at <= at),
+        ).with_for_update().first()
+        if not user:
+            return []
+        user.last_seen_at = at
+        db.commit()
+        return _chat_contact_ids(db, user_id)
+
+
+async def _broadcast_presence(user_id: UUID, online: bool, at: datetime) -> None:
+    recipients = await run_in_threadpool(_record_presence, user_id, at)
+    if manager.is_user_online(str(user_id)) != online:
+        return
     payload = {
         'type': 'PRESENCE_CHANGED',
         'user_id': str(user_id),
         'is_online': online,
         'last_seen_at': at.isoformat(),
     }
-    for recipient_id in _chat_contact_ids(db, user_id):
+    for recipient_id in recipients:
         await manager.send_to_user(str(recipient_id), payload)
 
 
@@ -231,12 +278,7 @@ async def websocket_auth_endpoint(
         await _reject(websocket, 'WebSocket client mismatch')
         return
 
-    user = (
-        db.query(User)
-        .options(selectinload(User.company_staff))
-        .filter(User.id == user_id)
-        .first()
-    )
+    user = await run_in_threadpool(_load_socket_user, db, user_id)
     if not user or not user.is_active:
         await _reject(websocket, 'Account unavailable')
         return
@@ -268,12 +310,10 @@ async def websocket_auth_endpoint(
 
     connected_at = datetime.now(timezone.utc)
     first_connection = manager.user_connected(str(user.id))
-    if first_connection:
-        user.last_seen_at = connected_at
-        db.commit()
-        await _broadcast_presence(db, user.id, True, connected_at)
-
     try:
+        if first_connection:
+            await _broadcast_presence(user_id, True, connected_at)
+
         await websocket.send_json({
             'type': 'SOCKET_CONNECTED',
             'user_id': str(user.id),
@@ -297,18 +337,9 @@ async def websocket_auth_endpoint(
                 conversation_id = _uuid(str(event_data.get('conversation_id') or ''))
                 if not conversation_id:
                     continue
-                membership = db.query(ChatParticipant).filter(
-                    ChatParticipant.conversation_id == conversation_id,
-                    ChatParticipant.user_id == user.id,
-                    ChatParticipant.is_active.is_(True),
-                ).first()
-                if not membership:
+                recipient_ids = await run_in_threadpool(_typing_recipients, user_id, conversation_id)
+                if not recipient_ids:
                     continue
-                recipient_ids = [item[0] for item in db.query(ChatParticipant.user_id).filter(
-                    ChatParticipant.conversation_id == conversation_id,
-                    ChatParticipant.user_id != user.id,
-                    ChatParticipant.is_active.is_(True),
-                ).all()]
                 typing_payload = {
                     'type': 'CHAT_TYPING',
                     'conversation_id': str(conversation_id),
@@ -325,12 +356,4 @@ async def websocket_auth_endpoint(
         became_offline = manager.user_disconnected(str(user.id))
         if became_offline:
             seen_at = datetime.now(timezone.utc)
-            update_db = SessionLocal()
-            try:
-                stored_user = update_db.query(User).filter(User.id == user.id).first()
-                if stored_user:
-                    stored_user.last_seen_at = seen_at
-                    update_db.commit()
-                await _broadcast_presence(update_db, user.id, False, seen_at)
-            finally:
-                update_db.close()
+            await _broadcast_presence(user_id, False, seen_at)
