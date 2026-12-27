@@ -37,10 +37,12 @@ export type CompanyClientDirectoryParams = {
   limit?: number;
 };
 
-export async function listCompanyClients(params?: CompanyClientDirectoryParams, options?: { refresh?: boolean }): Promise<CompanyClient[]> {
+export async function listCompanyClients(params?: CompanyClientDirectoryParams, options?: { refresh?: boolean; signal?: AbortSignal }): Promise<CompanyClient[]> {
   return (await api.get<CompanyClient[]>("/company-clients", {
     params,
-    loanHubCache: options?.refresh ? { mode: "refresh" } : undefined,
+    signal: options?.signal,
+    // A cancelled directory request must never be reused by the next retry.
+    loanHubCache: options?.signal ? { mode: "no-store" } : options?.refresh ? { mode: "refresh" } : undefined,
   })).data;
 }
 

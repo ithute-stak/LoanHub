@@ -64,6 +64,7 @@ import {
 } from "@/api/companyClients";
 import { listLoanProducts } from "@/api/loanProducts";
 import { calculateLoan } from "@/api/loans";
+import { startDirectoryRequest } from "@/lib/directory-request";
 import { api } from "@/lib/api";
 import { MicroLoanPreview } from "@/components/loans/micro-loan-preview";
 import { CompanyClientDirectoryWorkspace } from "@/components/clients/company-client-directory-workspace";
@@ -269,6 +270,9 @@ export default function CompanyClientsPage() {
   const [clients, setClients] = useState<CompanyClient[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [products, setProducts] = useState<LoanProduct[]>([]);
+  const [directoryFailed, setDirectoryFailed] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const pendingDirectory = useRef<ReturnType<typeof startDirectoryRequest> | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedScopeKey, setLoadedScopeKey] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -415,11 +419,18 @@ export default function CompanyClientsPage() {
       setProducts([]);
       setPortfolioInsights(null);
     }
+    pendingDirectory.current?.cancel();
+    setDirectoryFailed(false);
+    setRefreshing(true);
     if (!loadedClientsRef.current) setLoading(true);
 
     const directoryTask = (async () => {
       try {
-        const rows = await listCompanyClients({ limit: 1000 }, { refresh: forceRefresh });
+        const request = startDirectoryRequest((signal) =>
+          listCompanyClients({ limit: 1000 }, { refresh: forceRefresh, signal }),
+        );
+        pendingDirectory.current = request;
+        const rows = await request.result;
         if (sequence !== loadSequenceRef.current) return;
         setClients(rows);
         loadedClientsRef.current = true;
@@ -427,14 +438,21 @@ export default function CompanyClientsPage() {
       } catch (error: unknown) {
         if (sequence === loadSequenceRef.current) {
           setLoadedScopeKey(scopeKey);
+          setDirectoryFailed(true);
           toast.error(getErrorMessage(error, "Company clients could not be loaded."));
         }
       } finally {
-        if (sequence === loadSequenceRef.current) setLoading(false);
+        if (sequence === loadSequenceRef.current) {
+          pendingDirectory.current = null;
+          setRefreshing(false);
+          setLoading(false);
+        }
       }
     })();
 
-    // Loading additional configuration and insights must not delay the directory.
+    // Give the directory priority over the four optional requests.
+    await directoryTask;
+    if (sequence !== loadSequenceRef.current || !loadedClientsRef.current) return;
     const enrichmentTask = (async () => {
       const [branchesResult, productsResult, methodsResult, insightsResult] =
         await Promise.allSettled([
@@ -454,14 +472,18 @@ export default function CompanyClientsPage() {
       if (insightsResult.status === "fulfilled") setPortfolioInsights(insightsResult.value);
     })();
 
-    await Promise.all([directoryTask, enrichmentTask]);
+    await enrichmentTask;
   }, [scopeKey]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 0);
+    // A microtask avoids background-tab timer throttling and skips discarded mounts.
+    let active = true;
+    queueMicrotask(() => { if (active) void load(); });
     return () => {
-      window.clearTimeout(timer);
+      active = false;
       loadSequenceRef.current += 1;
+      pendingDirectory.current?.cancel();
+      pendingDirectory.current = null;
     };
   }, [load]);
 
@@ -1164,7 +1186,21 @@ export default function CompanyClientsPage() {
       : client));
   }
 
-  if (loading || loadedScopeKey !== scopeKey) return <PageLoader rows={7} />;
+  if (loading || loadedScopeKey !== scopeKey) return (
+    <div aria-busy="true">
+      <div className="flex items-center justify-between gap-3">
+        <span role="status">Loading clients…</span>
+        <Button variant="outline" onClick={() => void load(true)}>Retry</Button>
+      </div>
+      <PageLoader rows={7} />
+    </div>
+  );
+  if (directoryFailed && !loadedClientsRef.current) return (
+    <div role="alert" className="space-y-3 p-6">
+      <p>Could not load the client register. Check your connection and try again.</p>
+      <Button onClick={() => void load(true)}>Retry</Button>
+    </div>
+  );
 
   return (
     <div className="loanhub-page space-y-6">
@@ -1177,7 +1213,8 @@ export default function CompanyClientsPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => void load(true)}><RefreshCcw className="h-4 w-4" />Refresh</Button>
+          {directoryFailed && <span role="alert">Refresh failed. Showing the previous list.</span>}
+          <Button variant="outline" disabled={refreshing} onClick={() => void load(true)}><RefreshCcw className="h-4 w-4" />{refreshing ? "Refreshing…" : "Refresh"}</Button>
           <Button variant="outline" asChild><Link href="/company/marketplace?workspace=applications"><BookOpenCheck className="h-4 w-4" />Process applications</Link></Button>
           <Button onClick={() => { resetClientDialog(); setClientDialog(true); }}><UserRoundPlus className="h-4 w-4" />Open borrower account</Button>
         </div>
