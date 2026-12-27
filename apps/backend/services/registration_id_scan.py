@@ -1,16 +1,20 @@
 """Ephemeral OCR of a Lesotho national ID front. Never store the image or OCR transcript."""
 import io
+import math
+import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from threading import BoundedSemaphore
 
+from pypdf import PdfReader
 from PIL import Image, ImageFilter, ImageOps
 
 slots = BoundedSemaphore(1)
 
 
-def _card(image):
+def _card(image, *, region_only=False):
     w, h = image.size
     small = image.resize((w // 8, h // 8))
     for threshold in (205, 235):
@@ -30,8 +34,23 @@ def _card(image):
     x, y, r, b = [v * 8 for v in mask.rotate(angle, expand=True).getbbox()]
     if min(r - x, b - y) < 220:
         raise ValueError
-    card = image.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC,
-                        fillcolor=255).crop((x, y, r, b))
+    if region_only:
+        # Map just the detected rectangle back into the source page.
+        a = math.radians(angle)
+        cos, sin = math.cos(a), math.sin(a)
+        # The expanded page has the original parity on each axis.
+        def center(length, other):
+            span = length * abs(cos) + other * abs(sin)
+            return length / 2 + math.ceil((span - length) / 2 - 1e-9)
+
+        dx, dy = x - center(w, h), y - center(h, w)
+        matrix = (cos, -sin, w / 2 + cos * dx - sin * dy,
+                  sin, cos, h / 2 + sin * dx + cos * dy)
+        card = image.transform((r - x, b - y), Image.Transform.AFFINE, matrix,
+                               resample=Image.Resampling.BICUBIC, fillcolor=255)
+    else:
+        card = image.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC,
+                            fillcolor=255).crop((x, y, r, b))
     if card.height > card.width:
         card = card.transpose(Image.Transpose.ROTATE_90)
     card.thumbnail((1900, 1300))
@@ -40,12 +59,12 @@ def _card(image):
 
 def _read(image, digits=False):
     buf = io.BytesIO()
-    image.save(buf, "PNG")
+    image.save(buf, "PPM")
     options = ["7", "-c", "tessedit_char_whitelist=0123456789"] if digits else ["11"]
     return subprocess.run(
         ["tesseract", "stdin", "stdout", "--psm", *options],
         input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        check=True, timeout=6,
+        check=True, timeout=6, env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
     ).stdout.decode("utf8", "replace").strip()
 
 
@@ -78,7 +97,90 @@ def fields(transcript, number):
     return result
 
 
+def _page_image(data):
+    """Accept only plain single-image scans. Render overlays, masks and crops normally."""
+    if len(data) > 5 * 1024 * 1024 or b"/ObjStm" in data:
+        return None
+    reader = PdfReader(io.BytesIO(data), strict=True)
+    if reader.is_encrypted or "/OCProperties" in reader.root_object:
+        return None
+    tree = reader.root_object["/Pages"]
+    if tree.get("/Count") != 1 or len(tree["/Kids"]) != 1 or tree["/Kids"][0].get_object().get("/Type") != "/Page":
+        return None
+    page = reader.pages[0]
+    if page.rotation or any(k in page for k in (
+        "/Annots", "/Group", "/UserUnit", "/SMask", "/CropBox", "/TrimBox",
+    )):
+        return None
+    width, height = map(float, (page.mediabox.width, page.mediabox.height))
+    if not (0 < width <= 14400 and 0 < height <= 14400) or any(page.mediabox.lower_left):
+        return None
+    resources = page["/Resources"]
+    if set(resources) - {"/XObject", "/ProcSet"} or len(resources["/XObject"]) != 1:
+        return None
+    content = page["/Contents"]
+    if not isinstance(content, dict) or "/Filter" in content or len(content.get_data()) > 1024:
+        return None
+    ops = page.get_contents().operations
+    if not ops or ops[0] != ([], b"q") or ops[-1] != ([], b"Q"):
+        return None
+    inner = ops[1:-1]
+    if inner and inner[0] == ([1, 0, 0, 1, 0, 0], b"cm"):
+        inner = inner[1:]
+    if (len(inner) != 2 or inner[0] != ([width, 0, 0, height, 0, 0], b"cm")
+            or inner[1][1] != b"Do" or len(inner[1][0]) != 1):
+        return None
+    obj = resources["/XObject"][inner[1][0][0]]
+    if (obj.get("/Subtype") != "/Image" or obj.get("/BitsPerComponent") != 8
+            or obj.get("/ColorSpace") not in ("/DeviceRGB", "/DeviceGray")
+            or set(obj) - {"/Type", "/Subtype", "/Width", "/Height", "/ColorSpace",
+                           "/BitsPerComponent", "/Filter", "/Length"}
+            or obj.get("/Filter") not in ("/DCTDecode", ["/DCTDecode"], ["/FlateDecode", "/DCTDecode"])):
+        return None
+    with Image.open(io.BytesIO(obj.get_data()), formats=["JPEG"]) as im:
+        if (im.mode != ("RGB" if obj["/ColorSpace"] == "/DeviceRGB" else "L")
+                or im.size != (obj["/Width"], obj["/Height"]) or im.width * im.height > 40000000
+                or min(im.size) < 220 or abs(im.width / im.height * height / width - 1) > .01):
+            return None
+        scale = 3600 / max(width, height)
+        size = (math.ceil(width * scale), math.ceil(height * scale))
+        if min(size) < 220:
+            return None
+        im.draft("L", tuple(int(v * .9) for v in size))
+        gray = im if im.mode == "L" else im.convert("L")
+        return gray.resize(size, Image.Resampling.BILINEAR)
+
+
+def _fast_fields(image):
+    card = _card(image, region_only=True)
+    w, h = card.size
+    # Keep the headings and six labels, skipping the portrait and issue metadata.
+    text = card.crop((round(.285 * w), 0, w, round(.70 * h)))
+    digits = card.crop((round(.495 * w), round(.26 * h), round(.88 * w), round(.344 * h)))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        number = pool.submit(_read, digits, True)
+        transcript = _read(text)
+        return fields(transcript, "".join(number.result().split()))
+
+
 def scan(data):
+    if data.startswith(b"%PDF-"):
+        try:
+            image = _page_image(data)
+        except Exception:
+            # Unsupported PDF structures are handled by the bounded renderer below.
+            image = None
+        if image is not None:
+            try:
+                result = _fast_fields(image)
+                if len(result) == 6:
+                    return result
+            except (ValueError, OSError, subprocess.SubprocessError):
+                pass
+    return _render_scan(data)
+
+
+def _render_scan(data):
     if data.startswith(b"%PDF-"):
         data = subprocess.run(
             ["pdftoppm", "-singlefile", "-scale-to", "3600", "-gray", "-"],
