@@ -262,6 +262,11 @@ function withinWindow(value: string | null | undefined, windowValue: string): bo
   return days >= 0 && days <= windowDays;
 }
 
+function clientPaydaySchedule(client: CompanyClient, count: number): string[] {
+  const fallbackDay = client.income_day ?? (client.salary_date && /^\d{1,2}$/.test(client.salary_date) ? Number(client.salary_date) : null);
+  return generatePaydayInstallmentDueDates(client.next_salary_pay_date, fallbackDay, count);
+}
+
 export default function CompanyClientsPage() {
   const router = useRouter();
   const { activeCompanyId, activeBranchId, activeRole } = useTenant();
@@ -417,6 +422,7 @@ export default function CompanyClientsPage() {
       setClients([]);
       setBranches([]);
       setProducts([]);
+      setLoanDialog(false);
       setPortfolioInsights(null);
     }
     pendingDirectory.current?.cancel();
@@ -452,18 +458,14 @@ export default function CompanyClientsPage() {
     await directoryTask;
     if (sequence !== loadSequenceRef.current || !loadedClientsRef.current) return;
     const enrichmentTask = (async () => {
-      const [branchesResult, productsResult, methodsResult] =
+      const [branchesResult, methodsResult] =
         await Promise.allSettled([
           branchApi.getAll(),
-          listLoanProducts(),
           expenseManagementApi.paymentMethods(),
         ]);
       if (sequence !== loadSequenceRef.current) return;
       if (branchesResult.status === "fulfilled") {
         setBranches(branchesResult.value.data.filter((item) => item.is_active));
-      }
-      if (productsResult.status === "fulfilled") {
-        setProducts(productsResult.value.filter((item) => item.is_active));
       }
       if (methodsResult.status === "fulfilled") setPaymentMethods(methodsResult.value);
     })();
@@ -1062,23 +1064,47 @@ export default function CompanyClientsPage() {
     }
   }
 
-  function clientPaydaySchedule(client: CompanyClient, count: number): string[] {
-    const fallbackDay = client.income_day ?? (client.salary_date && /^\d{1,2}$/.test(client.salary_date) ? Number(client.salary_date) : null);
-    return generatePaydayInstallmentDueDates(client.next_salary_pay_date, fallbackDay, count);
-  }
+
+  const [productsLoading, setProductsLoading] = useState(false);
+  const [productsFailed, setProductsFailed] = useState(false);
+
+  useEffect(() => {
+    if (!loanDialog || !selectedClient || loadedScopeKey !== scopeKey) return;
+    let active = true;
+    void listLoanProducts().then(rows => {
+      if (!active) return;
+      const available = rows.filter(item => item.is_active);
+      setProducts(available);
+      const product = available[0];
+      if (product) setLoanForm(current => ({
+        ...current,
+        product_id: product.id,
+        requested_amount: Number(product.min_amount),
+        term_count: product.min_term_months ?? 3,
+        installment_due_dates: clientPaydaySchedule(selectedClient, product.min_term_months ?? 3),
+      }));
+    }).catch(() => {
+      if (active) setProductsFailed(true);
+    }).finally(() => {
+      if (active) setProductsLoading(false);
+    });
+    return () => { active = false; };
+  }, [loanDialog, selectedClient, loadedScopeKey, scopeKey]);
 
   function startInternalLoan(client: CompanyClient) {
     setQuickKin(null);
     setLoanFiles(null);
-    const defaultProduct = products[0] ?? null;
+    setProducts([]);
+    setProductsLoading(true);
+    setProductsFailed(false);
     setSelectedClient(client);
     setLoanForm({
       ...emptyLoan,
       branch_id: client.branch_id,
-      product_id: defaultProduct?.id ?? null,
-      requested_amount: defaultProduct ? Number(defaultProduct.min_amount) : 0,
-      term_count: defaultProduct?.min_term_months ?? 3,
-      installment_due_dates: clientPaydaySchedule(client, defaultProduct?.min_term_months ?? 3),
+      product_id: null,
+      requested_amount: 0,
+      term_count: 3,
+      installment_due_dates: clientPaydaySchedule(client, 3),
     });
     setCalculation(null);
     setLoanDialog(true);
@@ -2025,7 +2051,11 @@ export default function CompanyClientsPage() {
         contentClassName="sm:max-w-3xl"
       >
         <form onSubmit={submitInternalLoan} className="space-y-6 p-6 sm:p-8">
-          {products.length === 0 ? (
+          {productsLoading ? (
+            <p role="status">Loading loan products…</p>
+          ) : productsFailed ? (
+            <p role="alert">Loan products could not be loaded. Close and reopen Quick request to retry.</p>
+          ) : products.length === 0 ? (
             <div className="rounded-3xl border border-amber-500/30 bg-amber-500/10 p-5">
               <p className="font-black">A loan product is required</p>
               <p className="mt-1 text-sm text-muted-foreground">A company owner or administrator must create an active product before this request can be submitted.</p>
