@@ -10,6 +10,7 @@ from datetime import date, datetime
 from threading import BoundedSemaphore
 from time import perf_counter
 
+from services.id_photo import mask_thresholds, photo_regions
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
@@ -18,10 +19,11 @@ Image.preinit()
 slots = BoundedSemaphore(1)
 
 
-def _card(image, *, region_only=False):
+def _card(image, *, region_only=False, photo=False):
     w, h = image.size
     small = image.resize((w // 8, h // 8), reducing_gap=2.0 if region_only else None)
-    for threshold in (205, 235):
+    thresholds = mask_thresholds(small) if photo else (205, 235)
+    for threshold in thresholds:
         mask = small.point(lambda p: 255 if p < threshold else 0).filter(
             ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
         if mask.histogram()[255] >= small.width * small.height * .03:
@@ -63,13 +65,13 @@ def _card(image, *, region_only=False):
     if card.height > card.width:
         card = card.transpose(Image.Transpose.ROTATE_90)
     card.thumbnail((1900, 1300))
-    return card
+    return (card, threshold < 205) if photo else card
 
 
-def _read(image, digits=False):
+def _read(image, digits=False, *, dense=False):
     buf = io.BytesIO()
     image.save(buf, "PPM")
-    options = ["7", "-c", "tessedit_char_whitelist=0123456789"] if digits else ["11"]
+    options = ["7", "-c", "tessedit_char_whitelist=0123456789"] if digits else ["6" if dense else "11"]
     return subprocess.run(
         ["tesseract", "stdin", "stdout", "--psm", *options],
         input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -205,7 +207,10 @@ def _read_regions(text, digits, *, split_rows):
 
 
 def _fast_fields(image, *, orient=False):
-    card = _card(image, region_only=True)
+    if orient:
+        card, shadow = _card(image, region_only=True, photo=True)
+    else:
+        card = _card(image, region_only=True)
     w, h = card.size
     if orient:
         card = _restore_edges(card)
@@ -215,8 +220,19 @@ def _fast_fields(image, *, orient=False):
         right, bottom = round(.76 * w), round(.20 * h)
         heading = card.crop((left, top, right, bottom))
         opposite = card.crop((w - right, h - bottom, w - left, h - top))
-        if sum(opposite.histogram()[:120]) > sum(heading.histogram()[:120]):
+        top_ink = sum(heading.histogram()[:120])
+        bottom_ink = sum(opposite.histogram()[:120])
+        if bottom_ink > top_ink:
             card = card.transpose(Image.Transpose.ROTATE_180)
+        ambiguous = min(top_ink, bottom_ink) >= .8 * max(top_ink, bottom_ink)
+        regions = photo_regions(card, ambiguous=ambiguous, shadow=shadow)
+        if regions:
+            upper, lower, digits = regions
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                number = pool.submit(_read, digits, True)
+                header = pool.submit(_read, upper)
+                details = _read(lower, dense=not shadow)
+                return fields(header.result() + "\n" + details, "".join(number.result().split()))
     # Leave room below the digits for rounding during quarter turns.
     box = (round(.495 * w), round(.26 * h), round(.88 * w), round((.36 if orient else .344) * h))
     # Keep the headings and six labels, skipping the portrait and issue metadata.

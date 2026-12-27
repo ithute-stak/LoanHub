@@ -229,3 +229,54 @@ def test_no_text_cut_and_recovery_for_partial_blocks(monkeypatch, ink):
     assert result == reader.fields(SAMPLE, "123456789012")
     assert calls[-1] == 400
     assert len(calls) == (1 if ink else 3)
+
+
+def test_shadow_peak_requires_light_paper():
+    from services.id_photo import mask_thresholds
+
+    page = reader.Image.new("L", (300, 400), 250)
+    assert mask_thresholds(page) == (205, 235)
+    page.paste(160, (20, 30, 260, 100))
+    assert mask_thresholds(page)[0] < 160
+    assert mask_thresholds(reader.Image.new("L", page.size, 160)) == (205, 235)
+
+
+def test_detect_five_rows_or_decline_incomplete_layout():
+    from services.id_photo import _bands
+
+    image = reader.Image.new("L", (900, 600), 255)
+    for y in range(180, 361, 45):
+        image.paste(30, (290, y, 640, y+20))
+    assert len(_bands(image)) == 5
+    image.paste(255, (0, 180, 900, 201))
+    assert _bands(image) is None
+
+
+def test_oblique_text_angle_independent_of_border():
+    from services.id_photo import _alignment
+
+    image = reader.Image.new("L", (900, 600), 255)
+    for y in range(180, 361, 45):
+        image.paste(25, (290, y, 690, y+16))
+    gain, angle = _alignment(image.rotate(4, fillcolor=255))
+    assert gain > 1.15 and abs(angle + 4) <= 1
+
+
+@pytest.mark.parametrize("shadow", [True, False])
+def test_corrected_photo_requires_independent_digits(monkeypatch, shadow):
+    image = reader.Image.new("L", (900, 600), 255)
+    monkeypatch.setattr(reader, "_card", lambda *a, **kw: (image, shadow))
+    monkeypatch.setattr(reader, "photo_regions", lambda *a, **kw: ("top", "bottom", "digits"))
+    first, second = SAMPLE.split("First Name")
+
+    def read(part, digits=False, *, dense=False):
+        if digits:
+            assert part == "digits"
+            return "123456789013"
+        if part == "bottom":
+            assert dense == (not shadow)
+            return "First Name" + second
+        return first
+
+    monkeypatch.setattr(reader, "_read", read)
+    assert reader._fast_fields(image, orient=True) == {}
