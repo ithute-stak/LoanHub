@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 
 import { useAppDispatch } from "@/store/hooks";
+import { warmClientRegister } from "@/api/companyClients";
 import { bootstrapAuth } from "@/store/slices/authSlice";
 import { refreshAccessToken } from "@/lib/api";
 import { getStoredValue, StorageKeys } from "@/lib/storage";
@@ -30,8 +31,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         if (started.current) return;
         started.current = true;
-        const timer = window.setTimeout(() => void dispatch(bootstrapAuth()), 0);
-        return () => window.clearTimeout(timer);
+        void dispatch(bootstrapAuth());
+        if (window.location.pathname === "/company/clients") {
+            const token = getStoredValue(StorageKeys.accessToken);
+            if (token && (tokenExpiryMs(token) ?? 0) > Date.now() + RENEW_BEFORE_MS) {
+                warmClientRegister(token);
+            }
+        }
     }, [dispatch]);
 
     useEffect(() => {

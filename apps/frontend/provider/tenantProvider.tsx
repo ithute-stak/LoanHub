@@ -45,6 +45,7 @@ function chooseMembership(items: CompanyMembership[], requestedRole?: string | n
 }
 
 export function TenantProvider({ children }: { children: ReactNode }) {
+    const initialized = useAppSelector((state) => state.auth.initialized);
     const user = useAppSelector((state) => state.auth.user);
     const [activeCompanyId, setActiveCompanyId] = useState<string | null>(null);
     const [activeRole, setActiveRole] = useState<UserRole | null>(null);
@@ -64,7 +65,11 @@ export function TenantProvider({ children }: { children: ReactNode }) {
     }, [memberships]);
 
     useEffect(() => {
-        const timer = window.setTimeout(() => {
+        // Keep the selected tenant intact until session validation finishes.
+        if (!initialized) return;
+        let active = true;
+        queueMicrotask(() => {
+            if (!active) return;
             if (!user || user.role === "borrower" || isPlatformRole(user.role) || !isCompanyRole(user.role)) {
                 setActiveCompanyId(null);
                 setActiveRole(user?.role ?? null);
@@ -84,10 +89,10 @@ export function TenantProvider({ children }: { children: ReactNode }) {
             setActiveRole(selected?.role ?? user.role);
             if (nextCompanyId) setStoredValue(StorageKeys.activeCompanyId, nextCompanyId);
             if (selected?.role) setStoredValue(StorageKeys.activeRole, selected.role);
-        }, 0);
+        });
 
-        return () => window.clearTimeout(timer);
-    }, [companyMemberships, memberships, user]);
+        return () => { active = false; };
+    }, [companyMemberships, initialized, memberships, user]);
 
     const availableRoles = useMemo(
         () => memberships.filter((membership) => membership.company_id === activeCompanyId),

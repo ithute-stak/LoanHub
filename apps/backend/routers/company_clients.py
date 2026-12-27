@@ -33,6 +33,7 @@ from services.application_document_review import check_document as _check_regist
 from services.new_loan_documents import IdentityReview, attach_documents, checklist, review_identity
 from database.models.origination import BorrowerKYCProfile
 from database.models.borrower import Borrower
+from database.models.employer_group import EmployerGroup
 from database.models.client_loan_company import ClientCompanyLoan
 from database.models.company_client import CompanyBorrowerAccount
 from database.models.company_client_case import CompanyClientCaseEntry
@@ -547,13 +548,27 @@ def _directory_summaries(
     context: TenantContext,
     accounts: list[CompanyBorrowerAccount],
     include_summaries: bool = True,
+    full_profile: bool = False,
 ) -> tuple[dict, list[ClientCompanyLoan], list[RepaymentInstallment]]:
     borrower_ids = [account.borrower_id for account in accounts]
     if not borrower_ids:
         return {}, [], []
 
+    # The profile also uses the ORM entities for payment ratings. The list
+    # only needs a few scalar columns, never contracts or payment metadata.
+    loan_query = db.query(ClientCompanyLoan)
+    installment_query = db.query(RepaymentInstallment)
+    if include_summaries and not full_profile:
+        loan_query = loan_query.with_entities(
+            ClientCompanyLoan.id, ClientCompanyLoan.borrower_id, ClientCompanyLoan.status,
+            ClientCompanyLoan.balance, ClientCompanyLoan.loan_reference, ClientCompanyLoan.created_at,
+        )
+        installment_query = installment_query.with_entities(
+            RepaymentInstallment.loan_id, RepaymentInstallment.status, RepaymentInstallment.due_date,
+            RepaymentInstallment.total_due, RepaymentInstallment.paid_amount,
+        )
     loans = (
-        db.query(ClientCompanyLoan)
+        loan_query
         .filter(
             ClientCompanyLoan.company_id == context.company_id,
             ClientCompanyLoan.borrower_id.in_(borrower_ids),
@@ -563,7 +578,7 @@ def _directory_summaries(
     )
     loan_ids = [loan.id for loan in loans]
     installments = (
-        db.query(RepaymentInstallment)
+        installment_query
         .filter(RepaymentInstallment.loan_id.in_(loan_ids))
         .all()
         if loan_ids
@@ -575,7 +590,13 @@ def _directory_summaries(
         return {}, loans, installments
 
     banks = (
-        db.query(BorrowerBankAccount)
+        db.query(
+            BorrowerBankAccount.borrower_id, BorrowerBankAccount.account_holder,
+            BorrowerBankAccount.bank_name, BorrowerBankAccount.branch_name,
+            BorrowerBankAccount.branch_code, BorrowerBankAccount.account_number_last4,
+            BorrowerBankAccount.account_type, BorrowerBankAccount.currency,
+            BorrowerBankAccount.verification_status, BorrowerBankAccount.salary_account,
+        )
         .filter(
             BorrowerBankAccount.borrower_id.in_(borrower_ids),
         )
@@ -741,7 +762,10 @@ def list_company_clients(
     the last four digits/masked representation.
     """
     require_tenant_roles(context, LENDING_ROLES)
-    query = _client_query(db, context)
+    query = _client_query(db, context).options(
+        joinedload(CompanyBorrowerAccount.borrower)
+        .joinedload(Borrower.employer_group).load_only(EmployerGroup.code)
+    )
     if status_filter:
         query = query.filter(CompanyBorrowerAccount.status == status_filter)
     if branch_id:
@@ -1520,6 +1544,7 @@ def get_company_client_profile(
         db,
         context=context,
         accounts=[account],
+        full_profile=True,
     )
     summary = summaries.get(account.id, {})
     installments_by_loan: dict[UUID, list[RepaymentInstallment]] = defaultdict(list)
