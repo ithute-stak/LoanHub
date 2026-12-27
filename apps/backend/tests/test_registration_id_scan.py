@@ -136,10 +136,8 @@ def test_image_preview_orients_before_reading(monkeypatch, fmt, angle):
         if digits:
             assert image.getpixel((100, 20)) > 200
             return "123456789012"
-        if image.height < 200:
-            return "First Name" + SAMPLE.split("First Name")[1]
         assert image.getpixel((120, 75)) < 60
-        return SAMPLE.split("First Name")[0]
+        return SAMPLE
 
     # Keep a visible card border so the real mask includes the entire fixture.
     draw.rectangle((0, 0, 959, 599), outline=100, width=30)
@@ -184,6 +182,7 @@ def test_sharpen_only_soft_print():
     restored = reader._restore_edges(soft)
     assert restored.getpixel((15, 300)) < soft.getpixel((15, 300))
     assert restored.getpixel((16, 300)) > soft.getpixel((16, 300))
+
 
 
 @pytest.mark.parametrize("matches", [True, False])
