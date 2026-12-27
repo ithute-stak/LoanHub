@@ -15,5 +15,10 @@ api.loanhub.co.ls {
   header X-Content-Type-Options "nosniff"
   header X-Frame-Options "DENY"
   header Referrer-Policy "strict-origin-when-cross-origin"
+  @register {
+    method GET
+    path /api/v1/company-clients
+  }
+  encode @register zstd gzip
   reverse_proxy loanhub-api:8000
 }
