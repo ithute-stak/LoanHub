@@ -120,3 +120,39 @@ def test_quick_preview_still_requires_independent_digits(monkeypatch):
     monkeypatch.setattr(reader, "_read", lambda image, digits=False: "123456789012" if digits else SAMPLE)
     monkeypatch.setattr(reader, "_render_scan", lambda data: pytest.fail("unexpected second render"))
     assert reader.scan(_scan_pdf()) == reader.fields(SAMPLE, "123456789012")
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+@pytest.mark.parametrize("angle", [0, 90, 180, 270])
+def test_image_preview_orients_before_reading(monkeypatch, fmt, angle):
+    from PIL import Image, ImageDraw
+
+    card = Image.new("L", (960, 600), 245)
+    draw = ImageDraw.Draw(card)
+    draw.rectangle((90, 360, 490, 460), fill=35)
+    draw.rectangle((350, 50, 450, 110), fill=0)
+
+    def read(image, digits=False):
+        if digits:
+            assert image.getpixel((100, 20)) > 200
+            return "123456789012"
+        assert image.getpixel((120, 75)) < 60
+        return SAMPLE
+
+    # Keep a visible card border so the real mask includes the entire fixture.
+    draw.rectangle((0, 0, 959, 599), outline=100, width=30)
+    data = BytesIO()
+    card.rotate(angle, expand=True).save(data, fmt)
+    monkeypatch.setattr(reader, "_read", read)
+    monkeypatch.setattr(reader, "_full_fields", lambda image: pytest.fail("unexpected fallback"))
+    assert reader.scan(data.getvalue()) == reader.fields(SAMPLE, "123456789012")
+
+
+def test_partial_image_preview_reuses_prepared_image(monkeypatch):
+    from PIL import Image
+
+    image = Image.new("L", (960, 600))
+    monkeypatch.setattr(reader, "_prepare", lambda *args: image)
+    monkeypatch.setattr(reader, "_fast_fields", lambda *a, **kw: {"national_id": "123456789012"})
+    monkeypatch.setattr(reader, "_full_fields", lambda gray: {"reused": gray is image})
+    assert reader.scan(b"fixture") == {"reused": True}
