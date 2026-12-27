@@ -9,7 +9,7 @@ from datetime import date, datetime
 from threading import BoundedSemaphore
 
 from pypdf import PdfReader
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 # Initialise JPEG and PPM codecs once per worker, before the first upload.
 Image.preinit()
@@ -158,10 +158,31 @@ def _page_image(data):
         return gray.resize(size, Image.Resampling.BILINEAR)
 
 
+def _normalize_light(image):
+    # A dim sheet can fall entirely below the card detector's background
+    # threshold. Ignore isolated highlights when estimating paper white.
+    histogram = image.histogram()
+    pixels = image.width * image.height
+    if sum(histogram[235:]) <= pixels * .01 and sum(histogram[32:]) > pixels * .01:
+        return ImageOps.autocontrast(image, cutoff=(0, 1))
+    return image
+
+
+def _restore_edges(card):
+    # Estimate fine detail relative to contrast on the small deskewed crop.
+    contrast = ImageStat.Stat(card).stddev[0]
+    if contrast > 10:
+        detail = ImageChops.difference(card, card.filter(ImageFilter.BoxBlur(1)))
+        if ImageStat.Stat(detail).rms[0] < .13 * contrast:
+            return card.filter(ImageFilter.UnsharpMask(radius=1, percent=160, threshold=3))
+    return card
+
+
 def _fast_fields(image, *, orient=False):
     card = _card(image, region_only=True)
     w, h = card.size
     if orient:
+        card = _restore_edges(card)
         # Deskew leaves two possible directions. Prefer the end with the
         # printed heading. This only orders OCR, never validates the result.
         left, top = round(.30 * w), round(.05 * h)
@@ -174,6 +195,10 @@ def _fast_fields(image, *, orient=False):
     box = (round(.495 * w), round(.26 * h), round(.88 * w), round((.36 if orient else .344) * h))
     # Keep the headings and six labels, skipping the portrait and issue metadata.
     text = card.crop((round(.285 * w), 0, w, round(.70 * h)))
+    if orient:
+        # Slight downsampling smooths interpolation artifacts after deskew.
+        text = text.resize((round(text.width * .95), round(text.height * .95)),
+                           Image.Resampling.BICUBIC)
     digits = card.crop(box)
     with ThreadPoolExecutor(max_workers=1) as pool:
         number = pool.submit(_read, digits, True)
@@ -199,7 +224,7 @@ def scan(data):
             # Unsupported PDF structures are handled by the bounded renderer below.
             image = None
     else:
-        image = _prepare(data, ["JPEG", "PNG"])
+        image = _normalize_light(_prepare(data, ["JPEG", "PNG"]))
     if image is not None:
         try:
             result = _fast_fields(image) if pdf else _fast_fields(image, orient=True)
