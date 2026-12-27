@@ -20,5 +20,16 @@ api.loanhub.co.ls {
     path /api/v1/company-clients
   }
   encode @register zstd gzip
+  # A scan POST can hit an idle upstream socket while Uvicorn closes it.
+  # Use a fresh connection for the upload without replaying an ID document.
+  @idScan {
+    method POST
+    path /api/v1/company-clients/registration-id-scan
+  }
+  reverse_proxy @idScan loanhub-api:8000 {
+    transport http {
+      keepalive off
+    }
+  }
   reverse_proxy loanhub-api:8000
 }
