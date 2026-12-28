@@ -20,7 +20,7 @@ function draft(initial = {}) {
     clientDialog: true, scopeKey:"staff-a", discardRequest:null, scanPending:false,
     submissionPending:{current:false}, documentRequest:{current:null}, useEffectEvent:fn=>fn,
     setDiscardRequest:value=>state.discardRequest=value, setScanPending:value=>state.scanPending=value,
-    registrationAttempt:{current:null}, setRecovery(){},
+    registrationAttempt:{current:null}, setRecovery(){}, fromPayslip:{current:{income:true, employee:true}},
     editingIdentity: {current: null}, lookupRequest: {current: null},
     cdasVerificationSequence: {current: 7}, scanGeneration: 0, existingLoanCheckNonce: 0,
     registrationFiles: {identity: "old", payslip: "old", bank_statement: "old"},
@@ -71,6 +71,7 @@ test("changing or clearing a bound identifier resets the full draft and stale ve
     assert.equal(s.identityChoice,null);
     assert.equal(Object.keys(s.registrationFiles).length,0);
     assert.equal(s.cdasVerificationSequence.current,8);
+    assert.deepEqual({...s.fromPayslip.current},{income:false,employee:false});
     assert.equal(s.scanGeneration,1);
   }
 });

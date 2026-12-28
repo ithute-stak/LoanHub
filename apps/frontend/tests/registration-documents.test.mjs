@@ -75,3 +75,78 @@ test("cancelled read cannot attach a file to another draft",async()=>{
   assert.equal(w.registrationFiles.payslip,undefined);
   assert.equal(w.checking,false);
 });
+
+function payrollDraft() {
+  const state = {
+    AbortController, registrationFileError, registrationFiles:{payslip:pdf()},
+    documentRequest:{current:null}, submissionPending:{current:false},
+    toast:{error:v=>state.error=v, info:v=>state.info=v},
+    fromPayslip:{current:{income:false,employee:false}}, revision:0, invalidations:0,
+    clientForm:{branch_id:"branch-a",employment_type:"government",consent_to_share_profile:true,consent_to_credit_checks:true},
+    setCheckingDocument:v=>state.checking=v, setClientStepErrors(){}, setIdentityChoice(){},
+    setClientForm:fn=>state.clientForm=fn(state.clientForm),
+    setRegistrationFiles:fn=>state.registrationFiles=typeof fn==="function"?fn(state.registrationFiles):fn,
+    setPayRevision:fn=>state.revision=fn(state.revision),
+    verifyEmployeeOnBlur:n=>state.verified=n,
+    invalidateCdasVerification(){state.invalidations++;state.verified=null;},
+  };
+  const handlers=page.slice(page.indexOf("function applyPayslipIncome("),page.indexOf("const cdasVerificationSequence"));
+  const update=page.slice(page.indexOf("function updateClient<"),page.indexOf("function updateExternalDebts"));
+  const selection=page.split("onChange={(selection) => {")[1].split("\n                            }}")[0];
+  const code=handlers+update+"\nfunction editEmployer(selection){"+selection+"}\n"+
+    "({applyPayslipIncome, applyPayslipEmployee, editMonthlyIncome, editEmployer, updateClient, selectAttachment, changeAttachment})";
+  Object.assign(state,runInNewContext(stripTypeScriptTypes(code),state));
+  state.applyPayslipIncome(6000);
+  state.applyPayslipEmployee("0000123");
+  return state;
+}
+
+for (const action of ["remove","replace","branch","sector"]) {
+  test(action+" clears copied payroll values and invalidates old verification",async()=>{
+    const w=payrollDraft();
+    assert.equal(w.verified,"0000123");
+    assert.equal(w.clientForm.monthly_income,6000);
+    if(action==="remove") w.changeAttachment("payslip");
+    if(action==="replace") await w.selectAttachment("payslip",jpg(),"Payslip");
+    if(action==="branch") w.updateClient("branch_id","branch-b");
+    if(action==="sector") w.editEmployer({employment_type:"private",cdas_employee_number:null});
+    assert.equal(w.clientForm.monthly_income,null);
+    assert.equal(w.clientForm.cdas_employee_number,null);
+    assert.equal(w.verified,null);
+    assert.equal(w.revision,1);
+    assert.equal(w.clientForm.consent_to_credit_checks,false);
+    assert.equal(w.clientForm.consent_to_share_profile,false);
+    assert.ok(w.info);
+  });
+}
+
+test("manual payroll corrections survive replacement and need fresh verification",async()=>{
+  const w=payrollDraft();
+  w.editMonthlyIncome(6200);
+  w.editEmployer({cdas_employee_number:"0000987"});
+  await w.selectAttachment("payslip",jpg(),"Payslip");
+  assert.equal(w.clientForm.monthly_income,6200);
+  assert.equal(w.clientForm.cdas_employee_number,"0000987");
+  assert.equal(w.invalidations,2);
+  assert.equal(w.info,undefined);
+});
+
+test("manual income and copied employee number have independent sources",()=>{
+  const w=payrollDraft();
+  w.editMonthlyIncome(6000);
+  w.changeAttachment("payslip");
+  assert.equal(w.clientForm.monthly_income,6000);
+  assert.equal(w.clientForm.cdas_employee_number,null);
+});
+
+test("invalid replacement and unrelated document edits retain payroll values",async()=>{
+  const w=payrollDraft(),original=w.registrationFiles.payslip;
+  await w.selectAttachment("payslip",new File(["bad"],"bad.pdf"),"Payslip");
+  assert.equal(w.registrationFiles.payslip,original);
+  assert.equal(w.clientForm.consent_to_credit_checks,true);
+  w.changeAttachment("bank_statement",pdf());
+  assert.equal(w.clientForm.monthly_income,6000);
+  assert.equal(w.clientForm.cdas_employee_number,"0000123");
+  assert.equal(w.verified,"0000123");
+  assert.equal(w.revision,0);
+});

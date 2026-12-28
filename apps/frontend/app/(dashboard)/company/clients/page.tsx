@@ -360,11 +360,43 @@ export default function CompanyClientsPage() {
   }, [clientStep, clientDialog, scopeKey, scanGeneration]);
 
   const [payRevision, setPayRevision] = useState(0);
+  // Track provenance only in this draft. Never put OCR flags in the registration payload.
+  const fromPayslip = useRef({ income: false, employee: false });
+
+  function applyPayslipIncome(value: number) {
+    fromPayslip.current.income = true;
+    updateClient("monthly_income", value);
+  }
+
+  function applyPayslipEmployee(value: string) {
+    fromPayslip.current.employee = true;
+    updateClient("cdas_employee_number", value);
+    void verifyEmployeeOnBlur(value);
+  }
+
+  function editMonthlyIncome(value: number | null) {
+    fromPayslip.current.income = false;
+    updateClient("monthly_income", value);
+  }
+
+  function clearPayslipValues() {
+    const { income, employee } = fromPayslip.current;
+    fromPayslip.current = { income: false, employee: false };
+    invalidateCdasVerification();
+    setPayRevision(value => value + 1);
+    if (!income && !employee) return;
+    setClientForm(current => ({
+      ...current,
+      ...(income ? { monthly_income: null } : {}),
+      ...(employee ? { cdas_employee_number: null } : {}),
+      consent_to_share_profile: false,
+      consent_to_credit_checks: false,
+    }));
+    toast.info("Values copied from the previous payslip were cleared. Review the employment details.");
+  }
+
   function changeAttachment(key: keyof RegistrationFiles, file?: File) {
-    if (key === "payslip") {
-      setPayRevision(value => value + 1);
-      invalidateCdasVerification();
-    }
+    if (key === "payslip") clearPayslipValues();
     setRegistrationFiles(current => ({ ...current, [key]: file }));
     setClientForm(current => ({ ...current, consent_to_share_profile: false, consent_to_credit_checks: false }));
     setClientStepErrors([]);
@@ -436,6 +468,7 @@ export default function CompanyClientsPage() {
     setScanGeneration(value => value + 1);
     cdasVerificationSequence.current += 1;
     setCdasVerification({number: "", status: "idle", message: null});
+    fromPayslip.current = { income: false, employee: false };
     setRegistrationFiles({});
     setIdentityChoice(null);
     setClientForm(emptyClient);
@@ -874,6 +907,7 @@ export default function CompanyClientsPage() {
       }
     }
     if (key === "branch_id" && clientForm[key] !== value) {
+      clearPayslipValues();
       setRegistrationFiles({});
       setIdentityChoice(null);
     }
@@ -1951,7 +1985,7 @@ export default function CompanyClientsPage() {
                           <Select value={clientForm.employment_status} onValueChange={(value) => {
                             const employmentStatus = value as AssistedCompanyClientCreate["employment_status"];
                             setClientStepErrors([]);
-                            invalidateCdasVerification();
+                            clearPayslipValues();
                             setClientForm((current) => ({
                               ...current,
                               employment_status: employmentStatus,
@@ -1983,7 +2017,12 @@ export default function CompanyClientsPage() {
                             cdasEmployeeVerificationMessage={cdasVerification.number === governmentEmployeeNumber ? cdasVerification.message : null}
                             onChange={(selection) => {
                               setClientStepErrors([]);
-                              if (Object.prototype.hasOwnProperty.call(selection, "cdas_employee_number") || Object.prototype.hasOwnProperty.call(selection, "employment_type")) invalidateCdasVerification();
+                              if ("employment_type" in selection && selection.employment_type !== clientForm.employment_type) {
+                                clearPayslipValues();
+                              } else if ("cdas_employee_number" in selection) {
+                                if (selection.cdas_employee_number !== clientForm.cdas_employee_number) fromPayslip.current.employee = false;
+                                invalidateCdasVerification();
+                              }
                               setClientForm((current) => ({ ...current, ...selection }));
                             }}
                           />
@@ -1994,7 +2033,7 @@ export default function CompanyClientsPage() {
                           </Field>
                         ) : null}
                         <Field label="Monthly income" required={needsRegularIncome(clientForm.employment_status)} description="Gross monthly income declared by the borrower.">
-                          <Input data-registration-target="monthly_income" aria-label="Monthly income" className="h-11" type="number" min={0} step="0.01" inputMode="decimal" value={clientForm.monthly_income ?? ""} onChange={(event) => updateClient("monthly_income", event.target.value ? Number(event.target.value) : null)} />
+                          <Input data-registration-target="monthly_income" aria-label="Monthly income" className="h-11" type="number" min={0} step="0.01" inputMode="decimal" value={clientForm.monthly_income ?? ""} onChange={(event) => editMonthlyIncome(event.target.value ? Number(event.target.value) : null)} />
                         </Field>
                         <Field label="Income / pay day" required={needsRegularIncome(clientForm.employment_status)} description="Day of the month the borrower normally receives income, for example 20 for the 20th.">
                           <Input data-registration-target="income_day" aria-label="Income day" className="h-11" type="number" min={1} max={31} inputMode="numeric" value={clientForm.income_day ?? ""} onChange={(event) => updateClient("income_day", event.target.value ? Number(event.target.value) : null)} placeholder="1–31" />
@@ -2057,13 +2096,10 @@ export default function CompanyClientsPage() {
                         </>}
                       </div>
                       {clientStep === 2 && !existingBorrowerFound && <RegistrationIncome
-                        key={payRevision + "-" + clientForm.employment_type + "-" + externalDebtMonthlyCommitment}
+                        key={payRevision + "-" + clientForm.employment_status + "-" + clientForm.employment_type + "-" + externalDebtMonthlyCommitment}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={needsCdasVerification}
-                        employee={governmentEmployeeNumber} applyGross={value => updateClient("monthly_income", value)}
-                        verify={value => {
-                          updateClient("cdas_employee_number", value);
-                          void verifyEmployeeOnBlur(value);
-                        }} />}
+                        employee={governmentEmployeeNumber} applyGross={applyPayslipIncome}
+                        verify={applyPayslipEmployee} />}
                     </fieldset>
                   )}
 
