@@ -24,8 +24,8 @@ from starlette.concurrency import run_in_threadpool
 
 from database.config.config import settings
 from services import register_snapshot, registration_id_scan as reader
-from pydantic import TypeAdapter, BaseModel, Field, ValidationError
-from sqlalchemy import func, or_
+from pydantic import UUID4, TypeAdapter, BaseModel, Field, ValidationError
+from sqlalchemy import func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, load_only
 
@@ -1161,6 +1161,73 @@ def update_company_client_case_entry(
         .one()
     )
     return _case_entry_read(entry)
+
+
+class RegistrationStatusRequest(BaseModel):
+    registration_request_id: UUID4
+
+
+_REGISTRATION_ACTION = "company_client.registration_completed"
+
+
+def _registration_outcome(db: Session, context: TenantContext, request_id: UUID):
+    # Serialize the final check and save, including when two requests arrive
+    # before either the account or the receipt is visible to other sessions.
+    key = f"registration:{context.company_id}:{context.user.id}:{request_id}"
+    if not db.scalar(
+        text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": key},
+    ):
+        return {"status": "pending"}
+    receipt = db.query(AuditLog).filter(
+        AuditLog.company_id == context.company_id,
+        AuditLog.user_id == context.user.id,
+        AuditLog.action == _REGISTRATION_ACTION,
+        AuditLog.request_id == str(request_id),
+        AuditLog.status == "success",
+    ).first()
+    if receipt is None:
+        return {"status": "not_found"}
+    assert_branch_scope(context, receipt.branch_id)
+    account = db.query(CompanyBorrowerAccount).filter(
+        CompanyBorrowerAccount.id == receipt.record_id,
+        CompanyBorrowerAccount.company_id == context.company_id,
+        CompanyBorrowerAccount.opened_by_user_id == context.user.id,
+    ).first()
+    if not account:
+        raise HTTPException(409, "Check the client register before continuing.")
+    assert_branch_scope(context, account.branch_id)
+    return {"status": "completed", "account_reference": account.account_reference}
+
+
+@router.post("/registration-status")
+def registration_status(
+    payload: RegistrationStatusRequest, response: Response,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    response.headers["Cache-Control"] = "private, no-store"
+    return _registration_outcome(db, context, payload.registration_request_id)
+
+
+def _guard_registration(db, context, request_id):
+    if request_id is None:
+        return
+    outcome = _registration_outcome(db, context, request_id)
+    if outcome["status"] != "not_found":
+        raise HTTPException(409, {"code": "CHECK_REGISTRATION_STATUS"})
+
+
+def _stage_registration_receipt(db, context, request_id, account):
+    if request_id is None:
+        return
+    # No form fields, login credentials, document names or file bytes.
+    db.add(AuditLog(
+        company_id=context.company_id, branch_id=account.branch_id, user_id=context.user.id,
+        action=_REGISTRATION_ACTION, record_id=account.id, request_id=str(request_id),
+        table_name="company_borrower_accounts", entity_type="company_borrower_account",
+        actor_role=context.role.value, status="success", severity="info",
+        description="Staff registration completed.",
+    ))
 
 
 @router.post("/registration-check")
@@ -2386,6 +2453,7 @@ async def register_with_documents(
 
     staged_keys: list[str] = []
     try:
+        _guard_registration(db, context, payload.registration_request_id)
         account = create_assisted_company_client(db, payload=payload, context=context, commit=False)
         assert_branch_scope(context, account.branch_id)
         for kind, upload in uploads:
@@ -2397,6 +2465,7 @@ async def register_with_documents(
                 staged_keys=staged_keys,
             )
         result = _client_read(account)
+        _stage_registration_receipt(db, context, payload.registration_request_id, account)
         db.flush()
     except BaseException:
         db.rollback()
@@ -2416,8 +2485,20 @@ def open_company_client_account(
     context: TenantContext = Depends(get_tenant_context),
 ):
     require_tenant_roles(context, LENDING_ROLES)
-    account = create_assisted_company_client(db, payload=payload, context=context)
-    return _client_read(account)
+    request_id = payload.registration_request_id
+    if request_id is None:
+        return _client_read(create_assisted_company_client(db, payload=payload, context=context))
+    try:
+        _guard_registration(db, context, request_id)
+        account = create_assisted_company_client(db, payload=payload, context=context, commit=False)
+        assert_branch_scope(context, account.branch_id)
+        result = _client_read(account)
+        _stage_registration_receipt(db, context, request_id, account)
+        db.commit()
+        return result
+    except Exception:
+        db.rollback()
+        raise
 
 
 router.add_api_route(
