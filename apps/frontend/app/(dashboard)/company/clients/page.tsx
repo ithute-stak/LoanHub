@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  hasLetters, incomeErrors, needsRegularIncome, pastBirthDate,
+  hasLetters, incomeErrors, needsRegularIncome, pastBirthDate, registrationDebtErrors,
   registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
@@ -119,7 +119,7 @@ import type { MicroLoanCalculation } from "@/types/loan";
 import type { LoanProduct } from "@/types/loanProduct";
 import { getErrorMessage } from "@/utils/apiError";
 import { toast } from "@/utils/toast";
-import { bankAccountValidationMessage } from "@/lib/banking";
+import { registrationBankErrors } from "@/lib/banking";
 import {
   GLOBAL_BORROWER_LOOKUP_EVENT,
   type GlobalBorrowerLookupDetail,
@@ -860,35 +860,11 @@ export default function CompanyClientsPage() {
       if (clientForm.employment_status === "self_employed" && !String(clientForm.employment_type ?? "").trim()) {
         errors.push("Enter the self-employed borrower’s work type or main business activity.");
       }
-      clientForm.external_debts.forEach((debt, index) => {
-        const label = `Existing loan ${index + 1}`;
-        if (!debt.creditor.trim()) errors.push(`${label}: enter the lender or creditor.`);
-        if (!debt.started_on) errors.push(`${label}: enter when the loan started.`);
-        if (debt.started_on && debt.started_on > new Date().toISOString().slice(0, 10)) errors.push(`${label}: the start date cannot be in the future.`);
-        if (Number(debt.original_amount || 0) <= 0) errors.push(`${label}: enter the original loan amount.`);
-        if (Number(debt.current_balance || 0) < 0) errors.push(`${label}: the balance cannot be negative.`);
-        if (Number(debt.current_balance || 0) > 0 && Number(debt.installment_amount || 0) <= 0) errors.push(`${label}: enter the installment amount.`);
-        if (Number(debt.current_balance || 0) > 0 && (debt.remaining_installments === null || debt.remaining_installments === undefined)) errors.push(`${label}: enter how many installments remain.`);
-        if (debt.total_installments !== null && debt.total_installments !== undefined && Number(debt.installments_paid || 0) > Number(debt.total_installments)) errors.push(`${label}: paid installments cannot exceed total installments.`);
-      });
+      errors.push(...registrationDebtErrors(clientForm.external_debts));
     }
 
     if (step === 3 && !existingBorrowerFound) {
-      const bank = clientForm.bank_account;
-      if (bank) {
-        const accountNumber = String(bank.account_number ?? "").replace(/[\s/-]+/g, "");
-        const supportedBanks = ["FNB", "PB", "STD", "NB"];
-        const accountError = bankAccountValidationMessage(bank.bank_name, accountNumber);
-        if (bank.account_holder.trim().length < 2) errors.push("Enter the bank account holder.");
-        if (!bank.bank_name.trim() || !supportedBanks.includes(bank.bank_name)) errors.push("Select a supported borrower bank.");
-        if (accountNumber.length < 4) {
-          errors.push("Enter a valid bank account number.");
-        } else if (!/^\d+$/.test(accountNumber)) {
-          errors.push("The bank account number must contain digits only.");
-        } else if (accountError) {
-          errors.push(accountError);
-        }
-      }
+      errors.push(...registrationBankErrors(clientForm.bank_account));
     }
 
     if (step === 4) {
@@ -1994,6 +1970,7 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Account holder" value={clientForm.bank_account?.account_holder || "Not supplied"} />
                             <ReviewItem label="Account" value={clientForm.bank_account?.account_number ? `••••${String(clientForm.bank_account.account_number).replace(/[\s/-]+/g, "").slice(-4)}` : "Not supplied"} />
                             <ReviewItem label="Account type" value={clientForm.bank_account ? titleCase(clientForm.bank_account.account_type || "savings") : "Not supplied"} />
+                            <ReviewItem label="Currency" value={clientForm.bank_account?.currency || "Not supplied"} />
                             <ReviewItem label="Salary account" value={clientForm.bank_account ? (clientForm.bank_account.salary_account ? "Yes" : "No") : "Not supplied"} />
                             </>}
                           </ReviewCard>
