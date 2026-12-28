@@ -1,6 +1,6 @@
 "use client";
 
-import {useEffect, useRef, useState} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
 import {api, resolveApiBaseUrl} from "@/lib/api";
 import {Button} from "@/components/ui/button";
 import {getErrorMessage} from "@/utils/apiError";
@@ -25,6 +25,53 @@ function prepareScanConnection() {
   }).catch(() => undefined).finally(() => window.clearTimeout(timeout));
 }
 
+type ScanTiming = {
+  start: number;
+  sent: number;
+  uploaded?: number;
+  received: number;
+  bytes: number;
+  original: number;
+};
+
+function PreviewTiming({timing}: {timing: ScanTiming}) {
+  const [paint, setPaint] = useState<number>();
+  useLayoutEffect(() => {
+    // A frame after commit allows the browser to paint the preview first.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setPaint(performance.now()));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [timing]);
+  if (paint === undefined) return null;
+  const {start, sent, uploaded, received, bytes, original} = timing;
+  const ms = (n: number) => Math.round(n) + " ms";
+  return <details className="text-xs text-muted-foreground">
+    <summary className="cursor-pointer">Scan timing · {ms(paint - start)}</summary>
+    <p>Preparation {ms(sent - start)} · {uploaded === undefined
+      ? "Request " + ms(received - sent)
+      : "Upload " + ms(uploaded - sent) + " · Response wait " + ms(received - uploaded)}
+      {" · "}Preview {ms(paint - received)}</p>
+    <p>Sent {bytes} of {original} bytes. Upload includes connection setup. Response wait includes recognition.</p>
+  </details>;
+}
+
+// Limit CPU and memory on large photos. The original stays in the preview.
+async function previewPayload(file: File) {
+  if (file.size < 256 * 1024 || file.size > 2 * 1024 * 1024 ||
+      file.type !== "image/jpeg" || typeof CompressionStream === "undefined") return file;
+  try {
+    const stream = file.stream().pipeThrough(new CompressionStream("gzip"));
+    const packed = await new Response(stream).blob();
+    if (packed.size > 0 && packed.size <= file.size * 0.85) {
+      return new File([packed], file.name, {type: file.type});
+    }
+  } catch {
+    // Browsers without streaming compression still use the regular upload.
+  }
+  return file;
+}
+
 type Details = {
   national_id: string;
   first_name?: string;
@@ -41,7 +88,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
 }) {
   const request = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<{details: Details; file: File} | null>(null);
+  const [preview, setPreview] = useState<{details: Details; file: File; timing: ScanTiming} | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     const timer = window.setTimeout(prepareScanConnection, 0);
@@ -52,6 +99,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
   }, []);
 
   async function read(file: File) {
+    const start = performance.now();
     request.current?.abort();
     setPreview(null);
     setError("");
@@ -64,11 +112,25 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
     setBusy(true);
     try {
       const body = new FormData();
-      body.append("identity", file);
+      const payload = await previewPayload(file);
+      if (controller.signal.aborted) return;
+      if (payload !== file) body.append("preview_encoding", "gzip");
+      body.append("identity", payload);
+      const sent = performance.now();
+      let uploaded: number | undefined;
       const {data} = await api.post<Details>("/company-clients/registration-id-scan", body, {
         signal: controller.signal, timeout: 45000,
+        onUploadProgress(progress) {
+          if (progress.total && progress.loaded === progress.total) {
+            const stamp = progress.event?.timeStamp;
+            const now = performance.now();
+            uploaded = typeof stamp === "number" && stamp >= sent && stamp <= now ? stamp : now;
+          }
+        },
       });
-      if (!controller.signal.aborted) setPreview({details: data, file});
+      if (!controller.signal.aborted) setPreview({details: data, file, timing: {
+        start, sent, uploaded, received: performance.now(), bytes: payload.size, original: file.size,
+      }});
     } catch (err) {
       if (!controller.signal.aborted) setError(getErrorMessage(err, "Unable to read this ID. Enter details manually."));
     } finally {
@@ -106,6 +168,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
           ].map(([label, value]) => <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt>
             <dd className="break-words font-semibold">{value || "Check manually"}</dd></div>)}
         </dl>
+        <PreviewTiming timing={preview.timing}/>
         {conflict ? <p role="alert">The ID number differs from the form. Check the card and start a fresh registration for a different person.</p>
           : <p className="text-xs">Applying replaces the fields read above and attaches this file as the ID. You can edit the form before saving.</p>}
         <div className="flex flex-wrap gap-2">
