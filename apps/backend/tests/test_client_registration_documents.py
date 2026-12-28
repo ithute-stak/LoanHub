@@ -67,7 +67,7 @@ def test_all_files_follow_new_account_and_commit_together(registration, kind):
     storage.delete.assert_not_called()
 
 
-def test_single_optional_attachment(registration):
+def test_statement_only_for_non_government(registration):
     submit, _, _, _, db, _ = registration
     submit(bank_statement=pdf())
     assert db.add.call_args.args[0].category == "borrower_bank_statement"
@@ -90,7 +90,7 @@ def test_failed_second_write_rolls_back_and_cleans_storage(registration):
     submit, _, _, _, db, storage = registration
     db.flush.side_effect = [None, RuntimeError("failed")]
     with pytest.raises(RuntimeError):
-        submit(identity=pdf(), payslip=pdf())
+        submit(identity=pdf(), bank_statement=pdf())
     db.rollback.assert_called_once()
     db.commit.assert_not_called()
     assert [c.args[0] for c in storage.delete.call_args_list] == [c.args[0] for c in storage.put.call_args_list]
@@ -101,7 +101,7 @@ def test_other_branch_rejected(registration):
     submit, _, account, _, db, storage = registration
     account.branch_id = uuid4()
     with pytest.raises(HTTPException) as error:
-        submit(payslip=pdf())
+        submit(bank_statement=pdf())
     assert error.value.status_code == 403
     storage.put.assert_not_called()
     db.commit.assert_not_called()
@@ -136,7 +136,7 @@ def test_size_limit_applies_before_registration_even_when_declared_size_is_wrong
     upload = pdf(b"%PDF-" + b"x" * 1024**2 + b"%%EOF")
     upload.size = 1
     with pytest.raises(HTTPException) as exc:
-        submit(payslip=upload)
+        submit(payslip=upload, bank_statement=pdf())
     assert exc.value.status_code == 413 and "Payslip" in exc.value.detail
     create.assert_not_called()
     db.commit.assert_not_called()
@@ -204,19 +204,19 @@ def test_single_scan_reaches_private_storage_once_through_http(registration, mon
     with TestClient(app) as client:
         response = client.post("/company-clients/register-with-documents",
             data={"registration": json.dumps(values), "identity_type": "national_id"},
-            files={"identity": ("scan.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")})
+            files={"bank_statement": ("bank.pdf", b"%PDF-1.4\n%%EOF", "application/pdf"),
+                   "identity": ("scan.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")})
     assert response.status_code == 201
     assert response.json()["id"] == str(account.id)
     assert values["temporary_password"] not in response.text
     create.assert_called_once()
-    storage.put.assert_called_once()
+    assert storage.put.call_count == 2
     db.commit.assert_called_once()
-    assert db.add.call_args.args[0].category == "borrower_national_id"
+    assert db.add.call_args_list[0].args[0].category == "borrower_national_id"
     assert db.add.call_args.args[0].visibility == "private"
 
 
-@pytest.mark.parametrize("multipart", [False, True])
-def test_receipt_saved_once_with_account(registration, multipart):
+def test_receipt_saved_once_with_account(registration):
     submit, create, account, ctx, db, storage = registration
     request_id = uuid4()
     db.scalar.return_value = True
@@ -224,10 +224,8 @@ def test_receipt_saved_once_with_account(registration, multipart):
     first.return_value = None
 
     def save():
-        if multipart:
-            return submit(registration=json.dumps({**BASE, "registration_request_id": str(request_id)}),
-                          identity=pdf())
-        return route.open_company_client_account(SimpleNamespace(registration_request_id=request_id), db, ctx)
+        return submit(registration=json.dumps({**BASE, "registration_request_id": str(request_id)}),
+                      bank_statement=pdf())
 
     assert save() == account.id
     receipt = db.add.call_args.args[0]
@@ -241,7 +239,7 @@ def test_receipt_saved_once_with_account(registration, multipart):
     assert error.value.detail["code"] == "CHECK_REGISTRATION_STATUS"
     create.assert_called_once()
     db.commit.assert_called_once()
-    assert storage.put.call_count == int(multipart)
+    assert storage.put.call_count == 1
     response = route.Response()
     payload = route.RegistrationStatusRequest(registration_request_id=request_id)
     assert route.registration_status(payload, response, db, ctx) == {
@@ -250,11 +248,11 @@ def test_receipt_saved_once_with_account(registration, multipart):
 
 
 def test_pending_and_missing_never_write(registration):
-    _, create, _, ctx, db, _ = registration
+    submit, create, _, ctx, db, _ = registration
     payload = route.RegistrationStatusRequest(registration_request_id=uuid4())
     db.scalar.return_value = False
     with pytest.raises(HTTPException) as error:
-        route.open_company_client_account(payload, db, ctx)
+        submit(registration=json.dumps({**BASE, "registration_request_id": str(payload.registration_request_id)}), bank_statement=pdf())
     assert error.value.status_code == 409
     assert route.registration_status(payload, route.Response(), db, ctx) == {"status": "pending"}
     db.query.assert_not_called()
@@ -278,3 +276,83 @@ def test_other_branch_receipt_denied(registration):
         route.registration_status(route.RegistrationStatusRequest(registration_request_id=uuid4()),
                                   route.Response(), db, ctx)
     assert error.value.status_code == 403
+
+
+def test_income_evidence_required_before_writes(registration):
+    submit, create, _, ctx, db, storage = registration
+    government = json.dumps(dict(BASE, employment_type="Government", cdas_employee_number="0000012"))
+    for action in [lambda: submit(payslip=pdf()), lambda: submit(registration=government, bank_statement=pdf()),
+                   lambda: route.open_company_client_account(route.CompanyClientRegistration(**BASE), db, ctx)]:
+        with pytest.raises(HTTPException) as exc:
+            action()
+        assert exc.value.status_code == 422
+    create.assert_not_called()
+    storage.put.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_existing_government_profile_cannot_bypass_evidence(registration):
+    submit, _, account, _, db, storage = registration
+    account.borrower = SimpleNamespace(employment_status="employed", employment_type="government")
+    with pytest.raises(HTTPException) as exc:
+        submit(registration=json.dumps(dict(BASE, registration_intent="link")), bank_statement=pdf())
+    assert exc.value.status_code == 422
+    db.rollback.assert_called_once()
+    storage.put.assert_not_called()
+
+
+def test_budget_uses_company_policy_and_preserves_minimum(registration, monkeypatch):
+    _, _, _, ctx, db, _ = registration
+    from services import quick_loan_affordability_service as engine
+    monkeypatch.setattr(engine, "workload_routing_mode", lambda *args: "off")
+    policy = SimpleNamespace(id=uuid4(), version=1, dependant_allowance=100, living_expense_buffer=100,
+                             disposable_income_usage_percent=80, max_dti_percent=50, max_installment_income_percent=40,
+                             min_verified_net_income=500, min_disposable_after_installment=900)
+    db.query.return_value.filter.return_value.first.return_value = policy
+    budget = route.RegistrationBudget(net=3000, living=1000, debt=500, dependants=2)
+    response = route.Response()
+    result = route.registration_budget(budget, response, db, ctx)
+    assert float(result["estimate"]) == 300
+    assert float(result["disposable"]) == 1200
+    assert "no-store" in response.headers["Cache-Control"]
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_reader_retains_leading_zeros_and_checks_totals(monkeypatch):
+    from services import registration_payslip as slip
+    assert slip.fields("Staff No. : 0012345\nEmployee Reference : 00012345\nPay Period : DEC-2026") == {
+        "staff": "0012345", "reference": "00012345", "period": "DEC-2026"}
+    monkeypatch.setattr(slip, "_bands", lambda *args: [500, 530])
+    amounts = iter([5000, 3000, 2001, 5000, 3000, 2000])
+    monkeypatch.setattr(slip, "_amount", lambda *args: next(amounts))
+    assert not slip.totals(SimpleNamespace(height=1000))
+    assert slip.totals(SimpleNamespace(height=1000))["net"] == "3000"
+
+
+def test_government_slip_batch_is_never_saved(registration, monkeypatch):
+    from services import registration_payslip as slip
+    submit, _, _, _, db, storage = registration
+    monkeypatch.setattr(slip, "_run", lambda *args: b"Pages: 8\n")
+    details = json.dumps(dict(BASE, employment_type="government", cdas_employee_number="0000012"))
+    with pytest.raises(HTTPException) as exc:
+        submit(registration=details, payslip=pdf(), bank_statement=pdf())
+    assert exc.value.status_code == 422
+    db.rollback.assert_called_once()
+    storage.put.assert_not_called()
+    monkeypatch.setattr(slip, "_run", lambda *args: b"Pages: 1\n")
+    submit(registration=details, payslip=pdf(), bank_statement=pdf())
+    assert storage.put.call_count == 2
+    db.commit.assert_called_once()
+
+
+def test_payslip_preview_never_stores_data(registration, monkeypatch):
+    from services import registration_payslip as slip
+    _, create, _, ctx, db, storage = registration
+    monkeypatch.setattr(slip, "preview", lambda raw: {"staff": "0000001"})
+    response = route.Response()
+    assert route.registration_payslip_preview(response, pdf(), ctx) == {"staff": "0000001"}
+    assert "no-store" in response.headers["Cache-Control"]
+    storage.put.assert_not_called()
+    db.add.assert_not_called()
+    create.assert_not_called()
