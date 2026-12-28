@@ -43,7 +43,7 @@ function PreviewTiming({timing}: {timing: ScanTiming}) {
     });
     return () => cancelAnimationFrame(frame);
   }, [timing]);
-  if (paint === undefined) return null;
+  if (paint === undefined) return <div aria-hidden="true" className="h-4" />;
   const {start, sent, uploaded, received, bytes, original} = timing;
   const ms = (n: number) => Math.round(n) + " ms";
   return <details className="text-xs text-muted-foreground">
@@ -54,6 +54,12 @@ function PreviewTiming({timing}: {timing: ScanTiming}) {
       {" · "}Preview {ms(paint - received)}</p>
     <p>Sent {bytes} of {original} bytes. Upload includes connection setup. Response wait includes recognition.</p>
   </details>;
+}
+
+// Sending immediately avoids reading and packing the file on fast or unknown links.
+function slowUploadLink() {
+  const {connection} = navigator as Navigator & {connection?: {effectiveType?: string}};
+  return ["slow-2g", "2g", "3g"].includes(connection?.effectiveType ?? "");
 }
 
 // Limit CPU and memory on large photos. The original stays in the preview.
@@ -112,7 +118,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
     setBusy(true);
     try {
       const body = new FormData();
-      const payload = await previewPayload(file);
+      const payload = slowUploadLink() ? await previewPayload(file) : file;
       if (controller.signal.aborted) return;
       if (payload !== file) body.append("preview_encoding", "gzip");
       body.append("identity", payload);
@@ -140,7 +146,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
 
   const conflict = currentId.trim() && currentId.trim() !== preview?.details.national_id;
   return (
-    <div className="space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
+    <div data-id-preview="" className="space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold">Fill from a Lesotho national ID</p>
@@ -158,7 +164,8 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
         </label>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {preview && <div className="space-y-3">
+      {busy && <div aria-hidden="true" className="min-h-80 rounded-lg bg-muted/50 sm:min-h-56" />}
+      {preview && <div className="min-h-80 space-y-3 sm:min-h-56">
         <p className="text-sm font-medium">Compare these details with the original before applying them.</p>
         <dl className="grid gap-2 text-sm sm:grid-cols-3">
           {[
