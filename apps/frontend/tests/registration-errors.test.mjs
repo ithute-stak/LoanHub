@@ -12,7 +12,7 @@ const source = read("../components/clients/registration-errors.tsx");
 function check(step, overrides={}) {
   const code=page.slice(page.indexOf("function validateClientStep("),page.indexOf("function leaveReview()"));
   const state={...validation,registrationBankErrors, TextEncoder, existingBorrowerFound:false,
-    registrationFiles:{}, confirmPassword:{current:{value:"mismatch"}}, cdasVerificationBlocked:false,
+    payslipRequired:false, registrationFiles:{}, confirmPassword:{current:{value:"mismatch"}}, cdasVerificationBlocked:false,
     borrowerAlreadyLinked:false,existingLoanCheckStatus:"idle",clientForm:{
       employment_status:"employed", external_debts:[], phone:"", next_of_kin:{phone:""},
       bank_account:{account_holder:"",bank_name:"",account_number:""}, ...overrides}};
@@ -24,7 +24,7 @@ test("all six steps expose correction targets and readable messages",()=>{
     ["first_name","last_name","phone","date_of_birth"],
     ["national_id","nationality","district"],
     ["monthly_income","income_day","employer"],
-    ["banking"],
+    ["banking","documents"],
     ["kin_name","kin_relationship","kin_phone"],
     ["password","confirmation","credit","share"]
   ];
@@ -58,4 +58,39 @@ test("navigation is scoped to this form, ignores absent inputs and never submits
   assert.deepEqual(calls,["focus","scroll"]);
   assert.match(source,/<button type="button"/);
   assert.doesNotMatch(source,/innerHTML|requestSubmit|sessionStorage|localStorage/);
+});
+
+test("CDAS only confirms a matching response for the current employee", async () => {
+  const block = page.slice(page.indexOf("async function verifyEmployeeOnBlur("), page.indexOf("const clearBorrowerDraft"));
+  let value;
+  const sequence = {current:0};
+  const state = {needsCdasVerification:true, cdasVerificationSequence:sequence,
+    api:{post:async (_url, {employee_no})=>({data:{ok:true,employee:{EmployeeNo:employee_no}}})},
+    setCdasVerification:next=>value=next};
+  const verify = runInNewContext(stripTypeScriptTypes(block)+"\nverifyEmployeeOnBlur",state);
+  await verify("0000001");
+  assert.equal(value.status,"verified");
+  assert.equal(value.number,"0000001");
+  await verify("");
+  assert.equal(value.status,"invalid");
+  state.api.post = async ()=>({data:{ok:true,employee:{EmployeeNo:"0000002"}}});
+  await verify("0000001");
+  assert.equal(value.status,"invalid");
+  const pending = verify("0000002");
+  sequence.current++;
+  await pending;
+  assert.equal(value.status,"checking");
+});
+
+test("evidence rules apply on the corresponding step, including retained profiles", () => {
+  const block=page.slice(page.indexOf("function validateClientStep("),page.indexOf("function leaveReview()"));
+  const state={clientForm:{},existingBorrowerFound:true,payslipRequired:true,registrationFiles:{}};
+  const validate=runInNewContext(stripTypeScriptTypes(block)+"\nvalidateClientStep",state);
+  assert.equal(validate(2)[0].target,"documents");
+  assert.equal(validate(3)[0].target,"documents");
+  state.payslipRequired=false;
+  assert.equal(validate(2).length,0);
+  state.registrationFiles.bank_statement={};
+  assert.equal(validate(3).length,0);
+  assert.match(page, /<Textarea aria-label="Borrower physical address"[^>]+maxLength=\{500\}/);
 });

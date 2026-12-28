@@ -48,6 +48,11 @@ def _employment_status_value(value) -> str:
     return str(getattr(value, "value", value) or "").strip().lower()
 
 
+def government_employee(profile) -> bool:
+    return (_employment_status_value(getattr(profile, "employment_status", None)) == "employed"
+            and str(getattr(profile, "employment_type", "") or "").strip().lower() == "government")
+
+
 def _save_assisted_cdas_payroll_profile(
     db: Session,
     *,
@@ -524,6 +529,7 @@ def borrower_existing_loan_exposure(
     )
     return {
         "borrower_found": True,
+        "payslip_required": government_employee(borrower),
         "already_company_client": company_account is not None,
         "company_client_account_id": company_account[0] if company_account else None,
         "has_existing_loans": bool(

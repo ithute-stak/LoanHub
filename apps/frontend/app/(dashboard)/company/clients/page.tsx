@@ -9,6 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
+import { RegistrationIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -358,7 +359,12 @@ export default function CompanyClientsPage() {
     documentRequest.current?.abort();
   }, [clientStep, clientDialog, scopeKey, scanGeneration]);
 
+  const [payRevision, setPayRevision] = useState(0);
   function changeAttachment(key: keyof RegistrationFiles, file?: File) {
+    if (key === "payslip") {
+      setPayRevision(value => value + 1);
+      invalidateCdasVerification();
+    }
     setRegistrationFiles(current => ({ ...current, [key]: file }));
     setClientForm(current => ({ ...current, consent_to_share_profile: false, consent_to_credit_checks: false }));
     setClientStepErrors([]);
@@ -387,6 +393,7 @@ export default function CompanyClientsPage() {
   const cdasVerificationSequence = useRef(0);
   const governmentEmployeeNumber = String(clientForm.cdas_employee_number ?? "").trim();
   const needsCdasVerification = !existingLoanCheck?.borrower_found && clientForm.employment_status === "employed" && clientForm.employment_type === "government";
+  const payslipRequired = needsCdasVerification || Boolean(existingLoanCheck?.payslip_required);
   const cdasVerificationBlocked = needsCdasVerification && !(governmentEmployeeNumber && cdasVerification.status === "verified" && cdasVerification.number === governmentEmployeeNumber);
 
   function invalidateCdasVerification() {
@@ -394,8 +401,7 @@ export default function CompanyClientsPage() {
     setCdasVerification({number: "", status: "idle", message: null});
   }
 
-  async function verifyEmployeeOnBlur() {
-    const number = String(clientForm.cdas_employee_number ?? "").trim();
+  async function verifyEmployeeOnBlur(number = governmentEmployeeNumber) {
     if (!needsCdasVerification) return;
     const sequence = ++cdasVerificationSequence.current;
     if (!number) {
@@ -816,6 +822,9 @@ export default function CompanyClientsPage() {
   const loanHubOutstandingTotal = Number(existingLoanCheck?.loanhub_outstanding_total || 0);
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
   const hideReviewValues = saving || recoveryLocked || Boolean(discardRequest) || !clientDialog;
+  const incomeKey = clientStep === 2 ? "payslip" : "bank_statement";
+  const incomeLabel = clientStep === 2 ? "Payslip" : "Bank statement";
+  const incomeFile = registrationFiles[incomeKey];
   const activeClientStep = CLIENT_STEPS[clientStep];
   const ActiveClientStepIcon = activeClientStep.icon;
   const clientProgress = ((clientStep + 1) / CLIENT_STEPS.length) * 100;
@@ -939,10 +948,16 @@ export default function CompanyClientsPage() {
       for (const message of registrationDebtErrors(clientForm.external_debts)) report("debts", message);
     }
 
+    if (step === 2 && payslipRequired && !registrationFiles.payslip) {
+      report("documents", "Attach the government employee’s payslip.");
+    }
     if (step === 3 && !existingBorrowerFound) {
       for (const message of registrationBankErrors(clientForm.bank_account)) report("banking", message);
     }
 
+    if (step === 3 && !registrationFiles.bank_statement) {
+      report("documents", "Attach the borrower’s bank statement.");
+    }
     if (step === 4) {
       const contact = clientForm.next_of_kin;
       if (!hasLetters(contact.name)) report("kin_name", "Enter the full name of the next of kin.");
@@ -1899,7 +1914,7 @@ export default function CompanyClientsPage() {
                           <Input className="h-11" value={clientForm.town_or_village ?? ""} onChange={(event) => updateClient("town_or_village", event.target.value)} />
                         </Field>
                         <Field label="Physical address">
-                          <Input className="h-11" value={clientForm.physical_address ?? ""} onChange={(event) => updateClient("physical_address", event.target.value)} />
+                          <Textarea aria-label="Borrower physical address" className="min-h-24 resize-y" rows={3} maxLength={500} value={clientForm.physical_address ?? ""} onChange={(event) => updateClient("physical_address", event.target.value)} />
                         </Field>
                       </div>
 
@@ -2007,7 +2022,7 @@ export default function CompanyClientsPage() {
                     <FormSection
                       icon={Landmark}
                       title="Banking details"
-                      description="Capture the borrower’s bank account for salary, payout and repayment workflows. The step may be skipped when banking information is not yet available."
+                      description="Capture the borrower’s bank account for salary, payout and repayment workflows. A bank statement is required even if account details are entered later."
                     >
                       <div data-registration-target="banking" role="group" aria-label="Banking details" tabIndex={-1}>
                         <ClientBankingRegistrationStep
@@ -2017,6 +2032,39 @@ export default function CompanyClientsPage() {
                         />
                       </div>
                     </FormSection>
+                  )}
+
+                  {(clientStep === 2 || clientStep === 3) && (
+                    <fieldset data-registration-target="documents" tabIndex={-1} disabled={saving || checkingDocument || recoveryLocked}
+                      className="space-y-3 rounded-xl border bg-muted/20 p-4">
+                      <legend className="px-2 text-sm font-semibold">
+                        {clientStep === 2 ? (payslipRequired ? "Government payslip · Required" : "Payslip · Optional") : "Bank statement · Required"}
+                      </legend>
+                      <p className="text-sm text-muted-foreground">{clientStep === 2 && payslipRequired ? "Attach one payslip page for this employee only." : "Attach only this borrower’s document."} PDF, JPG or PNG up to 25 MB. Saved confidentially when registration succeeds.</p>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="cursor-pointer rounded-lg border border-primary/50 p-3 text-sm font-semibold text-primary focus-within:ring-2">
+                          {incomeFile ? "Replace" : "Choose"} {incomeLabel}
+                          <input type="file" className="sr-only" accept=".jpg,.jpeg,.png,.pdf" onChange={event => {
+                            const file = event.currentTarget.files?.[0];
+                            event.currentTarget.value = "";
+                            if (file) void selectAttachment(incomeKey, file, incomeLabel);
+                          }} />
+                        </label>
+                        {checkingDocument && <span role="status">Checking file…</span>}
+                        {incomeFile && <>
+                          <RegistrationPrivateValue label={incomeLabel + " file name"} value={incomeFile.name} filename locked={hideReviewValues} />
+                          <Button type="button" variant="ghost" onClick={() => changeAttachment(incomeKey)}>Remove</Button>
+                        </>}
+                      </div>
+                      {clientStep === 2 && !existingBorrowerFound && <RegistrationIncome
+                        key={payRevision + "-" + clientForm.employment_type + "-" + externalDebtMonthlyCommitment}
+                        commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={needsCdasVerification}
+                        employee={governmentEmployeeNumber} applyGross={value => updateClient("monthly_income", value)}
+                        verify={value => {
+                          updateClient("cdas_employee_number", value);
+                          void verifyEmployeeOnBlur(value);
+                        }} />}
+                    </fieldset>
                   )}
 
                   {clientStep === 4 && (
@@ -2148,10 +2196,10 @@ export default function CompanyClientsPage() {
                       <FormSection
                         icon={FileText}
                         title="Supporting documents"
-                        description="Optional · PDF, JPG or PNG up to 25 MB each. Saved as confidential files under Client profile → Documents when you open the account."
+                        description="PDF, JPG or PNG up to 25 MB each. Saved as confidential files under Client profile → Documents when you open the account."
                       >
                         <p className="text-sm text-muted-foreground" role="status">
-                          {checkingDocument ? "Checking file…" : `${Object.values(registrationFiles).filter(Boolean).length} of 3 optional files attached`}.
+                          {checkingDocument ? "Checking file…" : `${Object.values(registrationFiles).filter(Boolean).length} of 3 files attached`}.
                           {" "}Changing files clears both consents.
                         </p>
                         <fieldset data-registration-target="documents" aria-label="Supporting documents" tabIndex={-1} disabled={saving || checkingDocument || recoveryLocked} className="grid gap-4 lg:grid-cols-3">
@@ -2160,7 +2208,7 @@ export default function CompanyClientsPage() {
                             const file = registrationFiles[key];
                             return (
                               <div key={key} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/20 p-4">
-                                <p className="text-sm font-bold">{label}</p>
+                                <p className="text-sm font-bold">{label} · {key === "bank_statement" || (key === "payslip" && payslipRequired) ? "Required" : "Optional"}</p>
                                 {key === "identity" && (
                                   <Select value={identityType} disabled={saving || checkingDocument || recoveryLocked} onValueChange={(choice) => {
                                     setIdentityChoice(choice === "passport" ? "passport" : "national_id");

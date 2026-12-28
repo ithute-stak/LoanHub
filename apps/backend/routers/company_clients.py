@@ -5,6 +5,7 @@ from typing import Annotated
 import calendar
 import logging
 from time import perf_counter
+from subprocess import SubprocessError
 
 import structlog
 from io import BytesIO
@@ -99,6 +100,7 @@ from database.schemas.company_clients import (
 from database.schemas.payment import PaymentTransactionRead
 from database.session import get_db
 from services.company_client_service import (
+    government_employee,
     registration_conflicts,
     borrower_existing_loan_exposure,
     external_debt_payload,
@@ -2321,7 +2323,6 @@ def registration_id_scan(
     preview_encoding: Annotated[str | None, Form()] = None,
 ):
     entered = perf_counter()
-    from subprocess import SubprocessError
     from PIL.Image import DecompressionBombError
     from services.file_service import _scan_content, _validate_content
 
@@ -2422,6 +2423,98 @@ async def _preflight_registration_file(kind: str, upload: UploadFile) -> None:
         raise HTTPException(422, f"{label} appears incomplete. Choose another copy.")
 
 
+async def _check_government_slip(upload: UploadFile):
+    # The originals are stored as supplied. Never file a batch against one account.
+    from services.file_service import _scan_content
+    from services.registration_payslip import single_page
+
+    if not (upload.filename or "").lower().endswith(".pdf"):
+        return
+    raw = await upload.read()
+    await upload.seek(0)
+    await run_in_threadpool(_scan_content, raw)
+    try:
+        valid = await run_in_threadpool(single_page, raw)
+    except (OSError, SubprocessError):
+        valid = False
+    if not valid:
+        raise HTTPException(422, "Attach one page for this government employee only.")
+
+
+@router.post("/registration-payslip-preview")
+def registration_payslip_preview(
+    response: Response, payslip: UploadFile = File(...),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    from services.file_service import _scan_content, _validate_content
+    from services.registration_payslip import preview
+
+    require_tenant_roles(context, LENDING_ROLES)
+    if not context.company_id:
+        raise HTTPException(403, "Select a company first.")
+    response.headers["Cache-Control"] = "private, no-store"
+    if not reader.slots.acquire(blocking=False):
+        raise HTTPException(429, "Document reader busy. Try again shortly.")
+    try:
+        limit = min(25, max(1, settings.FILE_MAX_UPLOAD_MB)) * 1024 * 1024
+        raw = payslip.file.read(limit + 1)
+        if len(raw) > limit:
+            raise HTTPException(413, "Payslip exceeds the upload limit.")
+        mime, _ = _validate_content(raw, original_name=payslip.filename or "",
+                                    declared_mime=payslip.content_type or "")
+        if mime not in {"application/pdf", "image/jpeg", "image/png"}:
+            raise HTTPException(415, "Choose a PDF, JPG or PNG.")
+        _scan_content(raw)
+        try:
+            return preview(raw)
+        except Exception:
+            raise HTTPException(422, "Cannot read this layout. Check one clear payslip manually.") from None
+    finally:
+        reader.slots.release()
+
+
+class RegistrationBudget(BaseModel, extra="forbid"):
+    net: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    living: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    debt: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    dependants: int = Field(ge=0, le=999)
+
+
+def registration_budget(
+    payload: RegistrationBudget, response: Response,
+    db: Session = Depends(get_db), context: TenantContext = Depends(get_tenant_context),
+):
+    from types import SimpleNamespace
+    from database.models.origination import OriginationPolicy
+    from services.quick_loan_affordability_service import quick_loan_affordability
+
+    require_tenant_roles(context, LENDING_ROLES)
+    if not context.company_id:
+        raise HTTPException(403, "Select a company first.")
+    response.headers["Cache-Control"] = "private, no-store"
+    policy = db.query(OriginationPolicy).filter(OriginationPolicy.company_id == context.company_id).first()
+    if policy is None:
+        raise HTTPException(409, "No lending policy configured for this company.")
+    assessment = quick_loan_affordability(
+        borrower=SimpleNamespace(net_monthly_income=payload.net, other_monthly_income=0,
+                                 monthly_living_expenses=payload.living, monthly_debt_repayments=payload.debt,
+                                 dependants=payload.dependants),
+        policy=policy, proposed_installment=Decimal("0"),
+    )
+    disposable = (payload.net - payload.living - payload.debt
+                  - payload.dependants * (policy.dependant_allowance or 0) - (policy.living_expense_buffer or 0))
+    ceiling = min(Decimal(assessment["maximum_affordable_installment"]),
+                  disposable - (policy.min_disposable_after_installment or 0))
+    if payload.net < (policy.min_verified_net_income or 0):
+        ceiling = Decimal("0")
+    return {"disposable": str(disposable), "estimate": str(max(Decimal("0"), ceiling))}
+
+
+router.add_api_route(
+    "/registration-budget", registration_budget, methods=["POST"], route_class_override=RegistrationRoute,
+)
+
+
 async def register_with_documents(
     registration: str = Form(...),
     identity_type: str = Form("national_id"),
@@ -2446,8 +2539,13 @@ async def register_with_documents(
     uploads = [(kind, upload) for kind, upload in (
         (identity_type, identity), ("payslip", payslip), ("bank_statement", bank_statement)
     ) if upload is not None]
-    if not uploads:
-        raise HTTPException(422, "Choose a document to upload.")
+    if bank_statement is None:
+        raise HTTPException(422, "Bank statement required.")
+    if payload.registration_intent != "link" and government_employee(payload):
+        if payslip is None:
+            raise HTTPException(422, "Government employees must provide a payslip.")
+        if not (payload.cdas_employee_number or "").strip():
+            raise HTTPException(422, "Enter the government employee number.")
     for kind, upload in uploads:
         await _preflight_registration_file(kind, upload)
 
@@ -2456,6 +2554,12 @@ async def register_with_documents(
         _guard_registration(db, context, payload.registration_request_id)
         account = create_assisted_company_client(db, payload=payload, context=context, commit=False)
         assert_branch_scope(context, account.branch_id)
+        if government_employee(getattr(account, "borrower", None)) or (
+            payload.registration_intent != "link" and government_employee(payload)
+        ):
+            if payslip is None:
+                raise HTTPException(422, "Government employees must provide a payslip.")
+            await _check_government_slip(payslip)
         for kind, upload in uploads:
             await save_upload(
                 db, upload, context, category=PROFILE_DOCUMENT_CATEGORIES[kind],
@@ -2485,20 +2589,7 @@ def open_company_client_account(
     context: TenantContext = Depends(get_tenant_context),
 ):
     require_tenant_roles(context, LENDING_ROLES)
-    request_id = payload.registration_request_id
-    if request_id is None:
-        return _client_read(create_assisted_company_client(db, payload=payload, context=context))
-    try:
-        _guard_registration(db, context, request_id)
-        account = create_assisted_company_client(db, payload=payload, context=context, commit=False)
-        assert_branch_scope(context, account.branch_id)
-        result = _client_read(account)
-        _stage_registration_receipt(db, context, request_id, account)
-        db.commit()
-        return result
-    except Exception:
-        db.rollback()
-        raise
+    raise HTTPException(422, "Bank statement required. Use registration with documents.")
 
 
 router.add_api_route(
