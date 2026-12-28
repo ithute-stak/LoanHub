@@ -234,7 +234,7 @@ export function EmployerGroupRegistrationField({
               <div className="space-y-1">
                 <Label className="text-xs font-black tracking-[0.01em] text-foreground/90">Employee No.</Label>
                 <p className="text-[11px] leading-4 text-muted-foreground/90">
-                  Required for government employees. Verification runs when you leave this field. CDAS does not automatically become the collection method.
+                  Required for government employees. {onCdasEmployeeNumberBlur ? "Verification runs when you leave this field." : "Verify the number in the payslip section below."} CDAS does not automatically become the collection method.
                 </p>
               </div>
               <Input
@@ -249,7 +249,7 @@ export function EmployerGroupRegistrationField({
                 required
               />
               <p id="government-employee-cdas-verification" role="status" aria-live="polite" className={`text-xs ${cdasEmployeeVerificationStatus === "verified" ? "text-emerald-600 dark:text-emerald-400" : cdasEmployeeVerificationStatus === "invalid" ? "text-destructive" : "text-muted-foreground"}`}>
-                {cdasEmployeeVerificationStatus === "checking" ? "Checking employee number with CDAS..." : cdasEmployeeVerificationMessage || "Enter the number, then leave this field to verify it."}
+                {cdasEmployeeVerificationStatus === "checking" ? "Checking employee number with CDAS..." : cdasEmployeeVerificationMessage || (onCdasEmployeeNumberBlur ? "Enter the number, then leave this field to verify it." : "Use the number on the payslip.")}
               </p>
             </div>
           ) : null}
