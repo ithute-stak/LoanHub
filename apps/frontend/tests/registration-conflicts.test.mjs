@@ -16,7 +16,7 @@ function wizard(step = 0) {
   const state = {
     editingReview:false, setEditingReview:v=>state.editingReview=v,
     clientStep: step, LAST_CLIENT_STEP: 5, CLIENT_STEPS: [0,1,2,3,4,5],
-    clientForm: {phone:"50000000", email:"demo@example.com", passport_number:"ABC1234",
+    payslipRequired:false, clientForm: {phone:"50000000", email:"demo@example.com", passport_number:"ABC1234",
       next_of_kin:{name:"Contact",relationship:"Sibling",phone:"50000001"}, external_debts:[], temporary_password:"private", bank_account:null},
     existingBorrowerFound:false, borrowerAlreadyLinked:false, existingLoanCheck:null,
     contactRequest:{current:null}, documentRequest:{current:null}, submissionPending:{current:false}, AbortController,
