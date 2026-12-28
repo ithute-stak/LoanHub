@@ -22,7 +22,7 @@ function draft(initial = {}) {
     setDiscardRequest:value=>state.discardRequest=value, setScanPending:value=>state.scanPending=value,
     registrationAttempt:{current:null}, setRecovery(){}, fromPayslip:{current:{income:true, employee:true}},
     editingIdentity: {current: null}, lookupRequest: {current: null},
-    cdasVerificationSequence: {current: 7}, scanGeneration: 0, existingLoanCheckNonce: 0,
+    invalidateCdasVerification:()=>{}, cdasVerificationSequence: {current: 7}, scanGeneration: 0, existingLoanCheckNonce: 0,
     registrationFiles: {identity: "old", payslip: "old", bank_statement: "old"},
     identityChoice: "passport", existingLoanCheck: {borrower_found: true},
     useCallback: fn => fn, toast: {warning() {}}, AbortController,
