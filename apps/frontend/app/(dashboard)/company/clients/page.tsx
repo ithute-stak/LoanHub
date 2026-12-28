@@ -327,6 +327,7 @@ export default function CompanyClientsPage() {
   const [clientStepErrors, setClientStepErrors] = useState<string[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const submissionPending = useRef(false);
+  const confirmPassword = useRef<HTMLInputElement>(null);
   const contactRequest = useRef<AbortController | null>(null);
   const [checkingContacts, setCheckingContacts] = useState(false);
 
@@ -903,6 +904,16 @@ export default function CompanyClientsPage() {
       if (!existingBorrowerFound && String(clientForm.temporary_password ?? "").trim().length < 10) {
         errors.push("Create a temporary password with at least 10 characters.");
       }
+      if (!existingBorrowerFound) {
+        const password = clientForm.temporary_password ?? "";
+        if (password !== password.trim() || password.includes("\u0000") || new TextEncoder().encode(password).length > 72) {
+          errors.push("Remove outer spaces and null characters and keep the password within 72 bytes.");
+        }
+        if (!/\p{Lu}/u.test(password) || !/\p{Ll}/u.test(password) || !/\p{Nd}/u.test(password)) {
+          errors.push("Use uppercase and lowercase letters and a number.");
+        }
+        if (password !== confirmPassword.current?.value) errors.push("The temporary passwords must match.");
+      }
       if (registrationFiles.identity && !(identityType === "passport" ? passport : nationalId)) {
         errors.push("Enter the matching document number in Identity and address or remove the identity upload.");
       }
@@ -918,9 +929,17 @@ export default function CompanyClientsPage() {
     return errors;
   }
 
+  function leaveReview() {
+    // Approval belongs to the details just reviewed, never to a later edit.
+    setClientForm(current => ({
+      ...current, temporary_password: "", consent_to_credit_checks: false, consent_to_share_profile: false,
+    }));
+  }
+
   async function moveToClientStep(target: ClientStep) {
     if (submissionPending.current || contactRequest.current) return;
     if (target <= clientStep) {
+      if (clientStep === LAST_CLIENT_STEP && target < clientStep) leaveReview();
       setClientStepErrors([]);
       setClientStep(target);
       return;
@@ -984,8 +1003,7 @@ export default function CompanyClientsPage() {
 
   function previousClientStep() {
     if (clientStep <= 0) return;
-    setClientStepErrors([]);
-    setClientStep((clientStep - 1) as ClientStep);
+    void moveToClientStep((clientStep - 1) as ClientStep);
   }
 
   function updateLoan<K extends keyof InternalClientLoanRequestCreate>(
@@ -1015,6 +1033,7 @@ export default function CompanyClientsPage() {
     );
     if (firstInvalidStep !== undefined) {
       const errors = validateClientStep(firstInvalidStep);
+      if (firstInvalidStep !== LAST_CLIENT_STEP) leaveReview();
       setClientStep(firstInvalidStep);
       setClientStepErrors(errors);
       toast.warning("Review the borrower registration details.", {
@@ -1030,6 +1049,7 @@ export default function CompanyClientsPage() {
       existingLoanCheckStatus !== "ready"
       || existingLoanCheck?.national_id.trim() !== submittedNationalId
     )) {
+      leaveReview();
       setClientStep(0);
       toast.error("Verify this national ID before submitting the registration.");
       return;
@@ -1904,29 +1924,33 @@ export default function CompanyClientsPage() {
                       <FormSection
                         icon={ClipboardCheck}
                         title="Review borrower information"
-                        description="Confirm the captured details before creating or linking the borrower account."
+                        description={existingBorrowerFound
+                          ? "Check the entered details against the borrower. Linking keeps the existing login and shared profile. Only company-specific details are added."
+                          : "Check each section with the borrower. Going back clears consent and the temporary password."}
                       >
                         <div className="grid gap-4 md:grid-cols-2">
-                          <ReviewCard icon={UserRound} title="Borrower">
+                          <ReviewCard icon={UserRound} title="Borrower" onEdit={saving ? undefined : () => void moveToClientStep(0)}>
                             <ReviewItem label="Full name" value={[clientForm.first_name, clientForm.middle_name, clientForm.last_name].filter(Boolean).join(" ") || "Not supplied"} />
                             <ReviewItem label="Phone" value={clientForm.phone || "Not supplied"} />
                             <ReviewItem label="Email" value={clientForm.email || "Not supplied"} />
+                            <ReviewItem label="Gender" value={titleCase(clientForm.gender)} />
+                            <ReviewItem label="Marital status" value={clientForm.marital_status ? titleCase(clientForm.marital_status) : "Not supplied"} />
                             <ReviewItem label="Date of birth" value={clientForm.date_of_birth ? formatDate(clientForm.date_of_birth) : "Not supplied"} />
                           </ReviewCard>
-                          <ReviewCard icon={MapPin} title="Identity and residence">
+                          <ReviewCard icon={MapPin} title="Identity and residence" onEdit={saving ? undefined : () => void moveToClientStep(1)}>
                             <ReviewItem label="National ID" value={clientForm.national_id || "Not supplied"} />
                             <ReviewItem label="Passport" value={clientForm.passport_number || "Not supplied"} />
                             <ReviewItem label="Nationality" value={optional(clientForm.nationality) || "Not supplied"} />
                             <ReviewItem label="District" value={clientForm.district || "Not supplied"} />
                             <ReviewItem label="Address" value={[clientForm.town_or_village, clientForm.physical_address].filter(Boolean).join(", ") || "Not supplied"} />
                           </ReviewCard>
-                          <ReviewCard icon={UsersRound} title="Next of kin">
+                          <ReviewCard icon={UsersRound} title="Next of kin" onEdit={saving ? undefined : () => void moveToClientStep(4)}>
                             <ReviewItem label="Full name" value={clientForm.next_of_kin.name} />
                             <ReviewItem label="Relationship" value={clientForm.next_of_kin.relationship} />
                             <ReviewItem label="Phone" value={clientForm.next_of_kin.phone} />
                             <ReviewItem label="Address" value={clientForm.next_of_kin.address || "Not supplied"} />
                           </ReviewCard>
-                          <ReviewCard icon={BriefcaseBusiness} title="Employment and affordability">
+                          <ReviewCard icon={BriefcaseBusiness} title="Employment and affordability" onEdit={saving || existingBorrowerFound ? undefined : () => void moveToClientStep(2)}>
                             {existingBorrowerFound ? (
                               <ReviewItem label="Employment and payroll" value="Existing details retained" />
                             ) : <>
@@ -1945,10 +1969,24 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Monthly income" value={clientForm.monthly_income !== null ? formatMoney(clientForm.monthly_income) : "Not supplied"} />
                             <ReviewItem label="External loans" value={clientForm.external_debts.length > 0 ? `${clientForm.external_debts.length} tracked · ${formatMoney(externalDebtBalanceTotal)}` : "None recorded"} />
                             </>}
+                            <ReviewItem label="LoanHub balance" value={formatMoney(loanHubOutstandingTotal)} />
+                            {!existingBorrowerFound && clientForm.external_debts.map((debt, index) => (
+                              <details key={index} className="rounded-lg border p-3 text-sm">
+                                <summary className="cursor-pointer font-medium">{debt.creditor} · {formatMoney(debt.current_balance)}</summary>
+                                <div className="mt-2 space-y-2">
+                                  <ReviewItem label="Start date" value={debt.started_on ? formatDate(debt.started_on) : "Not supplied"} />
+                                  <ReviewItem label="Original amount" value={formatMoney(debt.original_amount)} />
+                                  <ReviewItem label="Instalment" value={formatMoney(debt.installment_amount) + " · " + titleCase(debt.installment_frequency)} />
+                                  <ReviewItem label="Remaining" value={String(debt.remaining_installments ?? "Not supplied")} />
+                                  <ReviewItem label="Next due" value={debt.next_due_date ? formatDate(debt.next_due_date) : "Not supplied"} />
+                                  <ReviewItem label="Status" value={titleCase(debt.status ?? "active")} />
+                                </div>
+                              </details>
+                            ))}
                             <ReviewItem label="Monthly debt commitment" value={formatMoney(externalDebtMonthlyCommitment)} />
                             <ReviewItem label="Total exposure" value={formatMoney(combinedExistingExposure)} />
                           </ReviewCard>
-                          <ReviewCard icon={Landmark} title="Banking">
+                          <ReviewCard icon={Landmark} title="Banking" onEdit={saving || existingBorrowerFound ? undefined : () => void moveToClientStep(3)}>
                             {existingBorrowerFound ? (
                               <ReviewItem label="Bank accounts" value="Existing details retained" />
                             ) : <>
@@ -1959,9 +1997,10 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Salary account" value={clientForm.bank_account ? (clientForm.bank_account.salary_account ? "Yes" : "No") : "Not supplied"} />
                             </>}
                           </ReviewCard>
-                          <ReviewCard icon={BadgeCheck} title="Account outcome">
+                          <ReviewCard icon={BadgeCheck} title="Account outcome" onEdit={saving ? undefined : () => void moveToClientStep(1)}>
                             <ReviewItem label="Registration" value={existingBorrowerFound ? "Link existing LoanHub borrower" : "Create a new borrower account"} />
-                            <ReviewItem label="Company status" value={borrowerAlreadyLinked ? "Already linked" : "Ready to continue"} />
+                            <ReviewItem label="Consent" value={clientForm.consent_to_credit_checks && clientForm.consent_to_share_profile ? "Both confirmed" : "Confirmation required"} />
+                            <ReviewItem label="Login" value={existingBorrowerFound ? "Existing login retained" : "Password change required at first sign-in"} />
                             <ReviewItem label="Branch" value={branches.find((branch) => branch.id === clientForm.branch_id)?.name || "Active staff branch"} />
                             <ReviewItem label="Loan check" value={existingLoanCheckStatus === "ready" ? "Completed" : clientForm.national_id ? titleCase(existingLoanCheckStatus) : "Not applicable"} />
                           </ReviewCard>
@@ -2033,13 +2072,19 @@ export default function CompanyClientsPage() {
                           <Field
                             label={existingBorrowerFound ? "Existing login account" : "Temporary password"}
                             required={!existingBorrowerFound}
-                            description={existingBorrowerFound ? "The existing LoanHub login will be linked; no replacement password is created." : "At least 10 characters. The borrower should change it after signing in."}
+                            description={existingBorrowerFound ? "The existing LoanHub login will be linked; no replacement password is created." : "Use at least 10 characters with uppercase and lowercase letters and a number. The borrower must change it at first sign-in."}
                           >
                             <div className="relative">
                               <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
+                              <Input readOnly={saving} maxLength={72} className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
                             </div>
                           </Field>
+                          {!existingBorrowerFound && (
+                            <Field label="Confirm temporary password" required>
+                              <Input ref={confirmPassword} className="h-11" type="password" required minLength={10} maxLength={72}
+                                autoComplete="new-password" readOnly={saving} onChange={() => setClientStepErrors([])} />
+                            </Field>
+                          )}
                       </FormSection>
 
                       <FormSection
@@ -2056,12 +2101,14 @@ export default function CompanyClientsPage() {
                             onCheckedChange={() => undefined}
                           />
                           <ConsentChoice
+                            disabled={saving}
                             label="Consent to credit checks"
                             description="Authorises affordability and permitted credit-information checks."
                             checked={clientForm.consent_to_credit_checks}
                             onCheckedChange={(value) => updateClient("consent_to_credit_checks", value)}
                           />
                           <ConsentChoice
+                            disabled={saving}
                             label="Consent to share profile"
                             description="Allows this company to use the borrower profile for lending workflows."
                             checked={clientForm.consent_to_share_profile}
@@ -2344,10 +2391,12 @@ function ReviewMetric({ label, value }: { label: string; value: string }) {
 }
 
 function ReviewCard({
+  onEdit,
   icon: Icon,
   title,
   children,
 }: {
+  onEdit?: () => void;
   icon: typeof UserRound;
   title: string;
   children: ReactNode;
@@ -2358,6 +2407,7 @@ function ReviewCard({
         <CardTitle className="flex items-center gap-2 text-sm">
           <Icon className="h-4 w-4 text-primary" />
           {title}
+          {onEdit && <Button type="button" variant="ghost" size="sm" className="ml-auto h-7" aria-label={`Edit ${title}`} onClick={onEdit}>Edit</Button>}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 p-4">{children}</CardContent>
