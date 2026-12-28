@@ -204,7 +204,21 @@ def registration_phone_key(number: str) -> str:
     return digits[3:] if digits.startswith("266") and len(digits) == 11 else digits
 
 
+class RegistrationContactCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    phone: str = Field(min_length=8, max_length=30)
+    email: EmailStr | None = None
+    passport_number: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9]{5,100}$")
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        return ClientNextOfKin.validate_phone(value)
+
+
 class CompanyClientRegistration(AssistedCompanyClientCreate):
+    # Older callers infer the operation from the ID lookup.
+    registration_intent: Literal["new", "link"] | None = None
     passport_number: str | None = Field(default=None, max_length=100, validate_default=True)
     next_of_kin: ClientNextOfKin
 
