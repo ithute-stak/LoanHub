@@ -1,0 +1,92 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { runInNewContext } from "node:vm";
+
+const page = readFileSync(new URL("../app/(dashboard)/company/clients/page.tsx", import.meta.url), "utf8");
+function block(start, end) {
+  const i = page.indexOf(start);
+  const j = page.indexOf(end, i);
+  assert.ok(i >= 0 && j > i);
+  return page.slice(i, j);
+}
+
+function wizard(step = 0) {
+  const state = {
+    clientStep: step, LAST_CLIENT_STEP: 5, CLIENT_STEPS: [0,1,2,3,4,5],
+    clientForm: {phone:"50000000", email:"demo@example.com", passport_number:"ABC1234",
+      next_of_kin:{name:"Contact",relationship:"Sibling",phone:"50000001"}, external_debts:[], temporary_password:"private", bank_account:null},
+    existingBorrowerFound:false, borrowerAlreadyLinked:false, existingLoanCheck:null,
+    contactRequest:{current:null}, submissionPending:{current:false}, AbortController,
+    validateClientStep:()=>[], optional:v=>v?.trim() || null, activeExternalDebtBalance:()=>0,
+    setClientStep:v=>state.clientStep=v, setClientStepErrors:v=>state.errors=v,
+    setCheckingContacts:v=>state.checking=v, setSaving:v=>state.saving=v,
+    registrationFiles:{}, identityType:"passport", setClients(){}, resetClientDialog(){}, setClientDialog(){},
+    toast:{success(){}, error(m){throw Error(m)}}, getErrorMessage:e=>e.message,
+    checkRegistrationContacts:async ()=>[], calls:[],
+    openCompanyClientAccount:data=>new Promise(resolve=>{state.calls.push(data);state.finish=resolve}),
+  };
+  const src = [
+    block("async function moveToClientStep", "function nextClientStep"),
+    block("async function submitClient", "function startInternalLoan").split("\n  }\n")[0]+"\n  }",
+    "({moveToClientStep,submitClient})",
+  ].join("\n");
+  return Object.assign(state, runInNewContext(stripTypeScriptTypes(src), state));
+}
+
+test("check sends minimal fields and routes conflicts to their step", async () => {
+  for (const field of ["phone","email","passport_number"]) {
+    const w = wizard(1);
+    w.checkRegistrationContacts = async data => {
+      w.fields = Object.keys(data).sort();
+      return [field];
+    };
+    await w.moveToClientStep(2);
+    assert.deepEqual(w.fields, ["email","passport_number","phone"]);
+    assert.equal(w.clientStep, field === "passport_number" ? 1 : 0);
+    assert.match(w.errors[0], /already registered/);
+  }
+});
+
+test("a failed or cancelled check cannot advance a draft", async () => {
+  const w = wizard();
+  w.checkRegistrationContacts = async ()=>{throw Error("unavailable")};
+  await w.moveToClientStep(1);
+  assert.equal(w.clientStep,0);
+  assert.match(w.errors[0],/unavailable/);
+  w.checkRegistrationContacts = ()=>new Promise(resolve=>w.release=resolve);
+  const pending = w.moveToClientStep(1);
+  w.contactRequest.current.abort();
+  w.release([]);
+  await pending;
+  assert.equal(w.clientStep,0);
+  assert.equal(w.checking,false);
+  w.checkRegistrationContacts = async ()=>[];
+  await w.moveToClientStep(1);
+  assert.equal(w.clientStep,1);
+});
+
+test("existing link skips contact collision with its own login", async () => {
+  const w = wizard();
+  w.existingBorrowerFound = true;
+  w.checkRegistrationContacts = async ()=>["phone"];
+  await w.moveToClientStep(1);
+  assert.equal(w.clientStep,1);
+});
+
+test("rapid double submit sends one request with explicit intent", async () => {
+  for (const link of [false,true]) {
+    const w = wizard(5);
+    w.existingBorrowerFound = link;
+    const event = {preventDefault(){}};
+    const first = w.submitClient(event);
+    const second = w.submitClient(event);
+    assert.equal(w.calls.length,1);
+    assert.equal(w.calls[0].registration_intent,link ? "link" : "new");
+    assert.equal(w.calls[0].temporary_password,link ? null : "private");
+    w.finish({opening_fee_amount:0});
+    await Promise.all([first,second]);
+    assert.equal(w.saving,false);
+  }
+});
