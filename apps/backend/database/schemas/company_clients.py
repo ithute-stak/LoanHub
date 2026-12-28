@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, UUID4, ConfigDict, EmailStr, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from database.models.enums import (
     EmploymentStatus,
@@ -304,6 +304,7 @@ class CompanyClientRegistration(AssistedCompanyClientCreate):
         return value
 
     # Older callers infer the operation from the ID lookup.
+    registration_request_id: UUID4 | None = None
     registration_intent: Literal["new", "link"] | None = None
     passport_number: str | None = Field(default=None, max_length=100, validate_default=True)
     next_of_kin: ClientNextOfKin
