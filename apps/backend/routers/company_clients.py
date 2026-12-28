@@ -62,6 +62,7 @@ from database.models.user import User
 from database.schemas.company_clients import (
     AssistedCompanyClientCreate,
     CompanyClientRegistration,
+    RegistrationContactCheck,
     ClientNextOfKin,
     CashOpeningFeeSettlementCreate,
     CompanyClientExistingLoanCheckRead,
@@ -93,6 +94,7 @@ from database.schemas.company_clients import (
 from database.schemas.payment import PaymentTransactionRead
 from database.session import get_db
 from services.company_client_service import (
+    registration_conflicts,
     borrower_existing_loan_exposure,
     external_debt_payload,
     normalized_monthly_debt_installment,
@@ -1154,6 +1156,20 @@ def update_company_client_case_entry(
         .one()
     )
     return _case_entry_read(entry)
+
+
+@router.post("/registration-check")
+def check_registration_contacts(
+    payload: RegistrationContactCheck,
+    response: Response,
+    db: Session = Depends(get_db),
+    context: TenantContext = Depends(get_tenant_context),
+):
+    require_tenant_roles(context, LENDING_ROLES)
+    response.headers["Cache-Control"] = "no-store"
+    return {"conflicts": registration_conflicts(
+        db, phone=payload.phone, email=payload.email, passport_number=payload.passport_number,
+    )}
 
 
 @router.get(

@@ -209,6 +209,21 @@ export async function checkCompanyClientExistingLoans(
   ).data;
 }
 
+type ConflictField = "phone" | "email" | "passport_number";
+
+export async function checkRegistrationContacts(
+  contact: Pick<AssistedCompanyClientCreate, "phone" | "email" | "passport_number">,
+  signal: AbortSignal,
+): Promise<ConflictField[]> {
+  const { data } = await api.post<{ conflicts: ConflictField[] }>(
+    "/company-clients/registration-check",
+    { phone: contact.phone, email: contact.email, passport_number: contact.passport_number },
+    { signal, timeout: 10000 },
+  );
+  if (!Array.isArray(data?.conflicts)) throw new Error("Missing registration check");
+  return data.conflicts;
+}
+
 export type RegistrationFiles = {
   identity?: File;
   payslip?: File;
@@ -216,7 +231,7 @@ export type RegistrationFiles = {
 };
 
 export async function openCompanyClientAccount(
-  payload: AssistedCompanyClientCreate,
+  payload: AssistedCompanyClientCreate & { registration_intent?: "new" | "link" },
   documents: RegistrationFiles = {},
   identityType: "national_id" | "passport" = "national_id",
 ): Promise<CompanyClient> {
