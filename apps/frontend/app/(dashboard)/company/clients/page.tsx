@@ -4,6 +4,8 @@ import {
   hasLetters, incomeErrors, needsRegularIncome, pastBirthDate, registrationDebtErrors,
   registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
+import { forgetSubmission, rememberSubmission } from "@/lib/registration-recovery";
+import { RegistrationRecoveryNotice } from "@/components/clients/registration-recovery-notice";
 import { registrationFileError } from "@/lib/registration-documents";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
@@ -1040,6 +1042,7 @@ export default function CompanyClientsPage() {
       const outcome = await checkRegistrationOutcome(requestId);
       if (registrationAttempt.current !== requestId || loadedScopeRef.current !== scopeKey) return;
       if (outcome.status === "completed") {
+        forgetSubmission(scopeKey, requestId);
         resetClientDialog();
         setClientDialog(false);
         toast.success("Registration confirmed", { description: "Client reference " + outcome.account_reference });
@@ -1157,6 +1160,7 @@ export default function CompanyClientsPage() {
       requestId = registrationAttempt.current ?? crypto.randomUUID();
       registrationAttempt.current = requestId;
       setRecovery(null);
+      rememberSubmission(scopeKey, requestId);
       const created = await openCompanyClientAccount({
         ...clientForm,
         registration_request_id: requestId,
@@ -1189,6 +1193,7 @@ export default function CompanyClientsPage() {
         job_title: ["employed", "self_employed"].includes(clientForm.employment_status) ? optional(clientForm.job_title) : null,
         salary_date: clientForm.income_day ? String(clientForm.income_day) : optional(clientForm.salary_date),
       }, registrationFiles, identityType);
+      forgetSubmission(scopeKey, requestId);
       if (registrationAttempt.current !== requestId || loadedScopeRef.current !== scopeKey) return;
       setClients((current) => [created, ...current.filter(row => row.id !== created.id)]);
       resetClientDialog();
@@ -1208,6 +1213,7 @@ export default function CompanyClientsPage() {
         await reconcileRegistration(requestId);
         return;
       }
+      if (requestId) forgetSubmission(scopeKey, requestId);
       toast.error(getErrorMessage(error, "The borrower account could not be opened."));
     } finally {
       submissionPending.current = false;
@@ -1394,6 +1400,9 @@ export default function CompanyClientsPage() {
 
   return (
     <div className="loanhub-page space-y-6">
+      {!clientDialog && currentUserId && activeCompanyId && (
+        <RegistrationRecoveryNotice key={scopeKey} scope={scopeKey} onConfirmed={() => void load(true)} />
+      )}
       <section className="loanhub-hero flex flex-col justify-between gap-5 p-6 lg:flex-row lg:items-end">
         <div>
           <p className="text-xs font-black uppercase tracking-[0.24em] text-primary">Company client book</p>
