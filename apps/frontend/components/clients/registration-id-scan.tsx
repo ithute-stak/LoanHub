@@ -87,7 +87,8 @@ type Details = {
   nationality?: string;
 };
 
-export function RegistrationIdScan({onApply, attached, currentId}: {
+export function RegistrationIdScan({onApply, attached, currentId, onPendingChange}: {
+  onPendingChange?: (pending: boolean) => void;
   onApply: (details: Details, file: File) => void;
   attached?: File;
   currentId: string;
@@ -96,6 +97,10 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{details: Details; file: File; timing: ScanTiming} | null>(null);
   const [error, setError] = useState("");
+  useEffect(() => {
+    onPendingChange?.(busy || preview !== null);
+    return () => onPendingChange?.(false);
+  }, [busy, preview, onPendingChange]);
   useEffect(() => {
     const timer = window.setTimeout(prepareScanConnection, 0);
     return () => {
