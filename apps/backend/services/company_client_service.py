@@ -600,9 +600,8 @@ def company_client_or_404(db: Session, *, account_id: UUID, company_id: UUID) ->
 def create_assisted_company_client(db: Session, *, payload, context: TenantContext, preserve_existing: bool = False, commit: bool = True) -> CompanyBorrowerAccount:
     """Open or link a borrower account for the active lending company.
 
-    A national-ID match reuses the existing global borrower identity after a
-    date-of-birth and surname check. This avoids duplicate identities and lets
-    the company see the borrower's current LoanHub exposure before lending.
+    All links preserve the shared profile. The legacy preserve_existing flag
+    only controls the employer-name fallback for new assisted onboarding.
     """
     branch_id = payload.branch_id or context.branch_id
     assert_branch_scope(context, branch_id)
@@ -659,86 +658,22 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
                 detail="This borrower already has an account with the active company.",
             )
 
-        if preserve_existing:
-            # Linking at a second lender must not clear payroll, employer or debt records.
-            if (not existing_person.user.phone or
-                    existing_person.user.phone.strip().removeprefix("+266") != phone.removeprefix("+266")
-                    or not borrower.consent_to_share_profile or not borrower.consent_to_credit_checks):
-                raise HTTPException(409, "Verify existing contact and consent with the borrower")
-            try:
-                return _create_company_borrower_account(
-                    db, borrower=borrower, branch_id=branch_id, context=context,
-                    source="existing_borrower_link", fee_config=fee_config,
-                    next_of_kin=next_of_kin,
-                    commit=commit,
-                )
-            except IntegrityError as exc:
-                db.rollback()
-                raise HTTPException(409, "This borrower is already linked") from exc
-
-        employer_group = (
-            resolve_employer_group(
-                db,
-                employer_group_id=payload.employer_group_id,
-                new_employer_group=payload.new_employer_group,
-            )
-            if is_employed
-            else None
-        )
-
-        borrower.consent_to_share_profile = bool(
-            borrower.consent_to_share_profile or payload.consent_to_share_profile
-        )
-        borrower.consent_to_credit_checks = bool(
-            borrower.consent_to_credit_checks or payload.consent_to_credit_checks
-        )
-        borrower.employment_status = payload.employment_status
-        borrower.employment_type = employment_type
-        borrower.employer_group_id = employer_group.id if employer_group is not None else None
-        borrower.employer_name = employer_group.name if employer_group is not None else None
-        borrower.income_day = payload.income_day
-        borrower.job_title = clean_optional(payload.job_title) if (is_employed or is_self_employed) else None
-        borrower.monthly_income = payload.monthly_income
-        borrower.salary_date = (
-            str(payload.income_day) if payload.income_day is not None else clean_optional(payload.salary_date)
-        )
+        # Linking is company-scoped. Never treat the incoming registration as
+        # permission to edit the shared borrower, bank, payroll or obligations.
+        if (not existing_person.user.phone or
+                existing_person.user.phone.strip().removeprefix("+266") != phone.removeprefix("+266")
+                or not borrower.consent_to_share_profile or not borrower.consent_to_credit_checks
+                or not payload.consent_to_share_profile or not payload.consent_to_credit_checks):
+            raise HTTPException(409, "Verify existing contact and consent with the borrower")
         try:
-            save_assisted_external_debts(
-                db,
-                borrower=borrower,
-                company_id=context.company_id,
-                user_id=context.user.id,
-                debts=payload.external_debts,
-                legacy_total=payload.existing_loan_total,
-                legacy_has_existing_loans=payload.has_existing_loans,
-            )
-            _save_assisted_banking_profile(
-                db,
-                borrower=borrower,
-                company_id=context.company_id,
-                bank_input=payload.bank_account,
-            )
-            if is_employed and employment_type == "government":
-                _save_assisted_cdas_payroll_profile(
-                    db, borrower=borrower, company_id=context.company_id, branch_id=branch_id,
-                    employee_number=getattr(payload, "cdas_employee_number", None), employer_group=employer_group,
-                )
             return _create_company_borrower_account(
-                db,
-                borrower=borrower,
-                branch_id=branch_id,
-                context=context,
-                source="existing_borrower_link",
-                fee_config=fee_config,
-                next_of_kin=next_of_kin,
-                commit=commit,
+                db, borrower=borrower, branch_id=branch_id, context=context,
+                source="existing_borrower_link", fee_config=fee_config,
+                next_of_kin=next_of_kin, commit=commit,
             )
-        except IntegrityError as error:
+        except IntegrityError as exc:
             db.rollback()
-            raise HTTPException(
-                status_code=409,
-                detail="The borrower is already linked to this company.",
-            ) from error
+            raise HTTPException(409, "This borrower is already linked") from exc
 
     if not payload.temporary_password:
         raise HTTPException(
