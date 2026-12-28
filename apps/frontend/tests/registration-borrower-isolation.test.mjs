@@ -16,7 +16,9 @@ function block(start, end) {
 // delayed synthetic lookup. No network, real identities, uploads or submit action.
 function draft(initial = {}) {
   const state = {
-    clientDialog: true,
+    clientDialog: true, scopeKey:"staff-a", discardRequest:null, scanPending:false,
+    submissionPending:{current:false}, documentRequest:{current:null}, useEffectEvent:fn=>fn,
+    setDiscardRequest:value=>state.discardRequest=value, setScanPending:value=>state.scanPending=value,
     registrationAttempt:{current:null}, setRecovery(){},
     editingIdentity: {current: null}, lookupRequest: {current: null},
     cdasVerificationSequence: {current: 7}, scanGeneration: 0, existingLoanCheckNonce: 0,
@@ -44,7 +46,7 @@ function draft(initial = {}) {
     "function apply(details, file) {",
     block("onApply={(details, file) => {", "}}").split("=> {")[1],
     "}",
-    "({emptyClient, updateClient, resetClientDialog, applyGlobalBorrowerLookup, lookup, apply})",
+    "({emptyClient, updateClient, resetClientDialog, requestDraftExit, confirmDraftExit, applyGlobalBorrowerLookup, lookup, apply})",
   ].join("\n");
   Object.assign(state, runInNewContext(stripTypeScriptTypes(code), state));
   state.clientForm = {...state.emptyClient, ...initial};
@@ -86,6 +88,9 @@ test("cancel, global selection and a replacement scan invalidate old data", () =
   assert.deepEqual({...s.clientForm},{...s.emptyClient,national_id:"22222222",first_name:"New"});
   assert.deepEqual({...s.registrationFiles},{identity:"fresh"});
   s.applyGlobalBorrowerLookup({action:"link",nationalId:"33333333"});
+  assert.equal(s.clientForm.first_name,"New");
+  assert.equal(s.discardRequest.nextId,"33333333");
+  s.confirmDraftExit();
   assert.deepEqual({...s.clientForm},{...s.emptyClient,national_id:"33333333"});
   assert.equal(Object.keys(s.registrationFiles).length,0);
   s.resetClientDialog();
@@ -97,6 +102,7 @@ test("late, even same-ID, responses cannot repopulate a replacement draft", asyn
   s.lookup();
   const signal = s.lookupRequest.current.signal;
   s.applyGlobalBorrowerLookup({action:"link", nationalId:old.national_id});
+  s.confirmDraftExit();
   assert.ok(signal.aborted);
   s.resolve({national_id:old.national_id,borrower_found:true,external_debts:old.external_debts});
   await new Promise(resolve => setImmediate(resolve));
@@ -112,4 +118,56 @@ test("lookup results stay separate from editable financial fields", async () => 
   assert.equal(s.existingLoanCheck.borrower_found,true);
   assert.equal(s.clientForm.external_debts.length,0);
   assert.equal(s.clientForm.temporary_password,null);
+});
+
+test("keep editing preserves data, confirmed cancellation clears the draft and files", () => {
+  const s = draft(old);
+  s.clientStep=5;
+  s.requestDraftExit(null);
+  assert.equal(s.discardRequest.nextId,null);
+  assert.equal(s.clientDialog,true);
+  s.setDiscardRequest(null);
+  s.confirmDraftExit();
+  assert.equal(s.clientForm.temporary_password,"discard");
+  assert.equal(s.registrationFiles.identity,"old");
+  assert.equal(s.clientStep,5);
+  s.requestDraftExit(null);
+  s.confirmDraftExit();
+  assert.equal(s.clientDialog,false);
+  assert.equal(s.clientStep,0);
+  assert.equal(s.clientForm,s.emptyClient);
+  assert.equal(Object.keys(s.registrationFiles).length,0);
+  assert.equal(s.discardRequest,null);
+});
+
+test("pristine draft closes directly but pending scans and files require confirmation", () => {
+  for (const field of ["empty","scan","upload","attachment","attempt"]) {
+    const s=draft();
+    s.resetClientDialog();
+    if(field==="scan") s.scanPending=true;
+    if(field==="upload") s.documentRequest.current={};
+    if(field==="attachment") s.registrationFiles={payslip:"synthetic"};
+    if(field==="attempt") s.registrationAttempt.current="synthetic";
+    s.requestDraftExit(null);
+    assert.equal(s.clientDialog,field!=="empty");
+    assert.equal(Boolean(s.discardRequest),field!=="empty");
+  }
+});
+
+test("in-flight save, repeated switches and stale scope cannot replace a borrower", () => {
+  const s=draft(old);
+  s.submissionPending.current=true;
+  s.requestDraftExit(null);
+  s.applyGlobalBorrowerLookup({action:"link",nationalId:"22222222"});
+  assert.equal(s.discardRequest,null);
+  s.submissionPending.current=false;
+  s.applyGlobalBorrowerLookup({action:"link",nationalId:"22222222"});
+  s.applyGlobalBorrowerLookup({action:"link",nationalId:"33333333"});
+  assert.equal(s.discardRequest.nextId,"22222222");
+  s.scopeKey="staff-b";
+  s.confirmDraftExit();
+  assert.equal(s.clientForm.first_name,"Prior");
+  s.resetClientDialog();
+  assert.equal(s.discardRequest,null);
+  assert.equal(s.clientForm,s.emptyClient);
 });
