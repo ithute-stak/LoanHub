@@ -151,6 +151,7 @@ export type AssistedCompanyClientCreate = {
     physical_address?: string | null;
     employment_status: "employed" | "self_employed" | "unemployed" | "student" | "pensioner";
     employment_type?: string | null;
+    payroll_proof?: string;
     cdas_employee_number?: string | null;
     employer_name?: string | null;
     employer_group_id?: string | null;
