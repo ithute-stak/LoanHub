@@ -13,7 +13,7 @@ function fixture(base = "https://api.example.org/api/v1") {
     setTimeout(fn, ms) { assert.equal(ms, 2500); timers.add(fn); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
   };
-  const prepare = runInNewContext(source.slice(source.indexOf("let lastProbe"), source.indexOf("type Details")) + "\nprepareScanConnection", {
+  const prepare = runInNewContext(source.slice(source.indexOf("let lastProbe"), source.indexOf("type ScanTiming")) + "\nprepareScanConnection", {
     URL, window, AbortController, performance: {now: () => now},
     resolveApiBaseUrl: () => base,
     fetch(url, options) {
@@ -51,6 +51,29 @@ test("same origin needs no probe and the scan uploads the original independently
   assert.equal(f.calls.length, 0);
   const scan = source.split("async function read")[1].split("const conflict")[0];
   assert.doesNotMatch(scan, /prepareScanConnection|lastProbe/);
-  assert.ok(scan.includes('body.append("identity", file)'));
+  assert.ok(scan.includes('body.append("identity", payload)'));
+  assert.ok(scan.includes("setPreview({details: data, file, timing:"));
+  assert.ok(scan.includes("if (controller.signal.aborted) return;"));
   assert.ok(source.includes("onClick={prepareScanConnection}"));
+});
+
+test("preview compression preserves bytes and falls back for noisy, small or unsupported files", async () => {
+  const code = source.slice(source.indexOf("async function previewPayload"), source.indexOf("type Details"))
+    .replace("file: File", "file");
+  const make = compressor => runInNewContext(code + "\npreviewPayload", {
+    CompressionStream: compressor, Response, File,
+  });
+  const pack = make(CompressionStream);
+  const file = new File([Buffer.alloc(400000, 123)], "example.jpg", {type: "image/jpeg"});
+  const payload = await pack(file);
+  assert.ok(payload.size < file.size);
+  const {gunzipSync} = await import("node:zlib");
+  assert.deepEqual(gunzipSync(Buffer.from(await payload.arrayBuffer())), Buffer.from(await file.arrayBuffer()));
+  assert.equal(await make(undefined)(file), file);
+  const {randomBytes} = await import("node:crypto");
+  for (const item of [new File([randomBytes(300000)], "noise.jpg", {type: file.type}),
+    new File(["a"], "tiny.jpg", {type: file.type}), new File([file], "sample.png", {type: "image/png"}),
+    new File([Buffer.alloc(2200000)], "big.jpg", {type: file.type})]) {
+    assert.equal(await pack(item), item);
+  }
 });
