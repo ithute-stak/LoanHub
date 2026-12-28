@@ -24,6 +24,7 @@ from database.models.origination import (
 )
 from database.models.person import Person
 from database.models.user import User
+from database.schemas.company_clients import CompanyClientRegistration
 from services.credential_service import encrypt_credential
 from services.employer_group_service import resolve_employer_group
 from services.platform_finance_service import (
@@ -680,6 +681,14 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             status_code=422,
             detail="A temporary password is required for a new borrower account.",
         )
+
+    if isinstance(payload, CompanyClientRegistration) and employment_status_value in {
+        "employed", "self_employed", "pensioner",
+    }:
+        if payload.monthly_income is None or payload.monthly_income <= 0:
+            raise HTTPException(422, "Enter a positive monthly income.")
+        if payload.income_day is None:
+            raise HTTPException(422, "Enter an income day from 1 to 31.")
 
     user_filters = [User.phone == phone]
     if email:
