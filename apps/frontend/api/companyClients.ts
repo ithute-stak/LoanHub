@@ -224,6 +224,19 @@ export async function checkRegistrationContacts(
   return data.conflicts;
 }
 
+export type RegistrationOutcome =
+  | { status: "pending" | "not_found" }
+  | { status: "completed"; account_reference: string };
+
+export async function checkRegistrationOutcome(requestId: string): Promise<RegistrationOutcome> {
+  const { data } = await api.post<RegistrationOutcome>(
+    "/company-clients/registration-status", { registration_request_id: requestId }, { timeout: 10000 },
+  );
+  if (data?.status === "pending" || data?.status === "not_found") return data;
+  if (data?.status === "completed" && typeof data.account_reference === "string" && data.account_reference.trim()) return data;
+  throw new Error("Registration status unavailable");
+}
+
 export type RegistrationFiles = {
   identity?: File;
   payslip?: File;
@@ -231,7 +244,7 @@ export type RegistrationFiles = {
 };
 
 export async function openCompanyClientAccount(
-  payload: AssistedCompanyClientCreate & { registration_intent?: "new" | "link" },
+  payload: AssistedCompanyClientCreate & { registration_intent?: "new" | "link"; registration_request_id?: string },
   documents: RegistrationFiles = {},
   identityType: "national_id" | "passport" = "national_id",
 ): Promise<CompanyClient> {
