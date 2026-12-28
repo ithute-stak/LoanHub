@@ -12,7 +12,7 @@ function review(password = "Synthetic42!", confirmation = password, linked = fal
       consent_to_share_profile: true, first_name: "Test" },
     confirmPassword: { current: linked ? null : { value: confirmation } },
     registrationFiles: {}, clientStep: 5, LAST_CLIENT_STEP: 5,
-    submissionPending: {current:false}, contactRequest: {current:null},
+    submissionPending: {current:false}, contactRequest: {current:null}, documentRequest: {current:null},
     setClientStepErrors() {}, setClientStep: n => state.clientStep = n,
     setClientForm: fn => state.clientForm = fn(state.clientForm),
   };
@@ -60,4 +60,15 @@ test("review covers identity and debts, without rendering credentials as text", 
   assert.ok(cards.includes("clientForm.external_debts.map"));
   assert.ok(!cards.includes("temporary_password"));
   assert.ok(!page.slice(page.indexOf("await openCompanyClientAccount({"), page.indexOf("}, registrationFiles, identityType)")).includes("confirmPassword"));
+});
+
+test("pending file validation blocks navigation until the check completes", async () => {
+  const state = review();
+  state.documentRequest.current = new AbortController();
+  await state.moveToClientStep(1);
+  assert.equal(state.clientStep, 5);
+  state.documentRequest.current = null;
+  await state.moveToClientStep(1);
+  assert.equal(state.clientStep, 1);
+  assert.equal(state.clientForm.consent_to_share_profile, false);
 });
