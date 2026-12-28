@@ -31,18 +31,22 @@ export function needsRegularIncome(status: string) {
   return ["employed", "self_employed", "pensioner"].includes(status);
 }
 
-export function incomeErrors(status: string, amount?: number | null, day?: number | null) {
-  const errors: string[] = [];
+export function incomeIssues(status: string, amount?: number | null, day?: number | null) {
+  const errors: { target: "income_day" | "monthly_income"; message: string }[] = [];
   const required = needsRegularIncome(status);
   if (required && (amount == null || amount === 0)) {
-    errors.push("Enter a positive monthly income.");
+    errors.push({ target: "monthly_income", message: "Enter a positive monthly income." });
   } else if (amount != null && (!Number.isFinite(amount) || amount < 0 || amount >= 1e13 || Number(amount.toFixed(2)) !== amount)) {
-    errors.push("Enter a non-negative monthly income with up to 13 whole digits and two decimal places.");
+    errors.push({ target: "monthly_income", message: "Enter a non-negative monthly income with up to 13 whole digits and two decimal places." });
   }
   if (day == null ? required : !Number.isInteger(day) || day < 1 || day > 31) {
-    errors.push("Enter an income day as a whole number from 1 to 31.");
+    errors.push({ target: "income_day", message: "Enter an income day as a whole number from 1 to 31." });
   }
   return errors;
+}
+
+export function incomeErrors(status: string, amount?: number | null, day?: number | null) {
+  return incomeIssues(status, amount, day).map(issue => issue.message);
 }
 
 type RegistrationDebt = import("@/types/companyClient").CompanyClientExternalDebtInput;
