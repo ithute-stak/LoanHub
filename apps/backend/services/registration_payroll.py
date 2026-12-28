@@ -5,6 +5,7 @@ import json
 import re
 import time
 import unicodedata
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -35,6 +36,19 @@ def names(given, surname):
     if not all(result):
         raise HTTPException(422, "Full given names and surname needed. Check the ID and payroll details.")
     return result
+
+
+def birth_date(value, source):
+    # Compare calendar dates without guessing day/month order or converting time zones.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value.strip()):
+        try:
+            parsed = date.fromisoformat(value.strip())
+        except ValueError:
+            pass
+        else:
+            if parsed < datetime.now(timezone(timedelta(hours=2))).date():
+                return parsed.isoformat()
+    raise HTTPException(422, f"{source} date of birth missing or invalid. Payslip not verified.")
 
 
 def inspect_documents(identity, payslip, national_id, employee_no):
@@ -69,14 +83,18 @@ def inspect_documents(identity, payslip, national_id, employee_no):
             raise HTTPException(422, "Cannot read this payslip. Attach one clear payslip page.") from None
         if employee_no not in (slip.get("staff"), slip.get("reference")):
             raise HTTPException(422, "The employee number was not found on this payslip. Check the original.")
-        return names(scanned.get("first_name"), scanned.get("last_name"))
+        return (names(scanned.get("first_name"), scanned.get("last_name")),
+                birth_date(scanned.get("date_of_birth"), "Scanned ID"))
     finally:
         registration_id_scan.slots.release()
 
 
-def check_employee(employee, employee_no, scanned_names):
+def check_employee(employee, employee_no, scanned_names, scanned_dob):
     if str(employee.get("EmployeeNo") or "").strip() != employee_no:
         raise HTTPException(422, "CDAS returned a different employee number. Verification failed.")
+    if birth_date(employee.get("DOB"), "CDAS") != scanned_dob:
+        raise HTTPException(422, {"code": "PAYSLIP_DOB_MISMATCH",
+                                  "message": "Payslip rejected. The CDAS date of birth differs from the scanned ID."})
     payroll_names = names(employee.get("Name"), employee.get("Surname"))
     if payroll_names != scanned_names:
         if payroll_names[1] == scanned_names[1] and payroll_names[0].split()[0] == scanned_names[0].split()[0]:
@@ -96,9 +114,9 @@ def _digest(upload):
     return digest.hexdigest()
 
 
-def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry, verified_names):
+def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry, verified_names, verified_dob):
     # The receipt exposes only its expiry and a MAC, never a payroll or national ID.
-    body = json.dumps(["registration-payroll-names-v2", verified_names, str(context.company_id), str(context.user.id),
+    body = json.dumps(["registration-payroll-dob-v3", verified_names, verified_dob, str(context.company_id), str(context.user.id),
                        str(branch or context.branch_id), environment, national_id, employee_no,
                        _digest(identity), _digest(payslip), expiry], separators=(",", ":")).encode()
     return f"{expiry}." + hmac.digest(settings.SECRET_KEY.encode(), body, "sha256").hex()
@@ -112,6 +130,7 @@ def require_proof(context, environment, payload, identity_type, identity, paysli
             context, payload.branch_id, environment, (payload.national_id or "").strip(),
             (payload.cdas_employee_number or "").strip(), identity, payslip, expiry,
             names(f"{payload.first_name} {payload.middle_name or ''}", payload.last_name),
+            payload.date_of_birth.isoformat(),
         )):
             return
-    raise HTTPException(422, "Verify this payslip against the names on the scanned ID with CDAS in Step 3.")
+    raise HTTPException(422, "Verify this payslip against the names and date of birth on the scanned ID with CDAS in Step 3.")
