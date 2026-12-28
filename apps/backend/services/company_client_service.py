@@ -763,6 +763,7 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             email=email,
             phone=phone,
             password_hash=hash_password(payload.temporary_password),
+            must_change_password=wizard,
             role=UserRole.BORROWER,
             is_active=True,
             is_verified=False,
