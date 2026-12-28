@@ -4,6 +4,7 @@ import hmac
 import json
 import re
 import time
+import unicodedata
 
 from fastapi import HTTPException
 
@@ -14,6 +15,26 @@ from services.file_service import _scan_content, _validate_content
 
 def valid_id(value):
     return isinstance(value, str) and bool(re.fullmatch(r"[0-9]{12}", value)) and value != "0" * 12
+
+
+def _name(value):
+    if not isinstance(value, str):
+        return ""
+    text = unicodedata.normalize("NFC", value).casefold()
+    text = text.translate(str.maketrans("’‘ʼ‐‑", "'''--"))
+    text = " ".join(text.split())
+    if not re.fullmatch(r"[^\W\d_]+(?:[ '-][^\W\d_]+)*", text):
+        return ""
+    if any(sum(c.isalpha() for c in part) < 2 for part in text.split()):
+        return ""
+    return text
+
+
+def names(given, surname):
+    result = _name(given), _name(surname)
+    if not all(result):
+        raise HTTPException(422, "Full given names and surname needed. Check the ID and payroll details.")
+    return result
 
 
 def inspect_documents(identity, payslip, national_id, employee_no):
@@ -37,10 +58,10 @@ def inspect_documents(identity, payslip, national_id, employee_no):
             _scan_content(raw)
             documents.append(raw)
         try:
-            scanned = (registration_id_scan.scan(documents[0]) or {}).get("national_id")
+            scanned = registration_id_scan.scan(documents[0]) or {}
         except Exception:
-            scanned = None
-        if not valid_id(scanned) or scanned != national_id:
+            scanned = {}
+        if scanned.get("national_id") != national_id:
             raise HTTPException(422, "The national ID scan could not confirm the entered ID. Scan again.")
         try:
             slip = registration_payslip.preview(documents[1])
@@ -48,19 +69,20 @@ def inspect_documents(identity, payslip, national_id, employee_no):
             raise HTTPException(422, "Cannot read this payslip. Attach one clear payslip page.") from None
         if employee_no not in (slip.get("staff"), slip.get("reference")):
             raise HTTPException(422, "The employee number was not found on this payslip. Check the original.")
+        return names(scanned.get("first_name"), scanned.get("last_name"))
     finally:
         registration_id_scan.slots.release()
 
 
-def check_employee(employee, employee_no, national_id):
+def check_employee(employee, employee_no, scanned_names):
     if str(employee.get("EmployeeNo") or "").strip() != employee_no:
         raise HTTPException(422, "CDAS returned a different employee number. Verification failed.")
-    nid = employee.get("NID")
-    if not valid_id(nid) or not valid_id(national_id):
-        raise HTTPException(422, "CDAS national ID unavailable or invalid. Payslip not verified.")
-    if nid != national_id:
-        raise HTTPException(422, {"code": "PAYSLIP_ID_MISMATCH",
-                                  "message": "Payslip rejected. The CDAS national ID differs from the scanned ID."})
+    payroll_names = names(employee.get("Name"), employee.get("Surname"))
+    if payroll_names != scanned_names:
+        if payroll_names[1] == scanned_names[1] and payroll_names[0].split()[0] == scanned_names[0].split()[0]:
+            raise HTTPException(422, "Given names differ. Check any middle names before verifying the payslip.")
+        raise HTTPException(422, {"code": "PAYSLIP_NAME_MISMATCH",
+                                  "message": "Payslip rejected. CDAS names differ from the scanned ID."})
 
 
 def _digest(upload):
@@ -74,9 +96,9 @@ def _digest(upload):
     return digest.hexdigest()
 
 
-def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry):
+def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry, verified_names):
     # The receipt exposes only its expiry and a MAC, never a payroll or national ID.
-    body = json.dumps(["registration-payroll-v1", str(context.company_id), str(context.user.id),
+    body = json.dumps(["registration-payroll-names-v2", verified_names, str(context.company_id), str(context.user.id),
                        str(branch or context.branch_id), environment, national_id, employee_no,
                        _digest(identity), _digest(payslip), expiry], separators=(",", ":")).encode()
     return f"{expiry}." + hmac.digest(settings.SECRET_KEY.encode(), body, "sha256").hex()
@@ -89,6 +111,7 @@ def require_proof(context, environment, payload, identity_type, identity, paysli
         if expiry > time.time() and hmac.compare_digest(value, proof(
             context, payload.branch_id, environment, (payload.national_id or "").strip(),
             (payload.cdas_employee_number or "").strip(), identity, payslip, expiry,
+            names(f"{payload.first_name} {payload.middle_name or ''}", payload.last_name),
         )):
             return
-    raise HTTPException(422, "Verify this payslip against the scanned national ID with CDAS in Step 3.")
+    raise HTTPException(422, "Verify this payslip against the names on the scanned ID with CDAS in Step 3.")
