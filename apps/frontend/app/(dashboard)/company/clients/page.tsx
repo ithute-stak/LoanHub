@@ -432,6 +432,17 @@ export default function CompanyClientsPage() {
     && cdasVerification.branch === clientForm.branch_id && identityType === "national_id"
     && cdasVerification.nationalId === clientForm.national_id?.trim());
 
+  useEffect(() => {
+    const {proof, expiresAt} = cdasVerification;
+    if (!proof || !expiresAt) return;
+    const timer = window.setTimeout(() => {
+      setCdasVerification(current => current.proof === proof
+        ? {number: current.number, status: "invalid", message: "CDAS confirmation expired. Verify the payslip again."}
+        : current);
+    }, Math.max(0, expiresAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [cdasVerification]);
+
   function invalidateCdasVerification() {
     cdasVerificationSequence.current += 1;
     setCdasVerification({number: "", status: "idle", message: null});
@@ -996,7 +1007,7 @@ export default function CompanyClientsPage() {
 
     if (step === 2 && payslipRequired && !registrationFiles.payslip) {
       report("documents", "Attach the government employee’s payslip.");
-    } else if (step === 2 && payslipRequired && (cdasVerificationBlocked || (cdasVerification.expiresAt ?? 0) <= Date.now())) {
+    } else if (step === 2 && payslipRequired && cdasVerificationBlocked) {
       report("documents", "Verify the payslip and scanned ID with CDAS in Step 3 before continuing.");
     }
     if (step === 3 && !existingBorrowerFound) {
