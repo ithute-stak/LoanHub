@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator, model_validator
 
 from database.models.enums import (
     EmploymentStatus,
@@ -199,8 +199,63 @@ class LoanKinChange(BaseModel):
     contact: ClientNextOfKin
 
 
+def registration_phone_key(number: str) -> str:
+    digits = number.removeprefix("+")
+    return digits[3:] if digits.startswith("266") and len(digits) == 11 else digits
+
+
 class CompanyClientRegistration(AssistedCompanyClientCreate):
+    passport_number: str | None = Field(default=None, max_length=100, validate_default=True)
     next_of_kin: ClientNextOfKin
+
+    @field_validator("first_name", "last_name", "middle_name", "nationality", "district")
+    @classmethod
+    def meaningful_text(cls, value: str | None, info: ValidationInfo) -> str | None:
+        text = (value or "").strip()
+        if not text and info.field_name == "middle_name":
+            return None
+        if not any(c.isalpha() for c in text):
+            raise ValueError("Enter text containing letters")
+        return text
+
+    @field_validator("date_of_birth")
+    @classmethod
+    def past_birth_date(cls, value: date) -> date:
+        if value >= datetime.now(timezone(timedelta(hours=2))).date():
+            raise ValueError("Date of birth must be in the past")
+        return value
+
+    @field_validator("national_id", "passport_number")
+    @classmethod
+    def document_number(cls, value: str | None, info: ValidationInfo) -> str | None:
+        number = (value or "").strip()
+        passport = info.field_name == "passport_number"
+        if not number:
+            if passport and "national_id" in info.data and not info.data["national_id"]:
+                raise ValueError("Enter a national ID or passport number")
+            return None
+        if not number.isascii() or not number.isalnum() or len(number) < (5 if passport else 8) or not number.strip("0"):
+            raise ValueError("Check the identity document number")
+        return number
+
+    @field_validator("phone")
+    @classmethod
+    def borrower_phone(cls, value: str) -> str:
+        number = ClientNextOfKin.validate_phone(value.strip())
+        if not registration_phone_key(number).strip("0"):
+            raise ValueError("Check the borrower phone number")
+        return number
+
+    @field_validator("next_of_kin")
+    @classmethod
+    def distinct_contact(cls, value: ClientNextOfKin, info: ValidationInfo) -> ClientNextOfKin:
+        for text in (value.name, value.relationship):
+            if not any(c.isalpha() for c in text):
+                raise ValueError("Enter a name and relationship containing letters")
+        key = registration_phone_key(value.phone)
+        if not key.strip("0") or key == registration_phone_key(info.data.get("phone", "")):
+            raise ValueError("Enter a separate next-of-kin phone number")
+        return value
 
 
 class CompanyClientExistingLoanCheckRead(BaseModel):

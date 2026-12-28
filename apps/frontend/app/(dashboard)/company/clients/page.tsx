@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  hasLetters, incomeErrors, needsRegularIncome, pastBirthDate,
+  registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
+} from "@/lib/registration-validation";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -801,27 +805,28 @@ export default function CompanyClientsPage() {
     if (step === 0) {
       // Verify an entered national ID before collecting the rest of the profile.
       // Passport-only borrowers continue through the existing identity step.
-      if (nationalId && nationalId.length < 8) errors.push("The national ID must contain at least 8 characters.");
+      if (nationalId && !validDocumentNumber(nationalId, "national_id")) errors.push("Enter a national ID with 8–100 letters or digits.");
       if (nationalId && (existingLoanCheckStatus !== "ready" || existingLoanCheck?.national_id.trim() !== nationalId)) {
         errors.push(existingLoanCheckStatus === "error"
           ? "Retry the national-ID check before continuing."
           : "Wait for the national-ID check to complete before continuing.");
       }
       if (borrowerAlreadyLinked) errors.push("This borrower is already linked to the active company.");
-      if (!clientForm.first_name.trim()) errors.push("Enter the borrower’s first name.");
-      if (!clientForm.last_name.trim()) errors.push("Enter the borrower’s last name.");
-      if (!clientForm.phone.trim()) errors.push("Enter a phone number the borrower can access.");
-      if (!clientForm.date_of_birth) errors.push("Select the borrower’s date of birth.");
-      if (clientForm.email && !String(clientForm.email).includes("@")) {
-        errors.push("Enter a valid email address or leave the email field blank.");
-      }
+      if (!hasLetters(clientForm.first_name)) errors.push("Enter the borrower’s first name using letters.");
+      if (!hasLetters(clientForm.last_name)) errors.push("Enter the borrower’s last name using letters.");
+      if (clientForm.middle_name?.trim() && !hasLetters(clientForm.middle_name)) errors.push("Check the middle name.");
+      if (!registrationPhoneKey(clientForm.phone)) errors.push("Enter a borrower phone number with 8 to 15 digits.");
+      if (!pastBirthDate(clientForm.date_of_birth)) errors.push("Enter a valid date of birth before today.");
+      if (!validRegistrationEmail(clientForm.email)) errors.push("Enter a valid email address or leave it blank.");
     }
 
     if (step === 1) {
       if (!nationalId && !passport) errors.push("Enter either a national ID or passport number.");
-      if (nationalId && nationalId.length < 8) errors.push("The national ID must contain at least 8 characters.");
+      if (nationalId && !validDocumentNumber(nationalId, "national_id")) errors.push("Enter a national ID with 8–100 letters or digits.");
+      if (passport && !validDocumentNumber(passport, "passport")) errors.push("Enter a passport number with 5–100 letters or digits.");
       if (!clientForm.nationality?.trim()) errors.push("Enter the borrower’s nationality.");
-      if (!clientForm.district.trim()) errors.push("Enter the borrower’s district.");
+      else if (!hasLetters(clientForm.nationality)) errors.push("Check the nationality.");
+      if (!hasLetters(clientForm.district)) errors.push("Enter the borrower’s district.");
       if (existingLoanCheckStatus === "checking") errors.push("Wait for the national-ID loan check to finish.");
       if (nationalId && existingLoanCheckStatus === "error") {
         errors.push("Retry the national-ID loan check before continuing.");
@@ -835,8 +840,7 @@ export default function CompanyClientsPage() {
           ? cdasVerification.message || "CDAS employee verification failed."
           : "Verify the government employee number with CDAS before continuing.");
       }
-      if (Number(clientForm.monthly_income ?? 0) < 0) errors.push("Monthly income cannot be negative.");
-      const needsIncomeDay = ["employed", "self_employed", "pensioner"].includes(clientForm.employment_status);
+      errors.push(...incomeErrors(clientForm.employment_status, clientForm.monthly_income, clientForm.income_day));
       if (clientForm.employment_status === "employed" && !clientForm.employment_type) {
         errors.push("Select whether the borrower works for government, the private sector, an NGO or another employer.");
       }
@@ -845,9 +849,6 @@ export default function CompanyClientsPage() {
       }
       if (clientForm.employment_status === "self_employed" && !String(clientForm.employment_type ?? "").trim()) {
         errors.push("Enter the self-employed borrower’s work type or main business activity.");
-      }
-      if (needsIncomeDay && !clientForm.income_day) {
-        errors.push("Enter the borrower’s normal income/pay day (1–31).");
       }
       clientForm.external_debts.forEach((debt, index) => {
         const label = `Existing loan ${index + 1}`;
@@ -882,11 +883,11 @@ export default function CompanyClientsPage() {
 
     if (step === 4) {
       const contact = clientForm.next_of_kin;
-      if (!contact.name.trim()) errors.push("Enter the full name of the next of kin.");
-      if (!contact.relationship.trim()) errors.push("Enter their relationship to the borrower.");
-      if (!/^\+?[0-9]{8,15}$/.test(contact.phone.trim().replace(/[ ()-]/g, ""))) {
-        errors.push("Enter a next-of-kin phone number with 8 to 15 digits.");
-      }
+      if (!hasLetters(contact.name)) errors.push("Enter the full name of the next of kin.");
+      if (!hasLetters(contact.relationship)) errors.push("Enter their relationship to the borrower.");
+      const kinPhone = registrationPhoneKey(contact.phone);
+      if (!kinPhone) errors.push("Enter a next-of-kin phone number with 8 to 15 digits.");
+      else if (kinPhone === registrationPhoneKey(clientForm.phone)) errors.push("Enter a different phone number for the next of kin.");
     }
 
     if (step === 5) {
@@ -1784,10 +1785,10 @@ export default function CompanyClientsPage() {
                             <Input className="h-11" value={clientForm.job_title ?? ""} onChange={(event) => updateClient("job_title", event.target.value)} />
                           </Field>
                         ) : null}
-                        <Field label="Monthly income" description="Gross monthly income declared by the borrower.">
+                        <Field label="Monthly income" required={needsRegularIncome(clientForm.employment_status)} description="Gross monthly income declared by the borrower.">
                           <Input className="h-11" type="number" min={0} step="0.01" inputMode="decimal" value={clientForm.monthly_income ?? ""} onChange={(event) => updateClient("monthly_income", event.target.value ? Number(event.target.value) : null)} />
                         </Field>
-                        <Field label="Income / pay day" description="Day of the month the borrower normally receives income, for example 20 for the 20th.">
+                        <Field label="Income / pay day" required={needsRegularIncome(clientForm.employment_status)} description="Day of the month the borrower normally receives income, for example 20 for the 20th.">
                           <Input className="h-11" type="number" min={1} max={31} inputMode="numeric" value={clientForm.income_day ?? ""} onChange={(event) => updateClient("income_day", event.target.value ? Number(event.target.value) : null)} placeholder="1–31" />
                         </Field>
                       </div>
