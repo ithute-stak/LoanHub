@@ -112,3 +112,18 @@ test("evidence rules apply on the corresponding step, including retained profile
   assert.equal(validate(3).length,0);
   assert.match(page, /<Textarea aria-label="Borrower physical address"[^>]+maxLength=\{500\}/);
 });
+
+test("expiry clears only the matching payroll confirmation", () => {
+  const start=page.lastIndexOf("useEffect(() => {",page.indexOf("function invalidateCdasVerification("));
+  const block=page.slice(start,page.indexOf("function invalidateCdasVerification("));
+  let current={proof:"first",number:"0000001",expiresAt:Date.now()+10000},expire;
+  const state={cdasVerification:current, useEffect:fn=>fn(),
+    window:{setTimeout:fn=>{expire=fn}},setCdasVerification:fn=>current=fn(current)};
+  runInNewContext(stripTypeScriptTypes(block),state);
+  expire();
+  assert.equal(current.status,"invalid");
+  assert.equal(current.proof,undefined);
+  current={proof:"replacement",status:"verified"};
+  expire();
+  assert.equal(current.status,"verified");
+});
