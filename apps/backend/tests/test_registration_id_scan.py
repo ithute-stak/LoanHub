@@ -366,3 +366,48 @@ def test_preview_timing_logs_only_durations(monkeypatch):
     assert events[0][0] == "id_preview_timing"
     assert set(events[0][1]) == {"context_ms", "validation_ms", "recognition_ms"}
     assert all(isinstance(v, float) and v >= 0 for v in events[0][1].values())
+
+def test_preview_rejects_bad_or_oversized_compressed_data():
+    import gzip
+    from routers.company_clients import _unpack_preview
+
+    packed = gzip.compress(b"jpeg")
+    assert _unpack_preview(packed, 4) == b"jpeg"
+    for bad in (packed[:-1], packed + packed, packed + b"junk", b"abc", gzip.compress(b"")):
+        with pytest.raises(HTTPException) as err:
+            _unpack_preview(bad, 4)
+        assert err.value.status_code == 400
+    with pytest.raises(HTTPException) as err:
+        _unpack_preview(gzip.compress(b"X" * 50000), 512)
+    assert err.value.status_code == 413
+
+
+def test_compressed_scan_validates_and_scans_original_bytes(monkeypatch):
+    import gzip
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import company_clients
+
+    app = FastAPI()
+    app.include_router(company_clients.router)
+    app.dependency_overrides[company_clients.get_tenant_context] = lambda: NS(
+        company_id=uuid4(), is_platform_admin=False, role=UserRole.LOAN_OFFICER,
+        staff=NS(role=UserRole.LOAN_OFFICER),
+    )
+    original = b"\xff\xd8\xff" + b"x" * 9000
+    seen = []
+    def validate(raw, **kwargs):
+        seen.append(("validate", raw))
+        return "image/jpeg", "jpg"
+
+    monkeypatch.setattr(file_service, "_validate_content", validate)
+    monkeypatch.setattr(file_service, "_scan_content", lambda raw: seen.append(("security", raw)))
+    monkeypatch.setattr(reader, "scan", lambda raw: seen.append(("ocr", raw)) or {"national_id": "123456789012"})
+    route = next(r.path for r in company_clients.router.routes if r.path.endswith("/registration-id-scan"))
+    files = {"identity": ("sample.jpg", gzip.compress(original), "image/jpeg")}
+    with TestClient(app) as client:
+        assert client.post(route, files=files, data={"preview_encoding": "bad"}).status_code == 415
+        response = client.post(route, files=files, data={"preview_encoding": "gzip"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert seen == [(step, original) for step in ("validate", "security", "ocr")]

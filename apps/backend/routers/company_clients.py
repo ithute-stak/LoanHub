@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Annotated
+
 import calendar
 import logging
 from time import perf_counter
@@ -2201,6 +2203,22 @@ def get_company_client(
     return _client_read(account)
 
 
+def _unpack_preview(raw: bytes, limit: int) -> bytes:
+    import zlib
+
+    # Only one complete gzip member. Bound output before allocating the original.
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        data = decoder.decompress(raw, limit + 1)
+    except zlib.error as exc:
+        raise HTTPException(400, "Invalid compressed preview.") from exc
+    if len(data) > limit or decoder.unconsumed_tail:
+        raise HTTPException(413, "Choose an ID up to 10 MB.")
+    if not decoder.eof or decoder.unused_data or not data:
+        raise HTTPException(400, "Invalid compressed preview.")
+    return data
+
+
 async def _mark_scan_input(request: Request):
     # FastAPI parses multipart data before resolving route dependencies.
     request.state.scan_parsed = perf_counter()
@@ -2212,6 +2230,7 @@ def registration_id_scan(
     identity: UploadFile = File(...),
     context: TenantContext = Depends(get_tenant_context),
     request: Request = None,
+    preview_encoding: Annotated[str | None, Form()] = None,
 ):
     entered = perf_counter()
     from subprocess import SubprocessError
@@ -2229,6 +2248,10 @@ def registration_id_scan(
         raw = identity.file.read(limit + 1)
         if len(raw) > limit:
             raise HTTPException(413, "Choose an ID up to 10 MB.")
+        if preview_encoding is not None:
+            if preview_encoding != "gzip" or identity.content_type != "image/jpeg":
+                raise HTTPException(415, "Unsupported preview encoding.")
+            raw = _unpack_preview(raw, limit)
         mime, _ = _validate_content(raw, original_name=identity.filename or "",
                                     declared_mime=identity.content_type or "")
         if mime not in {"application/pdf", "image/jpeg", "image/png"}:
