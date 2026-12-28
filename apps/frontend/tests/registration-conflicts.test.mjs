@@ -20,6 +20,7 @@ function wizard(step = 0) {
     existingBorrowerFound:false, borrowerAlreadyLinked:false, existingLoanCheck:null,
     contactRequest:{current:null}, documentRequest:{current:null}, submissionPending:{current:false}, AbortController,
     registrationAttempt:{current:null}, recoveryLocked:false, scopeKey:"test", loadedScopeRef:{current:"test"},
+    rememberSubmission(){}, forgetSubmission(){},
     crypto:{randomUUID:()=> "test-id"}, load:()=>state.refreshed=true,
     setRecovery:v=>{state.recovery=v;state.recoveryLocked=v!==null&&v!=="not_found";},
     validateClientStep:()=>[], optional:v=>v?.trim() || null, activeExternalDebtBalance:()=>0,
@@ -149,4 +150,24 @@ test("only explicit retries reuse the reference and stale confirmations are igno
   assert.equal(w.calls.length,2);
   assert.equal(n,1);
   assert.equal(w.refreshed,undefined);
+});
+
+test("save reference exists before sending and clears on success or definitive rejection", async () => {
+  for(const status of [201,422,503]){
+    const w=wizard(5);
+    const events=[];
+    w.rememberSubmission=(scope,id)=>events.push(["store",scope,id]);
+    w.forgetSubmission=(scope,id)=>events.push(["remove",scope,id]);
+    w.toast.error=()=>{};
+    w.openCompanyClientAccount=async data=>{
+      events.push(["send",data.registration_request_id]);
+      if(status!==201) throw {response:{status},message:"failed"};
+      return {opening_fee_amount:0};
+    };
+    w.checkRegistrationOutcome=async()=>({status:"pending"});
+    await w.submitClient({preventDefault(){}});
+    assert.deepEqual(events.slice(0,2),[["store","test","test-id"],["send","test-id"]]);
+    if(status===503) assert.equal(events.length,2);
+    else assert.deepEqual(events[2],["remove","test","test-id"]);
+  }
 });
