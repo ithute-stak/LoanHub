@@ -390,12 +390,12 @@ def test_uncertain_commit_never_deletes_evidence(registration, code, disconnecte
 
 
 @pytest.mark.parametrize("extra, outcome", [
-    ({"NID": "012345678901"}, "match"), ({"nid": " 012345678901 "}, "match"),
-    ({"NID": "012345678900"}, "mismatch"), ({}, "unverified"),
-    ({"NID": 12345678901}, "unverified"), ({"NID": "0123****8901"}, "unverified"),
-    ({"NID": "012345678901", "nid": "012345678900"}, "unverified"),
-    ({"EmployeeNo": "0000003", "NID": "012345678901"}, "employee"),
-    ({"NID": "012345678901"}, "scan"), ({"NID": "012345678901"}, "slip"),
+    ({}, "match"), ({"Name": "  SAMPLE ", "Surname": "borrower", "NID": "012345678900"}, "match"),
+    ({"Name": "Sam"}, "mismatch"), ({"Surname": "Other"}, "mismatch"),
+    ({"Name": "Borrower", "Surname": "Sample"}, "mismatch"),
+    ({"Name": None}, "unverified"), ({"Surname": ""}, "unverified"),
+    ({"Name": "S"}, "unverified"), ({"Name": "Sample Another"}, "unverified"),
+    ({"EmployeeNo": "0000003"}, "employee"), ({}, "scan"), ({}, "slip"), ({}, "edit"),
 ])
 def test_payroll_identity(registration, monkeypatch, extra, outcome):
     from unittest.mock import AsyncMock
@@ -406,7 +406,7 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
     submit, create, _, ctx, db, storage = registration
     client = object.__new__(CdasClient)
     employee, nid = "0000001", "012345678901"
-    post = AsyncMock(return_value={"EmployeeNo": employee, **extra})
+    post = AsyncMock(return_value={"EmployeeNo": employee, "Name": "Sample", "Surname": "Borrower", **extra})
     monkeypatch.setattr(client, "_post_authenticated", post)
     record = MagicMock()
     monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
@@ -415,22 +415,23 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
     monkeypatch.setattr(cdas, "get_company_cdas_client", lambda *a, **kw: client)
     monkeypatch.setattr(payroll, "_scan_content", lambda data: "clean")
     monkeypatch.setattr(payroll.registration_id_scan, "scan",
-                        lambda raw: {"national_id": "012345678900" if outcome == "scan" else nid})
+                        lambda raw: {"first_name": "Sample", "last_name": "Borrower", "national_id": "012345678900" if outcome == "scan" else nid})
     monkeypatch.setattr(payroll.registration_payslip, "preview",
                         lambda raw: {"staff": "0000003" if outcome == "slip" else employee})
     monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
 
     def verify():
-        return asyncio.run(route.registration_payroll_check(route.Response(), nid, employee,
+        return asyncio.run(route.registration_payroll_check(route.Response(), "Other" if outcome == "edit" else "Sample",
+                                                            "Borrower", nid, employee,
                                                             pdf(), pdf(), None, db, ctx))
 
     if outcome != "match":
         with pytest.raises(HTTPException) as error:
             verify()
         assert error.value.status_code == 422
-        assert ("PAYSLIP_ID_MISMATCH" in str(error.value.detail)) == (outcome == "mismatch")
+        assert ("PAYSLIP_NAME_MISMATCH" in str(error.value.detail)) == (outcome == "mismatch")
         assert nid not in str(error.value.detail)
-        assert post.await_count == record.call_count == int(outcome not in ("scan", "slip"))
+        assert post.await_count == record.call_count == int(outcome not in ("scan", "slip", "edit"))
         create.assert_not_called()
         storage.put.assert_not_called()
         return
@@ -443,6 +444,7 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
                    cdas_employee_number=employee, payroll_proof=result["proof"])
     changed = b"%PDF-1.4\nother\n%%EOF"
     for fields, files in [
+        ({"first_name": "Other"}, {}), ({"middle_name": "Another"}, {}), ({"last_name": "Different"}, {}),
         ({"payroll_proof": None}, {}), ({"national_id": "012345678900"}, {}),
         ({"cdas_employee_number": "0000002"}, {}), ({"branch_id": str(uuid4())}, {}),
         ({}, {"identity": None}), ({}, {"identity": pdf(changed)}), ({}, {"payslip": pdf(changed)}),
@@ -472,7 +474,7 @@ def test_other_verifications_cannot_authorize_link(registration, monkeypatch, ch
     monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
     monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
     receipt = payroll.proof(ctx, None, "other" if change == "environment" else "test",
-                            BASE["national_id"], "0000001", pdf(), pdf(), int(payroll.time.time()) + 60)
+                            BASE["national_id"], "0000001", pdf(), pdf(), int(payroll.time.time()) + 60, payroll.names("Sample", "Borrower"))
     if change == "company":
         ctx.company_id = uuid4()
     elif change == "user":
@@ -486,3 +488,9 @@ def test_other_verifications_cannot_authorize_link(registration, monkeypatch, ch
     db.rollback.assert_called_once()
     storage.put.assert_not_called()
     db.commit.assert_not_called()
+
+
+def test_payroll_names_preserve_order_and_normalize_typography():
+    from services.registration_payroll import names
+    assert names(" Sample   Extra ", "Ma’Test") == names("SAMPLE EXTRA", "Ma'Test")
+    assert names("Extra Sample", "Ma'Test") != names("Sample Extra", "Ma'Test")
