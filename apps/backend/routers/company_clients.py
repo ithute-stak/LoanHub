@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import calendar
 import logging
+from time import perf_counter
+
+import structlog
 from io import BytesIO
 import re
 import secrets
@@ -11,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Request, Response, status
 from fastapi.responses import StreamingResponse
 from services import register_snapshot, registration_id_scan as reader
 from pydantic import TypeAdapter, BaseModel, Field, ValidationError
@@ -2198,12 +2201,19 @@ def get_company_client(
     return _client_read(account)
 
 
-@router.post("/registration-id-scan")
+async def _mark_scan_input(request: Request):
+    # FastAPI parses multipart data before resolving route dependencies.
+    request.state.scan_parsed = perf_counter()
+
+
+@router.post("/registration-id-scan", dependencies=[Depends(_mark_scan_input)])
 def registration_id_scan(
     response: Response,
     identity: UploadFile = File(...),
     context: TenantContext = Depends(get_tenant_context),
+    request: Request = None,
 ):
+    entered = perf_counter()
     from subprocess import SubprocessError
     from PIL.Image import DecompressionBombError
     from services.file_service import _scan_content, _validate_content
@@ -2224,12 +2234,21 @@ def registration_id_scan(
         if mime not in {"application/pdf", "image/jpeg", "image/png"}:
             raise HTTPException(415, "Choose a PDF, JPG or PNG.")
         _scan_content(raw)
+        validated = perf_counter()
         try:
             result = reader.scan(raw)
         except (OSError, ValueError, TypeError, SyntaxError, SubprocessError, DecompressionBombError):
             result = {}
         if not result:
             raise HTTPException(422, "Could not confirm the ID number. Try a clearer front scan or enter details manually.")
+        if request is not None:
+            finished = perf_counter()
+            structlog.get_logger("loanhub.id_scan").info(
+                "id_preview_timing",
+                context_ms=round((entered - request.state.scan_parsed) * 1000, 2),
+                validation_ms=round((validated - entered) * 1000, 2),
+                recognition_ms=round((finished - validated) * 1000, 2),
+            )
         return result
     finally:
         reader.slots.release()

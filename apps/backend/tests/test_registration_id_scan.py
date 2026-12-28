@@ -139,6 +139,8 @@ def test_image_preview_orients_before_reading(monkeypatch, fmt, angle):
         assert image.getpixel((120, 75)) < 60
         return SAMPLE
 
+    from contextlib import nullcontext
+    monkeypatch.setattr(reader, "start_pair", lambda: nullcontext(read))
     # Keep a visible card border so the real mask includes the entire fixture.
     draw.rectangle((0, 0, 959, 599), outline=100, width=30)
     data = BytesIO()
@@ -151,6 +153,8 @@ def test_image_preview_orients_before_reading(monkeypatch, fmt, angle):
 def test_partial_image_preview_reuses_prepared_image(monkeypatch):
     from PIL import Image
 
+    from contextlib import nullcontext
+    monkeypatch.setattr(reader, "start_pair", lambda: nullcontext(None))
     image = Image.new("L", (960, 600))
     monkeypatch.setattr(reader, "_prepare", lambda *args: image)
     monkeypatch.setattr(reader, "_fast_fields", lambda *a, **kw: {"national_id": "123456789012"})
@@ -280,3 +284,85 @@ def test_corrected_photo_requires_independent_digits(monkeypatch, shadow):
 
     monkeypatch.setattr(reader, "_read", read)
     assert reader._fast_fields(image, orient=True) == {}
+
+
+def test_pair_is_one_shot_with_distinct_modes(monkeypatch):
+    from services import id_ocr
+    from unittest.mock import MagicMock
+
+    processes = []
+
+    def start(args, **kwargs):
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.returncode = 0
+        process.communicate.return_value = (b"result", None)
+        processes.append((args, process))
+        return process
+
+    monkeypatch.setattr(id_ocr.subprocess, "Popen", start)
+    crop = reader.Image.new("L", (50, 20))
+    for _ in range(2):
+        with id_ocr.start_pair() as read:
+            assert read(crop, True) == "result"
+            assert read(crop) == "result"
+    assert [args[4] for args, _ in processes] == ["7", "11", "7", "11"]
+    for args, process in processes:
+        process.communicate.assert_called_once()
+        assert process.communicate.call_args.kwargs["timeout"] == 6
+        process.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["start", "crop", "timeout"])
+def test_reap_readers_on_error(monkeypatch, failure):
+    from services import id_ocr
+    from unittest.mock import MagicMock
+    import subprocess
+
+    processes = []
+
+    def start(*a, **kw):
+        if processes and failure == "start":
+            raise OSError
+        process = MagicMock()
+        process.__enter__.return_value = process
+        process.poll.return_value = None
+        process.communicate.side_effect = subprocess.TimeoutExpired("tesseract", 6)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(id_ocr.subprocess, "Popen", start)
+    with pytest.raises((ValueError, OSError, subprocess.TimeoutExpired)):
+        with id_ocr.start_pair() as read:
+            if failure == "crop":
+                raise ValueError
+            read(reader.Image.new("L", (50, 20)))
+    assert len(processes) == (1 if failure == "start" else 2)
+    for process in processes:
+        process.kill.assert_called_once()
+        process.__exit__.assert_called_once()
+
+
+def test_preview_timing_logs_only_durations(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import company_clients
+
+    events = []
+    app = FastAPI()
+    app.include_router(company_clients.router)
+    app.dependency_overrides[company_clients.get_tenant_context] = lambda: NS(
+        company_id=uuid4(), is_platform_admin=False, role=UserRole.LOAN_OFFICER,
+        staff=NS(role=UserRole.LOAN_OFFICER),
+    )
+    monkeypatch.setattr(company_clients.structlog, "get_logger",
+                        lambda *a: NS(info=lambda name, **kw: events.append((name, kw))))
+    monkeypatch.setattr(file_service, "_scan_content", lambda data: None)
+    monkeypatch.setattr(reader, "scan", lambda data: {"national_id": "123456789012"})
+    route = next(r.path for r in company_clients.router.routes if r.path.endswith("/registration-id-scan"))
+    with TestClient(app) as client:
+        response = client.post(route, files={"identity": ("sample.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")})
+    assert response.status_code == 200
+    assert events[0][0] == "id_preview_timing"
+    assert set(events[0][1]) == {"context_ms", "validation_ms", "recognition_ms"}
+    assert all(isinstance(v, float) and v >= 0 for v in events[0][1].values())

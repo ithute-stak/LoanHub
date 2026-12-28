@@ -2,7 +2,6 @@
 import io
 import logging
 import math
-import os
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +9,7 @@ from datetime import date, datetime
 from threading import BoundedSemaphore
 from time import perf_counter
 
+from services.id_ocr import read as _read, start_pair
 from services.id_photo import mask_thresholds, photo_regions
 from pypdf import PdfReader
 from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
@@ -66,17 +66,6 @@ def _card(image, *, region_only=False, photo=False):
         card = card.transpose(Image.Transpose.ROTATE_90)
     card.thumbnail((1900, 1300))
     return (card, threshold < 205) if photo else card
-
-
-def _read(image, digits=False, *, dense=False):
-    buf = io.BytesIO()
-    image.save(buf, "PPM")
-    options = ["7", "-c", "tessedit_char_whitelist=0123456789"] if digits else ["6" if dense else "11"]
-    return subprocess.run(
-        ["tesseract", "stdin", "stdout", "--psm", *options],
-        input=buf.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        check=True, timeout=6, env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
-    ).stdout.decode("utf8", "replace").strip()
 
 
 def fields(transcript, number):
@@ -182,7 +171,8 @@ def _restore_edges(card):
     return card
 
 
-def _read_regions(text, digits, *, split_rows):
+def _read_regions(text, digits, *, split_rows, read_pair=None):
+    read_pair = read_pair or _read
     # The blank gutter between surname and first name lets both blocks run
     # concurrently. Keep the original layout when ink crosses that gutter.
     split = round(text.height * .62)
@@ -191,13 +181,13 @@ def _read_regions(text, digits, *, split_rows):
         text.crop((0, split - pad, text.width, split + pad)).getextrema()[0] >= 128
     )
     with ThreadPoolExecutor(max_workers=2 if parallel else 1) as pool:
-        number = pool.submit(_read, digits, True)
+        number = pool.submit(read_pair, digits, True)
         if parallel:
-            upper = pool.submit(_read, text.crop((0, 0, text.width, split)))
+            upper = pool.submit(read_pair, text.crop((0, 0, text.width, split)))
             lower = _read(text.crop((0, split, text.width, text.height)))
             transcript = upper.result() + "\n" + lower
         else:
-            transcript = _read(text)
+            transcript = read_pair(text)
         digits_read = "".join(number.result().split())
     result = fields(transcript, digits_read)
     if parallel and len(result) != 6:
@@ -206,7 +196,8 @@ def _read_regions(text, digits, *, split_rows):
     return result
 
 
-def _fast_fields(image, *, orient=False):
+def _fast_fields(image, *, orient=False, read_pair=None):
+    read_pair = read_pair or _read
     if orient:
         card, shadow = _card(image, region_only=True, photo=True)
     else:
@@ -229,8 +220,8 @@ def _fast_fields(image, *, orient=False):
         if regions:
             upper, lower, digits = regions
             with ThreadPoolExecutor(max_workers=2) as pool:
-                number = pool.submit(_read, digits, True)
-                header = pool.submit(_read, upper)
+                number = pool.submit(read_pair, digits, True)
+                header = pool.submit(read_pair, upper)
                 details = _read(lower, dense=not shadow)
                 return fields(header.result() + "\n" + details, "".join(number.result().split()))
     # Leave room below the digits for rounding during quarter turns.
@@ -242,7 +233,7 @@ def _fast_fields(image, *, orient=False):
         text = text.resize((round(text.width * .95), round(text.height * .95)),
                            Image.Resampling.BICUBIC)
     digits = card.crop(box)
-    return _read_regions(text, digits, split_rows=orient)
+    return _read_regions(text, digits, split_rows=orient, read_pair=read_pair)
 
 
 def _prepare(data, formats):
@@ -268,7 +259,11 @@ def scan(data):
     prepared = perf_counter()
     if image is not None:
         try:
-            result = _fast_fields(image) if pdf else _fast_fields(image, orient=True)
+            if pdf:
+                result = _fast_fields(image)
+            else:
+                with start_pair() as read_pair:
+                    result = _fast_fields(image, orient=True, read_pair=read_pair)
             if len(result) == 6:
                 finished = perf_counter()
                 if finished - started >= 1:
