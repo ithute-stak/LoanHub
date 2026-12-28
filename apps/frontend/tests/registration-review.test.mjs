@@ -7,6 +7,7 @@ import { runInNewContext } from "node:vm";
 const page = readFileSync(new URL("../app/(dashboard)/company/clients/page.tsx", import.meta.url), "utf8");
 function review(password = "Synthetic42!", confirmation = password, linked = false) {
   const state = {
+    editingReview:false, setEditingReview:v=>state.editingReview=v,
     TextEncoder, existingBorrowerFound: linked, borrowerAlreadyLinked: false,
     clientForm: { temporary_password: password, consent_to_credit_checks: true,
       consent_to_share_profile: true, first_name: "Test" },
@@ -45,6 +46,7 @@ test("editing an earlier step requires fresh consent and a new password", async 
     const state = review();
     await state.moveToClientStep(target);
     assert.equal(state.clientStep, target);
+    assert.equal(state.editingReview,true);
     assert.equal(state.clientForm.first_name, "Test");
     assert.equal(state.clientForm.temporary_password, "");
     assert.equal(state.clientForm.consent_to_credit_checks, false);
