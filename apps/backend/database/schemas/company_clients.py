@@ -221,6 +221,69 @@ class CompanyClientRegistration(AssistedCompanyClientCreate):
     consent_to_credit_checks: StrictBool
     temporary_password: str | None = Field(default=None, repr=False, exclude=True)
 
+    @field_validator("bank_account")
+    @classmethod
+    def registration_bank(cls, bank: BankAccountInput | None) -> BankAccountInput | None:
+        if bank is None:
+            return None
+        # BankAccountInput already checks routing, account length and prefix.
+        bank.account_holder = bank.account_holder.strip()
+        if len(bank.account_holder) < 2 or not any(c.isalpha() for c in bank.account_holder):
+            raise ValueError("Enter the bank account holder")
+        if not bank.account_number or not bank.account_number.isascii() or not bank.account_number.strip("0"):
+            raise ValueError("Enter a valid account number")
+        bank.account_type = bank.account_type.strip().lower()
+        bank.currency = bank.currency.upper()
+        if bank.account_type not in {"savings", "current", "cheque"} or bank.currency not in {"LSL", "ZAR"}:
+            raise ValueError("Choose a supported account type and currency")
+        if bank.id is not None or bank.verification_status != "unverified" or bank.verification_reference:
+            raise ValueError("Registration cannot select or verify a stored bank account")
+        return bank
+
+    @field_validator("external_debts")
+    @classmethod
+    def registration_loans(cls, debts: list[CompanyClientExternalDebtInput]) -> list[CompanyClientExternalDebtInput]:
+        references: set[tuple[str, str]] = set()
+        for debt in debts:
+            debt.creditor = debt.creditor.strip()
+            if len(debt.creditor) < 2 or not debt.started_on or debt.original_amount <= 0:
+                raise ValueError("Enter the lender, start date and positive original amount")
+            if debt.next_due_date and debt.next_due_date < debt.started_on:
+                raise ValueError("The due date cannot precede the loan start")
+            if debt.total_installments == 0:
+                raise ValueError("Enter a positive total installment count or leave it blank")
+            if debt.status == "settled":
+                if debt.current_balance or debt.remaining_installments or debt.next_due_date:
+                    raise ValueError("Settled loans cannot have a balance, remaining installments or next due date")
+            elif debt.status != "written_off":
+                if not debt.current_balance or not debt.remaining_installments:
+                    raise ValueError("Open loans require a positive balance and remaining installments")
+                if (debt.total_installments is not None
+                        and debt.installments_paid + debt.remaining_installments != debt.total_installments):
+                    raise ValueError("Paid and remaining installments must match the total")
+            ref = (debt.account_reference or "").strip()
+            if ref:
+                key = (" ".join(debt.creditor.lower().split()), ref.lower())
+                if key in references:
+                    raise ValueError("Duplicate loan reference for this lender")
+                references.add(key)
+        return debts
+
+    @model_validator(mode="after")
+    def registration_exposure(self):
+        if self.registration_intent == "link":
+            return self
+        if self.external_debts:
+            total = sum((d.current_balance for d in self.external_debts
+                         if d.status not in {"settled", "written_off"}), Decimal("0"))
+            if total >= Decimal("10000000000000"):
+                raise ValueError("Combined outstanding balance exceeds the supported amount")
+            self.existing_loan_total = total
+            self.has_existing_loans = total > 0
+        elif self.registration_intent == "new" and (self.has_existing_loans or self.existing_loan_total):
+            raise ValueError("Enter the individual existing loans")
+        return self
+
     @field_validator("consent_to_share_profile", "consent_to_credit_checks")
     @classmethod
     def require_explicit_consent(cls, value: bool) -> bool:
