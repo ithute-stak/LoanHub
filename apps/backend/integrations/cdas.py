@@ -388,25 +388,13 @@ class CdasClient:
         return response_payload
 
     async def get_employee_details(self, employee_no: str) -> dict[str, str | None]:
-        employee, _ = await self._employee_response(employee_no)
-        return employee
-
-    async def get_registration_identity(self, employee_no: str) -> dict[str, str | None]:
-        # NID is optional in provider responses. Never expose it via general employee details.
-        employee, nid = await self._employee_response(employee_no)
-        return {"EmployeeNo": employee["EmployeeNo"], "NID": nid}
-
-    async def _employee_response(self, employee_no: str):
         employee_no = self._require_employee_number(employee_no)
         payload = await self._post_authenticated(
             self.EMPLOYEE_DETAILS_PATH,
             payload={"EmployeeNo": employee_no},
         )
         try:
-            employee = validate_employee(payload)
-            values = [v for k, v in payload.items() if k.casefold() == "nid"]
-            nid = values[0].strip() if len(values) == 1 and isinstance(values[0], str) else None
-            return employee, nid
+            return validate_employee(payload)
         except ValueError as exc:
             raise CdasError(502, str(exc), payload) from exc
 
