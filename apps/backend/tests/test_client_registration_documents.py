@@ -356,3 +356,30 @@ def test_payslip_preview_never_stores_data(registration, monkeypatch):
     storage.put.assert_not_called()
     db.add.assert_not_called()
     create.assert_not_called()
+
+
+@pytest.mark.parametrize("code", ["23503", "23505", "40001", "40P01"])
+def test_rejected_commit_discards_only_staged_uploads(registration, code):
+    from sqlalchemy.exc import DBAPIError
+    submit, _, _, _, db, storage = registration
+    cause = RuntimeError("commit rejected")
+    cause.pgcode = code
+    db.commit.side_effect = DBAPIError("COMMIT", {}, cause)
+    with pytest.raises(DBAPIError):
+        submit(identity=pdf(), payslip=pdf(), bank_statement=pdf())
+    db.rollback.assert_called_once()
+    assert storage.put.call_count == 3
+    assert [c.args[0] for c in storage.delete.call_args_list] == [c.args[0] for c in storage.put.call_args_list]
+
+
+@pytest.mark.parametrize("code,disconnected", [("40003", False), ("08006", True), (None, False), ("23503", True)])
+def test_uncertain_commit_never_deletes_evidence(registration, code, disconnected):
+    from sqlalchemy.exc import DBAPIError
+    submit, _, _, _, db, storage = registration
+    cause = RuntimeError("commit outcome uncertain")
+    cause.sqlstate = code
+    db.commit.side_effect = DBAPIError("COMMIT", {}, cause, connection_invalidated=disconnected)
+    with pytest.raises(DBAPIError):
+        submit(bank_statement=pdf())
+    storage.put.assert_called_once()
+    storage.delete.assert_not_called()
