@@ -16,6 +16,7 @@ function block(start, end) {
 // delayed synthetic lookup. No network, real identities, uploads or submit action.
 function draft(initial = {}) {
   const state = {
+    editingReview:false, setEditingReview:v=>state.editingReview=v,
     clientDialog: true, scopeKey:"staff-a", discardRequest:null, scanPending:false,
     submissionPending:{current:false}, documentRequest:{current:null}, useEffectEvent:fn=>fn,
     setDiscardRequest:value=>state.discardRequest=value, setScanPending:value=>state.scanPending=value,
@@ -123,6 +124,7 @@ test("lookup results stay separate from editable financial fields", async () => 
 test("keep editing preserves data, confirmed cancellation clears the draft and files", () => {
   const s = draft(old);
   s.clientStep=5;
+  s.editingReview=true;
   s.requestDraftExit(null);
   assert.equal(s.discardRequest.nextId,null);
   assert.equal(s.clientDialog,true);
@@ -134,6 +136,7 @@ test("keep editing preserves data, confirmed cancellation clears the draft and f
   s.requestDraftExit(null);
   s.confirmDraftExit();
   assert.equal(s.clientDialog,false);
+  assert.equal(s.editingReview,false);
   assert.equal(s.clientStep,0);
   assert.equal(s.clientForm,s.emptyClient);
   assert.equal(Object.keys(s.registrationFiles).length,0);
