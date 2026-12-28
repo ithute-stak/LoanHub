@@ -20,6 +20,9 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from fastapi.responses import StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
+from starlette.concurrency import run_in_threadpool
+
+from database.config.config import settings
 from services import register_snapshot, registration_id_scan as reader
 from pydantic import TypeAdapter, BaseModel, Field, ValidationError
 from sqlalchemy import func, or_
@@ -2311,6 +2314,47 @@ class RegistrationRoute(APIRoute):
 
 
 
+async def _check_registration_parts(request: Request) -> None:
+    # FastAPI binds one value per field. Do not silently keep the last copy.
+    form = await request.form()
+    for key in ("registration", "identity_type", "identity", "payslip", "bank_statement"):
+        if len(form.getlist(key)) > 1:
+            raise HTTPException(422, "Submit only one value for each registration field.")
+
+
+async def _preflight_registration_file(kind: str, upload: UploadFile) -> None:
+    label = {
+        "national_id": "National ID", "passport": "Passport",
+        "payslip": "Payslip", "bank_statement": "Bank statement",
+    }[kind]
+    limit = min(25, max(1, settings.FILE_MAX_UPLOAD_MB))
+
+    def inspect_tail():
+        # Bounded reads even for files spooled to disk. Always rewind for
+        # the existing validation, malware scanning and encrypted storage.
+        stream = upload.file
+        try:
+            size = stream.seek(0, 2)
+            if not size:
+                raise HTTPException(422, f"{label} is empty.")
+            if size > limit * 1024 * 1024:
+                raise HTTPException(413, f"{label} exceeds the {limit} MB limit.")
+            stream.seek(max(0, size - 1024))
+            return stream.read(1024)
+        finally:
+            stream.seek(0)
+
+    tail = await run_in_threadpool(inspect_tail)
+    try:
+        await _check_registration_document(upload)
+    except HTTPException as error:
+        raise HTTPException(error.status_code, f"{label} must be a PDF, JPEG or PNG matching its extension.") from None
+    extension = (upload.filename or "").lower().rpartition(".")[2]
+    marker = {"pdf": b"%%EOF", "png": b"IEND\xaeB\x60\x82"}.get(extension, b"\xff\xd9")
+    if marker not in tail:
+        raise HTTPException(422, f"{label} appears incomplete. Choose another copy.")
+
+
 async def register_with_documents(
     registration: str = Form(...),
     identity_type: str = Form("national_id"),
@@ -2337,8 +2381,8 @@ async def register_with_documents(
     ) if upload is not None]
     if not uploads:
         raise HTTPException(422, "Choose a document to upload.")
-    for _, upload in uploads:
-        await _check_registration_document(upload)
+    for kind, upload in uploads:
+        await _preflight_registration_file(kind, upload)
 
     staged_keys: list[str] = []
     try:
@@ -2378,6 +2422,7 @@ def open_company_client_account(
 
 router.add_api_route(
     "/register-with-documents", register_with_documents, methods=["POST"],
+    dependencies=[Depends(_check_registration_parts)],
     response_model=CompanyClientRead, status_code=201, route_class_override=RegistrationRoute,
 )
 router.add_api_route(

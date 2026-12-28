@@ -4,6 +4,7 @@ import {
   hasLetters, incomeErrors, needsRegularIncome, pastBirthDate, registrationDebtErrors,
   registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
+import { registrationFileError } from "@/lib/registration-documents";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -334,6 +335,38 @@ export default function CompanyClientsPage() {
   useEffect(() => () => {
     contactRequest.current?.abort();
   }, [clientForm, clientStep, clientDialog, scopeKey]);
+
+  const documentRequest = useRef<AbortController | null>(null);
+  const [checkingDocument, setCheckingDocument] = useState(false);
+  useEffect(() => () => {
+    documentRequest.current?.abort();
+  }, [clientStep, clientDialog, scopeKey, scanGeneration]);
+
+  function changeAttachment(key: keyof RegistrationFiles, file?: File) {
+    setRegistrationFiles(current => ({ ...current, [key]: file }));
+    setClientForm(current => ({ ...current, consent_to_share_profile: false, consent_to_credit_checks: false }));
+    setClientStepErrors([]);
+  }
+
+  async function selectAttachment(key: keyof RegistrationFiles, file: File, label: string) {
+    if (documentRequest.current || submissionPending.current) return;
+    const controller = new AbortController();
+    documentRequest.current = controller;
+    setCheckingDocument(true);
+    try {
+      const error = await registrationFileError(file);
+      if (controller.signal.aborted) return;
+      if (error) {
+        const kept = registrationFiles[key] ? " The previous attachment is still selected." : "";
+        toast.error(label + " — " + error + kept);
+        return;
+      }
+      changeAttachment(key, file);
+    } finally {
+      documentRequest.current = null;
+      setCheckingDocument(false);
+    }
+  }
 
   const cdasVerificationSequence = useRef(0);
   const governmentEmployeeNumber = String(clientForm.cdas_employee_number ?? "").trim();
@@ -913,7 +946,7 @@ export default function CompanyClientsPage() {
   }
 
   async function moveToClientStep(target: ClientStep) {
-    if (submissionPending.current || contactRequest.current) return;
+    if (submissionPending.current || contactRequest.current || documentRequest.current) return;
     if (target <= clientStep) {
       if (clientStep === LAST_CLIENT_STEP && target < clientStep) leaveReview();
       setClientStepErrors([]);
@@ -997,7 +1030,7 @@ export default function CompanyClientsPage() {
 
   async function submitClient(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submissionPending.current || contactRequest.current) return;
+    if (submissionPending.current || contactRequest.current || documentRequest.current) return;
 
     if (clientStep < LAST_CLIENT_STEP) {
       nextClientStep();
@@ -1037,6 +1070,16 @@ export default function CompanyClientsPage() {
     submissionPending.current = true;
     setSaving(true);
     try {
+      // Also check the original attached by the Step 1 scanner.
+      for (const [key, file] of Object.entries(registrationFiles)) {
+        if (!file) continue;
+        const error = await registrationFileError(file);
+        if (error) {
+          const label = key === "identity" ? "ID or passport" : key === "payslip" ? "Payslip" : "Bank statement";
+          setClientStepErrors([label + " — " + error]);
+          return;
+        }
+      }
       const normalizedDebts = (existingBorrowerFound ? [] : clientForm.external_debts).map((debt) => ({
         ...debt,
         creditor: debt.creditor.trim(),
@@ -1989,7 +2032,11 @@ export default function CompanyClientsPage() {
                         title="Supporting documents"
                         description="Optional · PDF, JPG or PNG up to 25 MB each. Saved as confidential files under Client profile → Documents when you open the account."
                       >
-                        <fieldset disabled={saving} className="grid gap-4 lg:grid-cols-3">
+                        <p className="text-sm text-muted-foreground" role="status">
+                          {checkingDocument ? "Checking file…" : `${Object.values(registrationFiles).filter(Boolean).length} of 3 optional files attached`}.
+                          {" "}Changing files clears both consents.
+                        </p>
+                        <fieldset disabled={saving || checkingDocument} className="grid gap-4 lg:grid-cols-3">
                           {(["identity", "payslip", "bank_statement"] as const).map((key) => {
                             const label = { identity: "ID or passport", payslip: "Payslip", bank_statement: "Bank statement" }[key];
                             const file = registrationFiles[key];
@@ -1997,10 +2044,9 @@ export default function CompanyClientsPage() {
                               <div key={key} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/20 p-4">
                                 <p className="text-sm font-bold">{label}</p>
                                 {key === "identity" && (
-                                  <Select value={identityType} disabled={saving} onValueChange={(choice) => {
+                                  <Select value={identityType} disabled={saving || checkingDocument} onValueChange={(choice) => {
                                     setIdentityChoice(choice === "passport" ? "passport" : "national_id");
-                                    setRegistrationFiles((current) => ({ ...current, identity: undefined }));
-                                    setClientStepErrors([]);
+                                    changeAttachment("identity");
                                   }}>
                                     <SelectTrigger aria-label="Identity document type"><SelectValue /></SelectTrigger>
                                     <SelectContent>
@@ -2014,8 +2060,7 @@ export default function CompanyClientsPage() {
                                     <span className="min-w-0 flex-1 break-all">{file.name} · {Math.ceil(file.size / 1024)} KB</span>
                                     <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${label}`}
                                       onClick={() => {
-                                        setRegistrationFiles((current) => ({ ...current, [key]: undefined }));
-                                        setClientStepErrors([]);
+                                        changeAttachment(key);
                                       }}>Remove</Button>
                                   </div>
                                 )}
@@ -2026,13 +2071,7 @@ export default function CompanyClientsPage() {
                                     onChange={(event) => {
                                       const selected = event.currentTarget.files?.[0];
                                       event.currentTarget.value = "";
-                                      if (!selected) return;
-                                      if (!/\.(pdf|jpe?g|png)$/i.test(selected.name) || !selected.size || selected.size > 25 * 1024 * 1024) {
-                                        toast.error(`Choose a non-empty PDF, JPG or PNG up to 25 MB for ${label}.`);
-                                        return;
-                                      }
-                                      setClientStepErrors([]);
-                                      setRegistrationFiles((current) => ({ ...current, [key]: selected }));
+                                      if (selected) void selectAttachment(key, selected, label);
                                     }} />
                                 </label>
                               </div>
@@ -2126,7 +2165,7 @@ export default function CompanyClientsPage() {
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               ) : (
-                <LoadingButton type="submit" loading={saving} loadingText="Opening account…" disabled={borrowerAlreadyLinked || existingLoanCheckStatus === "checking"}>
+                <LoadingButton type="submit" loading={saving} loadingText="Opening account…" disabled={checkingDocument || borrowerAlreadyLinked || existingLoanCheckStatus === "checking"}>
                   <BadgeCheck className="h-4 w-4" />
                   {existingBorrowerFound ? "Link borrower account" : "Open borrower account"}
                 </LoadingButton>

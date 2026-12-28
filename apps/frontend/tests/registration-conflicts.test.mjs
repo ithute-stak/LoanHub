@@ -18,7 +18,7 @@ function wizard(step = 0) {
     clientForm: {phone:"50000000", email:"demo@example.com", passport_number:"ABC1234",
       next_of_kin:{name:"Contact",relationship:"Sibling",phone:"50000001"}, external_debts:[], temporary_password:"private", bank_account:null},
     existingBorrowerFound:false, borrowerAlreadyLinked:false, existingLoanCheck:null,
-    contactRequest:{current:null}, submissionPending:{current:false}, AbortController,
+    contactRequest:{current:null}, documentRequest:{current:null}, submissionPending:{current:false}, AbortController,
     validateClientStep:()=>[], optional:v=>v?.trim() || null, activeExternalDebtBalance:()=>0,
     setClientStep:v=>state.clientStep=v, setClientStepErrors:v=>state.errors=v,
     setCheckingContacts:v=>state.checking=v, setSaving:v=>state.saving=v,
@@ -89,4 +89,19 @@ test("rapid double submit sends one request with explicit intent", async () => {
     await Promise.all([first,second]);
     assert.equal(w.saving,false);
   }
+});
+
+test("review waits for an in-flight document check and blocks an incomplete scan", async () => {
+  const w = wizard(5);
+  w.documentRequest.current = {};
+  const event = {preventDefault(){}};
+  await w.submitClient(event);
+  assert.equal(w.calls.length,0);
+  w.documentRequest.current = null;
+  w.registrationFiles.identity = {};
+  w.registrationFileError = async () => "Incomplete";
+  await w.submitClient(event);
+  assert.equal(w.calls.length,0);
+  assert.match(w.errors[0], /Incomplete/);
+  assert.equal(w.saving,false);
 });

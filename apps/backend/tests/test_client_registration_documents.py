@@ -105,3 +105,111 @@ def test_other_branch_rejected(registration):
     assert error.value.status_code == 403
     storage.put.assert_not_called()
     db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("filename,mime,content,code", [
+    ("sample.pdf", "application/pdf", b"", 422),
+    ("sample.pdf", "application/pdf", b"%PDF-1.4\nmissing end", 422),
+    ("sample.jpg", "image/jpeg", b"\xff\xd8\xffincomplete", 422),
+    ("sample.png", "image/png", b"\x89PNG\r\n\x1a\nincomplete", 422),
+    ("sample.jpg", "image/jpeg", b"%PDF-1.4\n%%EOF", 415),
+    ("sample.pdf", "image/png", b"%PDF-1.4\n%%EOF", 415),
+    ("sample.exe", "application/pdf", b"%PDF-1.4\n%%EOF", 415),
+])
+def test_invalid_last_attachment_stops_all_writes(registration, filename, mime, content, code):
+    submit, create, _, _, db, storage = registration
+    upload = UploadFile(io.BytesIO(content), filename=filename, headers=Headers({"content-type": mime}))
+    with pytest.raises(HTTPException) as exc:
+        submit(identity=pdf(), payslip=pdf(), bank_statement=upload)
+    assert exc.value.status_code == code
+    assert "Bank statement" in exc.value.detail
+    assert filename not in exc.value.detail
+    create.assert_not_called()
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+    storage.put.assert_not_called()
+
+
+def test_size_limit_applies_before_registration_even_when_declared_size_is_wrong(registration, monkeypatch):
+    submit, create, _, _, db, storage = registration
+    monkeypatch.setattr(route.settings, "FILE_MAX_UPLOAD_MB", 1)
+    upload = pdf(b"%PDF-" + b"x" * 1024**2 + b"%%EOF")
+    upload.size = 1
+    with pytest.raises(HTTPException) as exc:
+        submit(payslip=upload)
+    assert exc.value.status_code == 413 and "Payslip" in exc.value.detail
+    create.assert_not_called()
+    db.commit.assert_not_called()
+    storage.put.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG", "PDF"])
+def test_preflight_preserves_complete_bytes(kind):
+    from PIL import Image
+
+    data = io.BytesIO()
+    Image.new("RGB", (16, 12), "navy").save(data, format=kind)
+    raw = data.getvalue()
+    upload = UploadFile(io.BytesIO(raw), filename="synthetic." + kind.lower(),
+                        headers=Headers({"content-type": "application/octet-stream"}))
+    asyncio.run(route._preflight_registration_file("passport", upload))
+    assert upload.file.tell() == 0
+    assert upload.file.read() == raw
+
+
+@pytest.mark.parametrize("field", ["identity", "payslip", "bank_statement", "identity_type", "registration"])
+def test_ambiguous_multipart_fields_are_rejected_before_writer(registration, field):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _, create, _, ctx, db, storage = registration
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_db] = lambda: db
+    app.dependency_overrides[route.get_tenant_context] = lambda: ctx
+    part = ("example.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")
+    parts = [("registration", (None, json.dumps(BASE))), ("identity_type", (None, "national_id")),
+             ("identity", part), ("payslip", part), ("bank_statement", part)]
+    parts.append((field, dict(parts)[field]))
+    with TestClient(app) as client:
+        response = client.post("/company-clients/register-with-documents", files=parts)
+    assert response.status_code == 422
+    assert "only one" in response.text
+    assert BASE["national_id"] not in response.text
+    create.assert_not_called()
+    db.commit.assert_not_called()
+    storage.put.assert_not_called()
+
+
+def test_single_scan_reaches_private_storage_once_through_http(registration, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    _, create, account, ctx, db, storage = registration
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_db] = lambda: db
+    app.dependency_overrides[route.get_tenant_context] = lambda: ctx
+    result = dict(BASE, created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                  id=account.id, account_reference="TEST", company_id=ctx.company_id,
+                  branch_id=ctx.branch_id, borrower_id=uuid4(), user_id=uuid4(), opened_by_user_id=None,
+                  source="assisted_registration", status="active", opening_fee_amount=0,
+                  opening_fee_currency="LSL", opening_fee_status="not_required", opening_fee_payment_id=None,
+                  middle_name=None, full_name="Sample Borrower", email=None, town_or_village=None,
+                  physical_address=None, employer_name=None, job_title=None, monthly_income=None,
+                  has_existing_loans=False, existing_loan_total=0, is_login_active=True)
+    monkeypatch.setattr(route, "_client_read", lambda _: result)
+    values = dict(BASE, registration_intent="new", temporary_password="SyntheticOnly42!",
+                  employment_status="student")
+    with TestClient(app) as client:
+        response = client.post("/company-clients/register-with-documents",
+            data={"registration": json.dumps(values), "identity_type": "national_id"},
+            files={"identity": ("scan.pdf", b"%PDF-1.4\n%%EOF", "application/pdf")})
+    assert response.status_code == 201
+    assert response.json()["id"] == str(account.id)
+    assert values["temporary_password"] not in response.text
+    create.assert_called_once()
+    storage.put.assert_called_once()
+    db.commit.assert_called_once()
+    assert db.add.call_args.args[0].category == "borrower_national_id"
+    assert db.add.call_args.args[0].visibility == "private"
