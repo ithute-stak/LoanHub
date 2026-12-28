@@ -331,6 +331,10 @@ def test_reader_retains_leading_zeros_and_checks_totals(monkeypatch):
 
 
 def test_government_slip_batch_is_never_saved(registration, monkeypatch):
+    from routers import cdas_api
+    from services import registration_payroll
+    monkeypatch.setattr(cdas_api, "_company_cdas_environment", lambda *_: "test")
+    monkeypatch.setattr(registration_payroll, "require_proof", lambda *_: None)
     from services import registration_payslip as slip
     submit, _, _, _, db, storage = registration
     monkeypatch.setattr(slip, "_run", lambda *args: b"Pages: 8\n")
@@ -383,3 +387,102 @@ def test_uncertain_commit_never_deletes_evidence(registration, code, disconnecte
         submit(bank_statement=pdf())
     storage.put.assert_called_once()
     storage.delete.assert_not_called()
+
+
+@pytest.mark.parametrize("extra, outcome", [
+    ({"NID": "012345678901"}, "match"), ({"nid": " 012345678901 "}, "match"),
+    ({"NID": "012345678900"}, "mismatch"), ({}, "unverified"),
+    ({"NID": 12345678901}, "unverified"), ({"NID": "0123****8901"}, "unverified"),
+    ({"NID": "012345678901", "nid": "012345678900"}, "unverified"),
+    ({"EmployeeNo": "0000003", "NID": "012345678901"}, "employee"),
+    ({"NID": "012345678901"}, "scan"), ({"NID": "012345678901"}, "slip"),
+])
+def test_payroll_identity(registration, monkeypatch, extra, outcome):
+    from unittest.mock import AsyncMock
+    from integrations.cdas import CdasClient
+    from routers import cdas_api as cdas
+    from services import registration_payroll as payroll
+
+    submit, create, _, ctx, db, storage = registration
+    client = object.__new__(CdasClient)
+    employee, nid = "0000001", "012345678901"
+    post = AsyncMock(return_value={"EmployeeNo": employee, **extra})
+    monkeypatch.setattr(client, "_post_authenticated", post)
+    record = MagicMock()
+    monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
+    monkeypatch.setattr(cdas, "_prepare_cdas_business_operation", lambda *a, **kw: "test")
+    monkeypatch.setattr(cdas, "_record_cdas_business_operation", record)
+    monkeypatch.setattr(cdas, "get_company_cdas_client", lambda *a, **kw: client)
+    monkeypatch.setattr(payroll, "_scan_content", lambda data: "clean")
+    monkeypatch.setattr(payroll.registration_id_scan, "scan",
+                        lambda raw: {"national_id": "012345678900" if outcome == "scan" else nid})
+    monkeypatch.setattr(payroll.registration_payslip, "preview",
+                        lambda raw: {"staff": "0000003" if outcome == "slip" else employee})
+    monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
+
+    def verify():
+        return asyncio.run(route.registration_payroll_check(route.Response(), nid, employee,
+                                                            pdf(), pdf(), None, db, ctx))
+
+    if outcome != "match":
+        with pytest.raises(HTTPException) as error:
+            verify()
+        assert error.value.status_code == 422
+        assert ("PAYSLIP_ID_MISMATCH" in str(error.value.detail)) == (outcome == "mismatch")
+        assert nid not in str(error.value.detail)
+        assert post.await_count == record.call_count == int(outcome not in ("scan", "slip"))
+        create.assert_not_called()
+        storage.put.assert_not_called()
+        return
+
+    result = verify()
+    assert nid not in str(result)
+    record.assert_called_once()
+    assert "NID" not in asyncio.run(client.get_employee_details(employee))
+    details = dict(BASE, employment_type="government", national_id=nid,
+                   cdas_employee_number=employee, payroll_proof=result["proof"])
+    changed = b"%PDF-1.4\nother\n%%EOF"
+    for fields, files in [
+        ({"payroll_proof": None}, {}), ({"national_id": "012345678900"}, {}),
+        ({"cdas_employee_number": "0000002"}, {}), ({"branch_id": str(uuid4())}, {}),
+        ({}, {"identity": None}), ({}, {"identity": pdf(changed)}), ({}, {"payslip": pdf(changed)}),
+    ]:
+        with pytest.raises(HTTPException) as error:
+            submit(registration=json.dumps({**details, **fields}), bank_statement=pdf(),
+                   **{"identity": pdf(), "payslip": pdf(), **files})
+        assert error.value.status_code == 422
+    create.assert_not_called()
+    storage.put.assert_not_called()
+    submit(registration=json.dumps(details), identity=pdf(), payslip=pdf(), bank_statement=pdf())
+    assert storage.put.call_count == 3
+    db.commit.assert_called_once()
+    monkeypatch.setattr(payroll.time, "time", lambda: result["expires_at"])
+    with pytest.raises(HTTPException):
+        submit(registration=json.dumps(details), identity=pdf(), payslip=pdf(), bank_statement=pdf())
+    create.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["company", "user", "environment", "missing"])
+def test_other_verifications_cannot_authorize_link(registration, monkeypatch, change):
+    from routers import cdas_api as cdas
+    from services import registration_payroll as payroll
+
+    submit, _, account, ctx, db, storage = registration
+    account.borrower = SimpleNamespace(employment_status="employed", employment_type="government")
+    monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
+    monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
+    receipt = payroll.proof(ctx, None, "other" if change == "environment" else "test",
+                            BASE["national_id"], "0000001", pdf(), pdf(), int(payroll.time.time()) + 60)
+    if change == "company":
+        ctx.company_id = uuid4()
+    elif change == "user":
+        ctx.user.id = uuid4()
+    elif change == "missing":
+        receipt = None
+    details = dict(BASE, registration_intent="link", cdas_employee_number="0000001", payroll_proof=receipt)
+    with pytest.raises(HTTPException) as error:
+        submit(registration=json.dumps(details), identity=pdf(), payslip=pdf(), bank_statement=pdf())
+    assert "Verify this payslip" in str(error.value.detail)
+    db.rollback.assert_called_once()
+    storage.put.assert_not_called()
+    db.commit.assert_not_called()
