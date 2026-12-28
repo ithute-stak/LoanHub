@@ -60,6 +60,7 @@ import { expenseManagementApi } from "@/api/expenseManagement";
 import {
   checkCompanyClientExistingLoans,
   checkRegistrationContacts,
+  checkRegistrationOutcome,
   createInternalClientLoanRequest,
   getCompanyClientPortfolioInsights,
   getLoanNextOfKin,
@@ -328,6 +329,9 @@ export default function CompanyClientsPage() {
   const [clientStepErrors, setClientStepErrors] = useState<string[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const submissionPending = useRef(false);
+  const registrationAttempt = useRef<string | null>(null);
+  const [recovery, setRecovery] = useState<"checking" | "pending" | "unknown" | "not_found" | null>(null);
+  const recoveryLocked = recovery !== null && recovery !== "not_found";
   const confirmPassword = useRef<HTMLInputElement>(null);
   const contactRequest = useRef<AbortController | null>(null);
   const [checkingContacts, setCheckingContacts] = useState(false);
@@ -404,6 +408,8 @@ export default function CompanyClientsPage() {
 
 
   const clearBorrowerDraft = useCallback(() => {
+    registrationAttempt.current = null;
+    setRecovery(null);
     lookupRequest.current?.abort();
     editingIdentity.current = null;
     setScanGeneration(value => value + 1);
@@ -946,7 +952,7 @@ export default function CompanyClientsPage() {
   }
 
   async function moveToClientStep(target: ClientStep) {
-    if (submissionPending.current || contactRequest.current || documentRequest.current) return;
+    if (recoveryLocked || submissionPending.current || contactRequest.current || documentRequest.current) return;
     if (target <= clientStep) {
       if (clientStep === LAST_CLIENT_STEP && target < clientStep) leaveReview();
       setClientStepErrors([]);
@@ -1028,9 +1034,40 @@ export default function CompanyClientsPage() {
     });
   }
 
+  async function reconcileRegistration(requestId: string) {
+    setRecovery("checking");
+    try {
+      const outcome = await checkRegistrationOutcome(requestId);
+      if (registrationAttempt.current !== requestId || loadedScopeRef.current !== scopeKey) return;
+      if (outcome.status === "completed") {
+        resetClientDialog();
+        setClientDialog(false);
+        toast.success("Registration confirmed", { description: "Client reference " + outcome.account_reference });
+        void load(true);
+      } else {
+        setRecovery(outcome.status);
+      }
+    } catch {
+      if (registrationAttempt.current === requestId && loadedScopeRef.current === scopeKey) setRecovery("unknown");
+    }
+  }
+
+  async function checkLastSubmission() {
+    const requestId = registrationAttempt.current;
+    if (!requestId || submissionPending.current) return;
+    submissionPending.current = true;
+    setSaving(true);
+    try {
+      await reconcileRegistration(requestId);
+    } finally {
+      submissionPending.current = false;
+      setSaving(false);
+    }
+  }
+
   async function submitClient(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submissionPending.current || contactRequest.current || documentRequest.current) return;
+    if (recoveryLocked || submissionPending.current || contactRequest.current || documentRequest.current) return;
 
     if (clientStep < LAST_CLIENT_STEP) {
       nextClientStep();
@@ -1069,6 +1106,7 @@ export default function CompanyClientsPage() {
     }
     submissionPending.current = true;
     setSaving(true);
+    let requestId: string | null = null;
     try {
       // Also check the original attached by the Step 1 scanner.
       for (const [key, file] of Object.entries(registrationFiles)) {
@@ -1115,8 +1153,13 @@ export default function CompanyClientsPage() {
             card_expiry_year: null,
           }
         : null;
+      if (loadedScopeRef.current !== scopeKey) return;
+      requestId = registrationAttempt.current ?? crypto.randomUUID();
+      registrationAttempt.current = requestId;
+      setRecovery(null);
       const created = await openCompanyClientAccount({
         ...clientForm,
+        registration_request_id: requestId,
         registration_intent: existingBorrowerFound ? "link" : "new",
         next_of_kin: {
           name: clientForm.next_of_kin.name.trim(),
@@ -1146,7 +1189,8 @@ export default function CompanyClientsPage() {
         job_title: ["employed", "self_employed"].includes(clientForm.employment_status) ? optional(clientForm.job_title) : null,
         salary_date: clientForm.income_day ? String(clientForm.income_day) : optional(clientForm.salary_date),
       }, registrationFiles, identityType);
-      setClients((current) => [created, ...current]);
+      if (registrationAttempt.current !== requestId || loadedScopeRef.current !== scopeKey) return;
+      setClients((current) => [created, ...current.filter(row => row.id !== created.id)]);
       resetClientDialog();
       setClientDialog(false);
       toast.success("Borrower account opened", {
@@ -1155,6 +1199,15 @@ export default function CompanyClientsPage() {
           : "The borrower is ready for an internal loan application.",
       });
     } catch (error: unknown) {
+      if (registrationAttempt.current !== requestId || loadedScopeRef.current !== scopeKey) return;
+      const response = (error as { response?: {status?: number; data?: {detail?: {code?: string}}} })?.response;
+      const status = response?.status;
+      if (requestId && (!status || status === 408 || status >= 500 ||
+          response?.data?.detail?.code === "CHECK_REGISTRATION_STATUS")) {
+        // Never replay a registration automatically, including its documents.
+        await reconcileRegistration(requestId);
+        return;
+      }
       toast.error(getErrorMessage(error, "The borrower account could not be opened."));
     } finally {
       submissionPending.current = false;
@@ -1553,6 +1606,19 @@ export default function CompanyClientsPage() {
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <form onSubmit={submitClient} className="flex min-h-0 flex-1 flex-col">
+          {recovery && (
+            <div role="status" className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-amber-50 px-4 py-3 text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-50">
+              <p className="min-w-0 flex-1">
+                {recovery === "checking" ? "Checking whether the registration was saved…"
+                  : recovery === "pending" ? "Still processing. Check again before leaving this tab."
+                  : recovery === "not_found" ? "No completed registration found yet. Check again or retry this draft with the same reference."
+                  : "Save status unknown. Keep this tab open and check again when connected."}
+              </p>
+              <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => void checkLastSubmission()}>
+                Check save status
+              </Button>
+            </div>
+          )}
           <div className="shrink-0 border-b bg-gradient-to-r from-primary/5 via-background to-emerald-500/5 px-4 py-4 sm:px-6 lg:px-7">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-2">
@@ -1598,7 +1664,7 @@ export default function CompanyClientsPage() {
                     <button
                       key={step.title}
                       type="button"
-                      disabled={!available || saving || checkingContacts}
+                      disabled={!available || saving || checkingContacts || recoveryLocked}
                       onClick={() => moveToClientStep(index as ClientStep)}
                       className={`group flex w-full items-start gap-3 rounded-2xl border px-3 py-3 text-left transition ${
                         active
@@ -2036,7 +2102,7 @@ export default function CompanyClientsPage() {
                           {checkingDocument ? "Checking file…" : `${Object.values(registrationFiles).filter(Boolean).length} of 3 optional files attached`}.
                           {" "}Changing files clears both consents.
                         </p>
-                        <fieldset disabled={saving || checkingDocument} className="grid gap-4 lg:grid-cols-3">
+                        <fieldset disabled={saving || checkingDocument || recoveryLocked} className="grid gap-4 lg:grid-cols-3">
                           {(["identity", "payslip", "bank_statement"] as const).map((key) => {
                             const label = { identity: "ID or passport", payslip: "Payslip", bank_statement: "Bank statement" }[key];
                             const file = registrationFiles[key];
@@ -2044,7 +2110,7 @@ export default function CompanyClientsPage() {
                               <div key={key} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/20 p-4">
                                 <p className="text-sm font-bold">{label}</p>
                                 {key === "identity" && (
-                                  <Select value={identityType} disabled={saving || checkingDocument} onValueChange={(choice) => {
+                                  <Select value={identityType} disabled={saving || checkingDocument || recoveryLocked} onValueChange={(choice) => {
                                     setIdentityChoice(choice === "passport" ? "passport" : "national_id");
                                     changeAttachment("identity");
                                   }}>
@@ -2092,13 +2158,13 @@ export default function CompanyClientsPage() {
                           >
                             <div className="relative">
                               <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input readOnly={saving} maxLength={72} className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
+                              <Input readOnly={saving || recoveryLocked} maxLength={72} className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
                             </div>
                           </Field>
                           {!existingBorrowerFound && (
                             <Field label="Confirm temporary password" required>
                               <Input ref={confirmPassword} className="h-11" type="password" required minLength={10} maxLength={72}
-                                autoComplete="new-password" readOnly={saving} onChange={() => setClientStepErrors([])} />
+                                autoComplete="new-password" readOnly={saving || recoveryLocked} onChange={() => setClientStepErrors([])} />
                             </Field>
                           )}
                       </FormSection>
@@ -2117,14 +2183,14 @@ export default function CompanyClientsPage() {
                             onCheckedChange={() => undefined}
                           />
                           <ConsentChoice
-                            disabled={saving}
+                            disabled={saving || recoveryLocked}
                             label="Consent to credit checks"
                             description="Authorises affordability and permitted credit-information checks."
                             checked={clientForm.consent_to_credit_checks}
                             onCheckedChange={(value) => updateClient("consent_to_credit_checks", value)}
                           />
                           <ConsentChoice
-                            disabled={saving}
+                            disabled={saving || recoveryLocked}
                             label="Consent to share profile"
                             description="Allows this company to use the borrower profile for lending workflows."
                             checked={clientForm.consent_to_share_profile}
@@ -2154,7 +2220,7 @@ export default function CompanyClientsPage() {
                 Cancel
               </Button>
               {clientStep > 0 && (
-                <Button type="button" variant="outline" onClick={previousClientStep} disabled={saving || checkingContacts}>
+                <Button type="button" variant="outline" onClick={previousClientStep} disabled={saving || checkingContacts || recoveryLocked}>
                   <ChevronLeft className="h-4 w-4" />
                   Back
                 </Button>
@@ -2165,9 +2231,9 @@ export default function CompanyClientsPage() {
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               ) : (
-                <LoadingButton type="submit" loading={saving} loadingText="Opening account…" disabled={checkingDocument || borrowerAlreadyLinked || existingLoanCheckStatus === "checking"}>
+                <LoadingButton type="submit" loading={saving} loadingText="Opening account…" disabled={recoveryLocked || checkingDocument || borrowerAlreadyLinked || existingLoanCheckStatus === "checking"}>
                   <BadgeCheck className="h-4 w-4" />
-                  {existingBorrowerFound ? "Link borrower account" : "Open borrower account"}
+                  {recovery === "not_found" ? "Retry save" : existingBorrowerFound ? "Link borrower account" : "Open borrower account"}
                 </LoadingButton>
               )}
             </div>
