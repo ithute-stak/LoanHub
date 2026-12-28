@@ -6,6 +6,7 @@ import {
 } from "@/lib/registration-validation";
 import { forgetSubmission, rememberSubmission } from "@/lib/registration-recovery";
 import { RegistrationRecoveryNotice } from "@/components/clients/registration-recovery-notice";
+import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
@@ -814,6 +815,7 @@ export default function CompanyClientsPage() {
     : monthlyExternalDebtCommitment(clientForm.external_debts);
   const loanHubOutstandingTotal = Number(existingLoanCheck?.loanhub_outstanding_total || 0);
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
+  const hideReviewValues = saving || recoveryLocked || Boolean(discardRequest) || !clientDialog;
   const activeClientStep = CLIENT_STEPS[clientStep];
   const ActiveClientStepIcon = activeClientStep.icon;
   const clientProgress = ((clientStep + 1) / CLIENT_STEPS.length) * 100;
@@ -1752,7 +1754,7 @@ export default function CompanyClientsPage() {
                 </p>
                 <div className="mt-3 space-y-2 text-xs">
                   <SummaryLine label="Borrower" value={[clientForm.first_name, clientForm.last_name].filter(Boolean).join(" ") || "Not entered"} />
-                  <SummaryLine label="Identity" value={clientForm.national_id || clientForm.passport_number || "Not entered"} />
+                  <SummaryLine label="Identity" value={maskedIdentifier(clientForm.national_id) || maskedIdentifier(clientForm.passport_number) || "Not entered"} />
                   <SummaryLine label="Income" value={clientForm.monthly_income !== null ? formatMoney(clientForm.monthly_income) : "Not supplied"} />
                   <SummaryLine label="Banking" value={clientForm.bank_account ? (clientForm.bank_account.bank_name || "Details in progress") : "Not supplied"} />
                   <SummaryLine label="Existing exposure" value={formatMoney(combinedExistingExposure)} />
@@ -2067,8 +2069,12 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Date of birth" value={clientForm.date_of_birth ? formatDate(clientForm.date_of_birth) : "Not supplied"} />
                           </ReviewCard>
                           <ReviewCard icon={MapPin} title="Identity and residence" onEdit={saving ? undefined : () => void moveToClientStep(1)}>
-                            <ReviewItem label="National ID" value={clientForm.national_id || "Not supplied"} />
-                            <ReviewItem label="Passport" value={clientForm.passport_number || "Not supplied"} />
+                            <ReviewItem label="National ID" value={
+                              <RegistrationPrivateValue label="National ID" value={clientForm.national_id} locked={hideReviewValues} />
+                            } />
+                            <ReviewItem label="Passport" value={
+                              <RegistrationPrivateValue label="Passport" value={clientForm.passport_number} locked={hideReviewValues} />
+                            } />
                             <ReviewItem label="Nationality" value={optional(clientForm.nationality) || "Not supplied"} />
                             <ReviewItem label="District" value={clientForm.district || "Not supplied"} />
                             <ReviewItem label="Address" value={[clientForm.town_or_village, clientForm.physical_address].filter(Boolean).join(", ") || "Not supplied"} />
@@ -2088,7 +2094,9 @@ export default function CompanyClientsPage() {
                               <>
                                 <ReviewItem label="Employment type" value={clientForm.employment_type ? titleCase(clientForm.employment_type) : "Not supplied"} />
                                 <ReviewItem label="Employer / work group" value={clientForm.new_employer_group ? `${clientForm.new_employer_group.code} — ${clientForm.new_employer_group.name}` : (clientForm.employer_name || "Not supplied")} />
-                                {clientForm.employment_type === "government" ? <ReviewItem label="Employee No." value={clientForm.cdas_employee_number || "Not supplied — CDAS cannot be enabled yet"} /> : null}
+                                {clientForm.employment_type === "government" ? <ReviewItem label="Employee No." value={clientForm.cdas_employee_number
+                                  ? <RegistrationPrivateValue label="employee number" value={clientForm.cdas_employee_number} locked={hideReviewValues} />
+                                  : "Not supplied — CDAS cannot be enabled yet"} /> : null}
                               </>
                             ) : clientForm.employment_status === "self_employed" ? (
                               <ReviewItem label="Work type" value={clientForm.employment_type || "Not supplied"} />
@@ -2167,7 +2175,10 @@ export default function CompanyClientsPage() {
                                 )}
                                 {file && (
                                   <div className="flex items-center gap-2 text-sm">
-                                    <span className="min-w-0 flex-1 break-all">{file.name} · {Math.ceil(file.size / 1024)} KB</span>
+                                    <span className="min-w-0 flex-1 break-all">
+                                      <RegistrationPrivateValue label={label + " file name"} value={file.name} filename locked={hideReviewValues} />
+                                      {" · "}{Math.ceil(file.size / 1024)} KB
+                                    </span>
                                     <Button type="button" size="sm" variant="ghost" aria-label={`Remove ${label}`}
                                       onClick={() => {
                                         changeAttachment(key);
@@ -2575,7 +2586,7 @@ function ReviewCard({
   );
 }
 
-function ReviewItem({ label, value }: { label: string; value: string }) {
+function ReviewItem({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-3 text-sm">
       <span className="text-muted-foreground">{label}</span>
