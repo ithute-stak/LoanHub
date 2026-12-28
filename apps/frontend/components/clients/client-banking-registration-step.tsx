@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { BankAccountInput } from "@/types/origination";
-import { bankAccountPrefixHint, bankAccountValidationMessage } from "@/lib/banking";
+import { bankAccountPrefixHint, bankAccountValidationMessage, normalizeBankAccountNumber } from "@/lib/banking";
 
 
 type ClientBankingRegistrationStepProps = {
@@ -25,12 +25,9 @@ const BANK_OPTIONS = [
   { value: "NB", label: "NB — Nedbank Lesotho", branchCode: "390161", prefixes: "Any except 6, 90 or 10" },
 ] as const;
 
-function accountDigits(value: string | null | undefined): string {
-  return String(value ?? "").replace(/\D/g, "").slice(0, 40);
-}
-
 function formatAccountNumber(value: string | null | undefined): string {
-  return accountDigits(value).replace(/(\d{4})(?=\d)/g, "$1 ");
+  const digits = normalizeBankAccountNumber(value);
+  return /^\d+$/.test(digits) ? digits.replace(/(\d{4})(?=\d)/g, "$1 ") : digits;
 }
 
 function emptyBankAccount(borrowerName: string): BankAccountInput {
@@ -178,12 +175,12 @@ export function ClientBankingRegistrationStep({
                   placeholder={value.bank_name === "NB" ? "e.g. 2212 3456 789" : "Enter bank account number"}
                   aria-invalid={Boolean(accountError)}
                   onChange={(event) => {
-                    const digits = accountDigits(event.target.value);
+                    const digits = normalizeBankAccountNumber(event.target.value);
                     update("account_number", digits || null);
                   }}
                 />
                 <p id="bank-account-number-help" className="mt-2 text-[11px] leading-4 text-muted-foreground">
-                  Spaces are added automatically while typing. Only normalized digits are submitted to LoanHub.
+                  Enter digits only. Spaces, slashes and hyphens are removed automatically.
                 </p>
                 {accountError ? <p role="alert" className="mt-2 text-xs font-semibold text-destructive">{accountError}</p> : null}
               </BankField>

@@ -19,14 +19,9 @@ import type {
   ExternalDebtStatus,
 } from "@/types/companyClient";
 
+import { monthlyInstalmentCents } from "@/lib/registration-validation";
+
 const ACTIVE_STATUSES = new Set<ExternalDebtStatus>(["active", "defaulted", "restructured", "unknown"]);
-const MONTHLY_FACTORS: Record<ExternalDebtFrequency, number> = {
-  weekly: 52 / 12,
-  fortnightly: 26 / 12,
-  monthly: 1,
-  quarterly: 1 / 3,
-  custom: 1,
-};
 
 export function blankExternalDebt(): CompanyClientExternalDebtInput {
   return {
@@ -52,16 +47,16 @@ export function blankExternalDebt(): CompanyClientExternalDebtInput {
 export function activeExternalDebtBalance(debts: CompanyClientExternalDebtInput[]) {
   return debts.reduce((sum, row) => {
     const status = row.status ?? "active";
-    return ACTIVE_STATUSES.has(status) ? sum + Number(row.current_balance || 0) : sum;
-  }, 0);
+    return ACTIVE_STATUSES.has(status) ? sum + Math.round(Number(row.current_balance || 0) * 100) : sum;
+  }, 0) / 100;
 }
 
 export function monthlyExternalDebtCommitment(debts: CompanyClientExternalDebtInput[]) {
   return debts.reduce((sum, row) => {
     const status = row.status ?? "active";
     if (!ACTIVE_STATUSES.has(status) || Number(row.current_balance || 0) <= 0) return sum;
-    return sum + Number(row.installment_amount || 0) * MONTHLY_FACTORS[row.installment_frequency || "monthly"];
-  }, 0);
+    return sum + monthlyInstalmentCents(row.installment_amount, row.installment_frequency);
+  }, 0) / 100;
 }
 
 function setDebtField<K extends keyof CompanyClientExternalDebtInput>(
@@ -118,7 +113,7 @@ export function ExternalDebtRegistrationFields({
       ) : (
         <div className="space-y-4">
           {debts.map((debt, index) => (
-            <Card key={`${index}-${debt.account_reference ?? "debt"}`} className="rounded-2xl shadow-none">
+            <Card key={index} className="rounded-2xl shadow-none">
               <CardHeader className="flex-row items-center justify-between gap-3 border-b py-4">
                 <div><CardTitle className="text-sm">Existing loan {index + 1}</CardTitle><p className="mt-1 text-xs text-muted-foreground">{debt.creditor || "Lender not entered"} · {formatMoney(Number(debt.current_balance || 0))} outstanding</p></div>
                 <div className="flex items-center gap-2"><Badge variant="outline">{titleCase(debt.status ?? "active")}</Badge><Button type="button" size="icon" variant="ghost" disabled={disabled} aria-label={`Remove existing loan ${index + 1}`} onClick={() => onChange(debts.filter((_, rowIndex) => rowIndex !== index))}><Trash2 className="h-4 w-4 text-destructive" /></Button></div>

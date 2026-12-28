@@ -729,6 +729,9 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
             raise HTTPException(422, "Enter an income day from 1 to 31.")
 
     if wizard:
+        if any(normalized_monthly_debt_installment(row.installment_amount, row.installment_frequency)
+               >= Decimal("10000000000000") for row in payload.external_debts):
+            raise HTTPException(422, "Monthly installment exceeds the supported amount.")
         _reserve_registration(db, national_id=national_id, phone=phone, email=email,
                               passport_number=passport_number)
         if national_id and find_person_by_national_id(db, national_id) is not None:
