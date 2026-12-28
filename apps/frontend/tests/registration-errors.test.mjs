@@ -67,13 +67,14 @@ test("CDAS only confirms a matching response for the current employee", async ()
   let removed;
   const state = {payslipRequired:true, cdasVerificationSequence:sequence, FormData,
     identityType:"national_id", registrationFiles:{identity:new Blob(["id"]),payslip:new Blob(["slip"])},
-    clientForm:{national_id:"012345678901",first_name:"Sample",middle_name:"Extra",last_name:"Borrower"},changeAttachment:key=>removed=key,getErrorMessage:()=>"unverified",
+    clientForm:{national_id:"012345678901",date_of_birth:"1990-01-01",first_name:"Sample",middle_name:"Extra",last_name:"Borrower"},changeAttachment:key=>removed=key,getErrorMessage:()=>"unverified",
     api:{post:async (url, body)=>{
       assert.match(url,/registration-payroll-check$/);
       assert.equal(body.get("employee_no"),"0000001");
       assert.equal(body.get("national_id"),"012345678901");
       assert.equal(body.get("given_names"),"Sample Extra");
       assert.equal(body.get("surname"),"Borrower");
+      assert.equal(body.get("date_of_birth"),"1990-01-01");
       assert.equal(await body.get("identity").text(),"id");
       assert.equal(await body.get("payslip").text(),"slip");
       return {data:{ok:true,proof:"signed",expires_at:Math.floor(Date.now()/1000)+60}};
@@ -93,6 +94,12 @@ test("CDAS only confirms a matching response for the current employee", async ()
   await verify("0000001");
   assert.equal(removed,"payslip");
   assert.match(value.message,/rejected/);
+  assert.equal(value.proof,undefined);
+  removed=undefined;
+  state.api.post=async()=>{throw {response:{data:{detail:{code:"PAYSLIP_DOB_MISMATCH"}}}}};
+  await verify("0000001");
+  assert.equal(removed,"payslip");
+  assert.match(value.message,/date of birth/i);
   assert.equal(value.proof,undefined);
   removed=undefined;
   const pending = verify("0000002");
