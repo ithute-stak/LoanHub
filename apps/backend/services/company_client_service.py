@@ -6,7 +6,7 @@ from decimal import Decimal
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -24,7 +24,7 @@ from database.models.origination import (
 )
 from database.models.person import Person
 from database.models.user import User
-from database.schemas.company_clients import CompanyClientRegistration
+from database.schemas.company_clients import CompanyClientRegistration, registration_phone_key
 from services.credential_service import encrypt_credential
 from services.employer_group_service import resolve_employer_group
 from services.platform_finance_service import (
@@ -598,6 +598,39 @@ def company_client_or_404(db: Session, *, account_id: UUID, company_id: UUID) ->
     return item
 
 
+def registration_conflicts(db: Session, *, phone: str, email: str | None,
+                           passport_number: str | None) -> list[str]:
+    """Return only conflicting fields. Do not expose account or tenant details."""
+    key = registration_phone_key(phone)
+    numbers = [key, "266" + key] if len(key) == 8 else [key]
+    matches = db.execute(text("""
+        SELECT EXISTS (SELECT 1 FROM users
+                        WHERE regexp_replace(phone, '[^0-9]', '', 'g') = ANY(:phones)) AS phone,
+               EXISTS (SELECT 1 FROM users
+                        WHERE lower(btrim(email)) = lower(:email)) AS email,
+               EXISTS (SELECT 1 FROM people
+                        WHERE lower(btrim(passport_number)) = lower(:passport)) AS passport_number
+    """), {"phones": numbers, "email": email, "passport": passport_number}).mappings().one()
+    return [field for field, found in matches.items() if found]
+
+
+def _reserve_registration(db: Session, *, national_id: str | None, phone: str,
+                          email: str | None, passport_number: str | None) -> None:
+    # Same namespace and ordering as new_client_identity_locks. Also reserve
+    # the local equivalent so simultaneous +266 and local submissions collide.
+    fields = {"national_id": national_id, "phone": phone, "email": email,
+              "passport_number": passport_number}
+    keys = {f"{field}:{value.strip().casefold()}" for field, value in fields.items() if value}
+    keys.add("phone:" + registration_phone_key(phone))
+    for key in sorted(keys):
+        acquired = db.scalar(
+            text("SELECT pg_try_advisory_xact_lock(hashtextextended(:identity_key, 0))"),
+            {"identity_key": "loanhub:new-client:identity:v1:" + key},
+        )
+        if not acquired:
+            raise HTTPException(409, "Registration already in progress. Check the register before retrying.")
+
+
 def create_assisted_company_client(db: Session, *, payload, context: TenantContext, preserve_existing: bool = False, commit: bool = True) -> CompanyBorrowerAccount:
     """Open or link a borrower account for the active lending company.
 
@@ -625,8 +658,13 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
     elif not is_self_employed:
         employment_type = None
 
+    wizard = isinstance(payload, CompanyClientRegistration)
     existing_person = find_person_by_national_id(db, national_id)
+    if wizard and payload.registration_intent == "link" and existing_person is None:
+        raise HTTPException(409, "Borrower lookup changed. Check the national ID again.")
     if existing_person is not None:
+        if wizard and payload.registration_intent == "new":
+            raise HTTPException(409, "National ID already registered. Review the borrower before linking.")
         borrower = existing_person.user.borrower_profile if existing_person.user else None
         if borrower is None:
             raise HTTPException(
@@ -690,17 +728,26 @@ def create_assisted_company_client(db: Session, *, payload, context: TenantConte
         if payload.income_day is None:
             raise HTTPException(422, "Enter an income day from 1 to 31.")
 
-    user_filters = [User.phone == phone]
-    if email:
-        user_filters.append(User.email == email)
-    if db.query(User).filter(or_(*user_filters)).first():
-        raise HTTPException(status_code=409, detail="Borrower phone or email already exists")
+    if wizard:
+        _reserve_registration(db, national_id=national_id, phone=phone, email=email,
+                              passport_number=passport_number)
+        if national_id and find_person_by_national_id(db, national_id) is not None:
+            raise HTTPException(409, "National ID already registered. Check the register before retrying.")
+        conflicts = registration_conflicts(db, phone=phone, email=email, passport_number=passport_number)
+        if conflicts:
+            raise HTTPException(409, "Already registered: " + ", ".join(conflicts))
+    else:
+        user_filters = [User.phone == phone]
+        if email:
+            user_filters.append(User.email == email)
+        if db.query(User).filter(or_(*user_filters)).first():
+            raise HTTPException(status_code=409, detail="Borrower phone or email already exists")
 
-    person_filters = []
-    if passport_number:
-        person_filters.append(Person.passport_number == passport_number)
-    if person_filters and db.query(Person).filter(or_(*person_filters)).first():
-        raise HTTPException(status_code=409, detail="Borrower passport already exists")
+        person_filters = []
+        if passport_number:
+            person_filters.append(Person.passport_number == passport_number)
+        if person_filters and db.query(Person).filter(or_(*person_filters)).first():
+            raise HTTPException(status_code=409, detail="Borrower passport already exists")
 
     try:
         employer_group = (
