@@ -61,13 +61,25 @@ test("navigation is scoped to this form, ignores absent inputs and never submits
 });
 
 test("CDAS only confirms a matching response for the current employee", async () => {
-  const block = page.slice(page.indexOf("async function verifyEmployeeOnBlur("), page.indexOf("const clearBorrowerDraft"));
+  const block = page.slice(page.indexOf("async function verifyPayroll("), page.indexOf("const clearBorrowerDraft"));
   let value;
   const sequence = {current:0};
-  const state = {needsCdasVerification:true, cdasVerificationSequence:sequence,
-    api:{post:async (_url, {employee_no})=>({data:{ok:true,employee:{EmployeeNo:employee_no}}})},
+  let removed;
+  const state = {payslipRequired:true, cdasVerificationSequence:sequence, FormData,
+    identityType:"national_id", registrationFiles:{identity:new Blob(["id"]),payslip:new Blob(["slip"])},
+    clientForm:{national_id:"012345678901",first_name:"Sample",middle_name:"Extra",last_name:"Borrower"},changeAttachment:key=>removed=key,getErrorMessage:()=>"unverified",
+    api:{post:async (url, body)=>{
+      assert.match(url,/registration-payroll-check$/);
+      assert.equal(body.get("employee_no"),"0000001");
+      assert.equal(body.get("national_id"),"012345678901");
+      assert.equal(body.get("given_names"),"Sample Extra");
+      assert.equal(body.get("surname"),"Borrower");
+      assert.equal(await body.get("identity").text(),"id");
+      assert.equal(await body.get("payslip").text(),"slip");
+      return {data:{ok:true,proof:"signed",expires_at:Math.floor(Date.now()/1000)+60}};
+    }},
     setCdasVerification:next=>value=next};
-  const verify = runInNewContext(stripTypeScriptTypes(block)+"\nverifyEmployeeOnBlur",state);
+  const verify = runInNewContext(stripTypeScriptTypes(block)+"\nverifyPayroll",state);
   await verify("0000001");
   assert.equal(value.status,"verified");
   assert.equal(value.number,"0000001");
@@ -76,10 +88,18 @@ test("CDAS only confirms a matching response for the current employee", async ()
   state.api.post = async ()=>({data:{ok:true,employee:{EmployeeNo:"0000002"}}});
   await verify("0000001");
   assert.equal(value.status,"invalid");
+  assert.equal(removed,undefined);
+  state.api.post=async()=>{throw {response:{data:{detail:{code:"PAYSLIP_NAME_MISMATCH"}}}}};
+  await verify("0000001");
+  assert.equal(removed,"payslip");
+  assert.match(value.message,/rejected/);
+  assert.equal(value.proof,undefined);
+  removed=undefined;
   const pending = verify("0000002");
   sequence.current++;
   await pending;
   assert.equal(value.status,"checking");
+  assert.equal(removed,undefined);
 });
 
 test("evidence rules apply on the corresponding step, including retained profiles", () => {
@@ -93,4 +113,19 @@ test("evidence rules apply on the corresponding step, including retained profile
   state.registrationFiles.bank_statement={};
   assert.equal(validate(3).length,0);
   assert.match(page, /<Textarea aria-label="Borrower physical address"[^>]+maxLength=\{500\}/);
+});
+
+test("expiry clears only the matching payroll confirmation", () => {
+  const start=page.lastIndexOf("useEffect(() => {",page.indexOf("function invalidateCdasVerification("));
+  const block=page.slice(start,page.indexOf("function invalidateCdasVerification("));
+  let current={proof:"first",number:"0000001",expiresAt:Date.now()+10000},expire;
+  const state={cdasVerification:current, useEffect:fn=>fn(),
+    window:{setTimeout:fn=>{expire=fn}},setCdasVerification:fn=>current=fn(current)};
+  runInNewContext(stripTypeScriptTypes(block),state);
+  expire();
+  assert.equal(current.status,"invalid");
+  assert.equal(current.proof,undefined);
+  current={proof:"replacement",status:"verified"};
+  expire();
+  assert.equal(current.status,"verified");
 });

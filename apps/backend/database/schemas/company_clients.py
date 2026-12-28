@@ -217,6 +217,7 @@ class RegistrationContactCheck(BaseModel):
 
 
 class CompanyClientRegistration(AssistedCompanyClientCreate):
+    payroll_proof: str | None = Field(default=None, max_length=100, repr=False, exclude=True)
     consent_to_share_profile: StrictBool
     consent_to_credit_checks: StrictBool
     temporary_password: str | None = Field(default=None, repr=False, exclude=True)
