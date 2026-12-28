@@ -441,10 +441,10 @@ export default function CompanyClientsPage() {
     setClientStep(0);
   }, [clearBorrowerDraft]);
 
-  function finishDraftExit(nextId: string | null) {
+  function finishDraftExit(nationalId: string | null) {
     resetClientDialog();
-    if (nextId) setClientForm({ ...emptyClient, national_id: nextId });
-    setClientDialog(Boolean(nextId));
+    if (nationalId) setClientForm({ ...emptyClient, national_id: nationalId });
+    setClientDialog(Boolean(nationalId));
   }
 
   function requestDraftExit(nextId: string | null) {
