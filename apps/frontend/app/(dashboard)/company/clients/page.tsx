@@ -340,7 +340,7 @@ export default function CompanyClientsPage() {
   const [editingReview, setEditingReview] = useState(false);
   const [clientStep, setClientStep] = useState<ClientStep>(0);
   const [clientStepErrors, setClientStepErrors] = useState<RegistrationIssue[]>([]);
-  const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
+  const [cdasVerification, setCdasVerification] = useState<{number: string; proof?: string; expiresAt?: number; nationalId?: string; branch?: string | null; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const submissionPending = useRef(false);
   const registrationAttempt = useRef<string | null>(null);
   const [recovery, setRecovery] = useState<"checking" | "pending" | "unknown" | "not_found" | null>(null);
@@ -371,7 +371,7 @@ export default function CompanyClientsPage() {
   function applyPayslipEmployee(value: string) {
     fromPayslip.current.employee = true;
     updateClient("cdas_employee_number", value);
-    void verifyEmployeeOnBlur(value);
+    void verifyPayroll(value);
   }
 
   function editMonthlyIncome(value: number | null) {
@@ -396,6 +396,7 @@ export default function CompanyClientsPage() {
   }
 
   function changeAttachment(key: keyof RegistrationFiles, file?: File) {
+    if (key === "identity") invalidateCdasVerification();
     if (key === "payslip") clearPayslipValues();
     setRegistrationFiles(current => ({ ...current, [key]: file }));
     setClientForm(current => ({ ...current, consent_to_share_profile: false, consent_to_credit_checks: false }));
@@ -424,38 +425,54 @@ export default function CompanyClientsPage() {
 
   const cdasVerificationSequence = useRef(0);
   const governmentEmployeeNumber = String(clientForm.cdas_employee_number ?? "").trim();
-  const needsCdasVerification = !existingLoanCheck?.borrower_found && clientForm.employment_status === "employed" && clientForm.employment_type === "government";
-  const payslipRequired = needsCdasVerification || Boolean(existingLoanCheck?.payslip_required);
-  const cdasVerificationBlocked = needsCdasVerification && !(governmentEmployeeNumber && cdasVerification.status === "verified" && cdasVerification.number === governmentEmployeeNumber);
+  const payslipRequired = existingLoanCheck?.borrower_found ? Boolean(existingLoanCheck.payslip_required)
+    : clientForm.employment_status === "employed" && clientForm.employment_type === "government";
+  const cdasVerificationBlocked = payslipRequired && !(governmentEmployeeNumber && cdasVerification.status === "verified"
+    && cdasVerification.number === governmentEmployeeNumber && cdasVerification.proof
+    && cdasVerification.branch === clientForm.branch_id && identityType === "national_id"
+    && cdasVerification.nationalId === clientForm.national_id?.trim());
 
   function invalidateCdasVerification() {
     cdasVerificationSequence.current += 1;
     setCdasVerification({number: "", status: "idle", message: null});
   }
 
-  async function verifyEmployeeOnBlur(number = governmentEmployeeNumber) {
-    if (!needsCdasVerification) return;
+  async function verifyPayroll(number = governmentEmployeeNumber) {
+    if (!payslipRequired) return;
     const sequence = ++cdasVerificationSequence.current;
-    if (!number) {
-      setCdasVerification({number, status: "invalid", message: "Enter a government employee number."});
+    const {identity, payslip} = registrationFiles;
+    const nationalId = clientForm.national_id?.trim();
+    if (!number || !identity || !payslip || !nationalId || identityType !== "national_id") {
+      setCdasVerification({number, status: "invalid", message: "Scan the national ID in Step 1, attach one payslip and enter the employee number."});
       return;
     }
     setCdasVerification({number, status: "checking", message: null});
     try {
-      const response = await api.post<{ok: boolean; employee: {EmployeeNo?: string | null}}>("/cdas/employees/verify", {employee_no: number});
+      const body = new FormData();
+      body.append("employee_no", number);
+      body.append("national_id", nationalId);
+      body.append("identity", identity);
+      body.append("payslip", payslip);
+      if (clientForm.branch_id) body.append("branch_id", clientForm.branch_id);
+      const {data} = await api.post<{ok: boolean; proof: string; expires_at: number}>(
+        "/company-clients/registration-payroll-check", body, {timeout: 60000});
       if (sequence !== cdasVerificationSequence.current) return;
-      const returned = String(response.data.employee?.EmployeeNo ?? "").trim();
-      if (!response.data.ok || !returned || returned.toLowerCase() !== number.toLowerCase()) {
-        setCdasVerification({number, status: "invalid", message: "Employee number not confirmed by CDAS. Check it and retry."});
+      if (!data.ok || !data.proof || !(data.expires_at * 1000 > Date.now())) {
+        setCdasVerification({number, status: "invalid", message: "No current CDAS identity confirmation. Please retry."});
         return;
       }
-      setCdasVerification({number, status: "verified", message: "Employee number verified by CDAS."});
+      setCdasVerification({number, status: "verified", nationalId, branch: clientForm.branch_id,
+        proof: data.proof, expiresAt: data.expires_at * 1000, message: "CDAS confirmed the employee number and scanned national ID."});
     } catch (error: unknown) {
       if (sequence !== cdasVerificationSequence.current) return;
-      setCdasVerification({number, status: "invalid", message: getErrorMessage(error, "CDAS verification failed. Please retry.")});
+      const detail = (error as {response?: {data?: {detail?: {code?: string}}}})?.response?.data?.detail;
+      const mismatch = detail?.code === "PAYSLIP_ID_MISMATCH";
+      if (mismatch) changeAttachment("payslip");
+      setCdasVerification({number, status: "invalid", message: mismatch
+        ? "Payslip rejected and removed. The CDAS national ID differs from the scanned ID. Check both documents."
+        : getErrorMessage(error, "CDAS verification failed. Please retry.")});
     }
   }
-
 
   const clearBorrowerDraft = useCallback(() => {
     setDiscardRequest(null);
@@ -964,11 +981,6 @@ export default function CompanyClientsPage() {
     }
 
     if (step === 2 && !existingBorrowerFound) {
-      if (cdasVerificationBlocked) {
-        report("employer", cdasVerification.status === "invalid" && cdasVerification.number === governmentEmployeeNumber
-          ? cdasVerification.message || "CDAS employee verification failed."
-          : "Verify the government employee number with CDAS before continuing.");
-      }
       errors.push(...incomeIssues(clientForm.employment_status, clientForm.monthly_income, clientForm.income_day));
       if (clientForm.employment_status === "employed" && !clientForm.employment_type) {
         report("employer", "Select whether the borrower works for government, the private sector, an NGO or another employer.");
@@ -984,6 +996,8 @@ export default function CompanyClientsPage() {
 
     if (step === 2 && payslipRequired && !registrationFiles.payslip) {
       report("documents", "Attach the government employee’s payslip.");
+    } else if (step === 2 && payslipRequired && (cdasVerificationBlocked || (cdasVerification.expiresAt ?? 0) <= Date.now())) {
+      report("documents", "Verify the payslip and scanned ID with CDAS in Step 3 before continuing.");
     }
     if (step === 3 && !existingBorrowerFound) {
       for (const message of registrationBankErrors(clientForm.bank_account)) report("banking", message);
@@ -1277,7 +1291,8 @@ export default function CompanyClientsPage() {
         town_or_village: optional(clientForm.town_or_village),
         physical_address: optional(clientForm.physical_address),
         employment_type: optional(clientForm.employment_type),
-        cdas_employee_number: clientForm.employment_status === "employed" && clientForm.employment_type === "government"
+        payroll_proof: payslipRequired ? cdasVerification.proof : undefined,
+        cdas_employee_number: payslipRequired
           ? optional(clientForm.cdas_employee_number)
           : null,
         employer_group_id: clientForm.employment_status === "employed" ? clientForm.employer_group_id : null,
@@ -1846,7 +1861,7 @@ export default function CompanyClientsPage() {
                           onApply={(details, file) => {
                             if (clientForm.national_id?.trim() !== details.national_id.trim()) {
                               clearBorrowerDraft();
-                            }
+                            } else invalidateCdasVerification();
                             setClientStepErrors([]);
                             setClientForm(current => ({ ...current, ...details }));
                             setIdentityChoice("national_id");
@@ -2012,9 +2027,6 @@ export default function CompanyClientsPage() {
                             employerName={clientForm.employer_name}
                             newEmployerGroup={clientForm.new_employer_group}
                             required={clientForm.employment_status === "employed"}
-                            onCdasEmployeeNumberBlur={() => void verifyEmployeeOnBlur()}
-                            cdasEmployeeVerificationStatus={cdasVerification.number === governmentEmployeeNumber ? cdasVerification.status : "idle"}
-                            cdasEmployeeVerificationMessage={cdasVerification.number === governmentEmployeeNumber ? cdasVerification.message : null}
                             onChange={(selection) => {
                               setClientStepErrors([]);
                               if ("employment_type" in selection && selection.employment_type !== clientForm.employment_type) {
@@ -2095,9 +2107,26 @@ export default function CompanyClientsPage() {
                           <Button type="button" variant="ghost" onClick={() => changeAttachment(incomeKey)}>Remove</Button>
                         </>}
                       </div>
+                      {clientStep === 2 && payslipRequired && <div className="space-y-2">
+                        {existingBorrowerFound && <Field label="Employee number for payslip verification" required>
+                          <Input value={governmentEmployeeNumber} onChange={event => {
+                            invalidateCdasVerification();
+                            updateClient("cdas_employee_number", event.target.value);
+                          }} />
+                        </Field>}
+                        {(!registrationFiles.identity || identityType !== "national_id") &&
+                          <p role="alert">Return to Step 1 and scan the borrower’s national ID.</p>}
+                        <Button type="button" variant="outline" disabled={cdasVerification.status === "checking" || !governmentEmployeeNumber
+                          || !registrationFiles.identity || identityType !== "national_id" || !registrationFiles.payslip}
+                          onClick={() => void verifyPayroll()}>
+                          {cdasVerification.status === "checking" ? "Checking CDAS…" : "Verify payslip and ID with CDAS"}
+                        </Button>
+                        {cdasVerification.message && <p role={cdasVerification.status === "invalid" ? "alert" : "status"}>{cdasVerification.message}</p>}
+                      </div>}
                       {clientStep === 2 && !existingBorrowerFound && <RegistrationIncome
                         key={payRevision + "-" + clientForm.employment_status + "-" + clientForm.employment_type + "-" + externalDebtMonthlyCommitment}
-                        commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={needsCdasVerification}
+                        commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
+                        verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
                         employee={governmentEmployeeNumber} applyGross={applyPayslipIncome}
                         verify={applyPayslipEmployee} />}
                     </fieldset>
