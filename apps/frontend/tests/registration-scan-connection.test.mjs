@@ -77,3 +77,14 @@ test("preview compression preserves bytes and falls back for noisy, small or uns
     assert.equal(await pack(item), item);
   }
 });
+
+test("original upload starts directly unless the browser reports a slow link", () => {
+  const code = source.slice(source.indexOf("function slowUploadLink"), source.indexOf("// Limit CPU"))
+    .replace(/navigator as Navigator[^;]+;/, "navigator;");
+  for (const [effectiveType, expected] of [["4g", false], ["3g", true], ["2g", true], [undefined, false]]) {
+    const navigator = effectiveType ? {connection: {effectiveType}} : {};
+    assert.equal(runInNewContext(code + "\nslowUploadLink()", {navigator}), expected);
+  }
+  assert.ok(source.includes("slowUploadLink() ? await previewPayload(file) : file"));
+  assert.ok(source.includes("data-id-preview"));
+});

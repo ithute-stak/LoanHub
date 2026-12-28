@@ -795,3 +795,20 @@ html[data-loanhub-lite="true"] *::after {
   .document-address-block.is-editable { border: 0 !important; background: transparent !important; padding: 0 !important; box-shadow: none !important; }
   .document-cover-page { break-after: page; box-shadow: none !important; }
 }
+
+/* Keep the register behind Step 1 out of the preview's paint work. */
+[data-slot="dialog-overlay"]:has(+ [data-slot="dialog-content"] [data-id-preview]) {
+  background: #101c30;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  animation: none;
+}
+
+[data-slot="dialog-content"]:has([data-id-preview]) {
+  height: 95dvh;
+  animation: none;
+}
+
+[data-id-preview] {
+  contain: layout paint;
+}
