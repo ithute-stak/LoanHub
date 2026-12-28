@@ -27,7 +27,7 @@ from database.config.config import settings
 from services import register_snapshot, registration_id_scan as reader
 from pydantic import UUID4, TypeAdapter, BaseModel, Field, ValidationError
 from sqlalchemy import func, or_, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, joinedload, load_only
 
 from core.access_control import (
@@ -2515,6 +2515,14 @@ router.add_api_route(
 )
 
 
+def _discard_registration_uploads(staged_keys: list[str]) -> None:
+    for key in staged_keys:
+        try:
+            get_storage().delete(key)
+        except Exception:
+            logging.getLogger(__name__).exception("Registration upload cleanup failed")
+
+
 async def register_with_documents(
     registration: str = Form(...),
     identity_type: str = Form("national_id"),
@@ -2573,13 +2581,18 @@ async def register_with_documents(
         db.flush()
     except BaseException:
         db.rollback()
-        for key in staged_keys:
-            try:
-                get_storage().delete(key)
-            except Exception:
-                logging.getLogger(__name__).exception("Registration upload cleanup failed")
+        _discard_registration_uploads(staged_keys)
         raise
-    db.commit()
+    try:
+        db.commit()
+    except DBAPIError as exc:
+        # Only explicit database rejections prove the transaction did not commit.
+        # A lost acknowledgement or SQLSTATE 40003 can follow a durable write.
+        code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None) or ""
+        if not exc.connection_invalidated and (code.startswith("23") or code in {"40001", "40P01"}):
+            db.rollback()
+            _discard_registration_uploads(staged_keys)
+        raise
     return result
 
 
