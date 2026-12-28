@@ -50,7 +50,8 @@ test("check sends minimal fields and routes conflicts to their step", async () =
     await w.moveToClientStep(2);
     assert.deepEqual(w.fields, ["email","passport_number","phone"]);
     assert.equal(w.clientStep, field === "passport_number" ? 1 : 0);
-    assert.match(w.errors[0], /already registered/);
+    assert.match(w.errors[0].message, /already registered/);
+    assert.equal(w.errors[0].target,field);
   }
 });
 
@@ -59,7 +60,7 @@ test("a failed or cancelled check cannot advance a draft", async () => {
   w.checkRegistrationContacts = async ()=>{throw Error("unavailable")};
   await w.moveToClientStep(1);
   assert.equal(w.clientStep,0);
-  assert.match(w.errors[0],/unavailable/);
+  assert.match(w.errors[0].message,/unavailable/);
   w.checkRegistrationContacts = ()=>new Promise(resolve=>w.release=resolve);
   const pending = w.moveToClientStep(1);
   w.contactRequest.current.abort();
@@ -107,7 +108,7 @@ test("review waits for an in-flight document check and blocks an incomplete scan
   w.registrationFileError = async () => "Incomplete";
   await w.submitClient(event);
   assert.equal(w.calls.length,0);
-  assert.match(w.errors[0], /Incomplete/);
+  assert.match(w.errors[0].message, /Incomplete/);
   assert.equal(w.saving,false);
 });
 
