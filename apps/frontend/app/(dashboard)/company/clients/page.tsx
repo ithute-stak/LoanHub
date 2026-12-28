@@ -462,6 +462,8 @@ export default function CompanyClientsPage() {
       const body = new FormData();
       body.append("employee_no", number);
       body.append("national_id", nationalId);
+      body.append("given_names", [clientForm.first_name, clientForm.middle_name].filter(Boolean).join(" "));
+      body.append("surname", clientForm.last_name);
       body.append("identity", identity);
       body.append("payslip", payslip);
       if (clientForm.branch_id) body.append("branch_id", clientForm.branch_id);
@@ -473,14 +475,14 @@ export default function CompanyClientsPage() {
         return;
       }
       setCdasVerification({number, status: "verified", nationalId, branch: clientForm.branch_id,
-        proof: data.proof, expiresAt: data.expires_at * 1000, message: "CDAS confirmed the employee number and scanned national ID."});
+        proof: data.proof, expiresAt: data.expires_at * 1000, message: "Employee number and names match CDAS. Confirm the borrower’s identity separately."});
     } catch (error: unknown) {
       if (sequence !== cdasVerificationSequence.current) return;
       const detail = (error as {response?: {data?: {detail?: {code?: string}}}})?.response?.data?.detail;
-      const mismatch = detail?.code === "PAYSLIP_ID_MISMATCH";
+      const mismatch = detail?.code === "PAYSLIP_NAME_MISMATCH";
       if (mismatch) changeAttachment("payslip");
       setCdasVerification({number, status: "invalid", message: mismatch
-        ? "Payslip rejected and removed. The CDAS national ID differs from the scanned ID. Check both documents."
+        ? "Payslip rejected and removed. The CDAS names differ from those on the scanned ID. Check both documents."
         : getErrorMessage(error, "CDAS verification failed. Please retry.")});
     }
   }
@@ -916,6 +918,9 @@ export default function CompanyClientsPage() {
     value: AssistedCompanyClientCreate[K],
   ) {
     setClientStepErrors([]);
+    if ((key === "first_name" || key === "middle_name" || key === "last_name") && clientForm[key] !== value) {
+      invalidateCdasVerification();
+    }
     if (key === "national_id" || key === "passport_number") {
       const previous = String(clientForm[key] ?? "").trim();
       const next = String(value ?? "").trim();
@@ -1008,7 +1013,7 @@ export default function CompanyClientsPage() {
     if (step === 2 && payslipRequired && !registrationFiles.payslip) {
       report("documents", "Attach the government employee’s payslip.");
     } else if (step === 2 && payslipRequired && cdasVerificationBlocked) {
-      report("documents", "Verify the payslip and scanned ID with CDAS in Step 3 before continuing.");
+      report("documents", "Check the payslip number and scanned names with CDAS in Step 3 before continuing.");
     }
     if (step === 3 && !existingBorrowerFound) {
       for (const message of registrationBankErrors(clientForm.bank_account)) report("banking", message);
@@ -2130,7 +2135,7 @@ export default function CompanyClientsPage() {
                         <Button type="button" variant="outline" disabled={cdasVerification.status === "checking" || !governmentEmployeeNumber
                           || !registrationFiles.identity || identityType !== "national_id" || !registrationFiles.payslip}
                           onClick={() => void verifyPayroll()}>
-                          {cdasVerification.status === "checking" ? "Checking CDAS…" : "Verify payslip and ID with CDAS"}
+                          {cdasVerification.status === "checking" ? "Checking CDAS…" : "Check employee number and names with CDAS"}
                         </Button>
                         {cdasVerification.message && <p role={cdasVerification.status === "invalid" ? "alert" : "status"}>{cdasVerification.message}</p>}
                       </div>}
