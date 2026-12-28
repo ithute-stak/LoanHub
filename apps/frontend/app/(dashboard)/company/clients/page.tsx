@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useState,
   useRef,
@@ -92,6 +93,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
+  AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { CustomDialog } from "@/components/ui/custom-dialog";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -296,6 +301,8 @@ export default function CompanyClientsPage() {
   const [directoryPage, setDirectoryPage] = useReduxTableField("clients-page", "page", 1);
   const [directoryPageSize, setDirectoryPageSize] = useReduxTableField("clients-page", "pageSize", 15);
   const [portfolioInsights, setPortfolioInsights] = useState<CompanyClientPortfolioInsights | null>(null);
+  const [discardRequest, setDiscardRequest] = useState<{ scope: string; nextId: string | null } | null>(null);
+  const [scanPending, setScanPending] = useState(false);
   const [clientDialog, setClientDialog] = useState(false);
   const [loanFiles, setLoanFiles] = useState<LoanSelection | null>(null);
   const [loanDialog, setLoanDialog] = useState(false);
@@ -410,6 +417,8 @@ export default function CompanyClientsPage() {
 
 
   const clearBorrowerDraft = useCallback(() => {
+    setDiscardRequest(null);
+    setScanPending(false);
     registrationAttempt.current = null;
     setRecovery(null);
     lookupRequest.current?.abort();
@@ -432,7 +441,29 @@ export default function CompanyClientsPage() {
     setClientStep(0);
   }, [clearBorrowerDraft]);
 
-  const applyGlobalBorrowerLookup = useCallback((detail: GlobalBorrowerLookupDetail) => {
+  function finishDraftExit(nextId: string | null) {
+    resetClientDialog();
+    if (nextId) setClientForm({ ...emptyClient, national_id: nextId });
+    setClientDialog(Boolean(nextId));
+  }
+
+  function requestDraftExit(nextId: string | null) {
+    if (submissionPending.current || discardRequest) return;
+    // Form updates replace the initial object. Never serialize the draft or files.
+    if (clientDialog && (clientForm !== emptyClient || scanPending || documentRequest.current ||
+        Object.values(registrationFiles).some(Boolean) || registrationAttempt.current)) {
+      setDiscardRequest({scope: scopeKey, nextId});
+      return;
+    }
+    finishDraftExit(nextId);
+  }
+
+  function confirmDraftExit() {
+    if (!discardRequest || discardRequest.scope !== scopeKey || submissionPending.current) return;
+    finishDraftExit(discardRequest.nextId);
+  }
+
+  const applyGlobalBorrowerLookup = useEffectEvent((detail: GlobalBorrowerLookupDetail) => {
     const nationalId = detail.nationalId.trim();
     if (nationalId.length < 8) return;
 
@@ -444,10 +475,8 @@ export default function CompanyClientsPage() {
       return;
     }
 
-    resetClientDialog();
-    setClientForm({ ...emptyClient, national_id: nationalId });
-    setClientDialog(true);
-  }, [resetClientDialog]);
+    requestDraftExit(nationalId);
+  });
 
   useEffect(() => {
     function handleGlobalLookup(event: Event) {
@@ -477,7 +506,7 @@ export default function CompanyClientsPage() {
     }
 
     return () => window.removeEventListener(GLOBAL_BORROWER_LOOKUP_EVENT, handleGlobalLookup);
-  }, [applyGlobalBorrowerLookup]);
+  }, []);
 
   const loadedClientsRef = useRef(false);
   const loadedScopeRef = useRef<string | null>(null);
@@ -1603,9 +1632,7 @@ export default function CompanyClientsPage() {
       <CustomDialog
         open={clientDialog}
         onOpenChange={(open) => {
-          if (saving) return;
-          setClientDialog(open);
-          if (!open) resetClientDialog();
+          if (!open) requestDraftExit(null);
         }}
         title="Open a borrower account"
         description="A guided six-step registration with automatic national-ID and existing-loan checks."
@@ -1758,6 +1785,7 @@ export default function CompanyClientsPage() {
                     >
                       <div className="space-y-3">
                         <RegistrationIdScan
+                          onPendingChange={setScanPending}
                           key={`${scanGeneration}-${clientForm.national_id ?? ""}`}
                           currentId={clientForm.national_id ?? ""}
                           attached={identityType === "national_id" ? registrationFiles.identity : undefined}
@@ -2225,7 +2253,7 @@ export default function CompanyClientsPage() {
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-              <Button type="button" variant="ghost" onClick={() => { setClientDialog(false); resetClientDialog(); }} disabled={saving}>
+              <Button type="button" variant="ghost" onClick={() => requestDraftExit(null)} disabled={saving}>
                 Cancel
               </Button>
               {clientStep > 0 && (
@@ -2271,6 +2299,28 @@ export default function CompanyClientsPage() {
           <DialogFooter className="mx-0 mb-0"><Button type="button" variant="outline" onClick={() => setFeeDialog(false)} disabled={settlingFee}>Cancel</Button><LoadingButton type="submit" disabled={loadingMethods} loading={settlingFee} loadingText="Recording payment…"><Banknote className="h-4 w-4" />Confirm payment</LoadingButton></DialogFooter>
         </form>
       </CustomDialog>
+
+      <AlertDialog open={clientDialog && discardRequest?.scope === scopeKey}
+        onOpenChange={open => { if (!open) setDiscardRequest(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {discardRequest?.nextId ? "Switch borrowers and discard this draft?" : "Discard this registration draft?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {recovery
+                ? "Closing the draft cannot cancel a submitted request. Check the client register before registering again."
+                : "The details and attachments in this draft will be cleared. No registration will be submitted."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel type="button">Keep editing</AlertDialogCancel>
+            <AlertDialogAction type="button" variant="destructive" disabled={saving} onClick={confirmDraftExit}>
+              {discardRequest?.nextId ? "Discard and switch" : "Discard draft"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <CustomDialog
         open={loanDialog}
