@@ -44,3 +44,65 @@ export function incomeErrors(status: string, amount?: number | null, day?: numbe
   }
   return errors;
 }
+
+type RegistrationDebt = import("@/types/companyClient").CompanyClientExternalDebtInput;
+
+function validAmount(value: number) {
+  return Number.isFinite(value) && value >= 0 && value < 1e13 && Number(value.toFixed(2)) === value;
+}
+
+// Match normalized_monthly_debt_installment: six-decimal factors, then
+// round each obligation to the nearest cent (ties to even) before summing.
+const monthlyMillionths = {
+  weekly: 4333333, fortnightly: 2166667, monthly: 1000000, quarterly: 333333, custom: 1000000,
+};
+
+export function monthlyInstalmentCents(amount: number, frequency: RegistrationDebt["installment_frequency"] = "monthly") {
+  if (!validAmount(amount)) return 0;
+  const scale = BigInt(1000000);
+  const product = BigInt(Math.round(amount * 100)) * BigInt(monthlyMillionths[frequency]);
+  const cents = Number(product / scale);
+  const remainder = Number(product % scale);
+  return cents + Number(remainder > 500000 || (remainder === 500000 && cents % 2 === 1));
+}
+
+export function registrationDebtErrors(debts: RegistrationDebt[], today = new Date().toISOString().slice(0, 10)) {
+  const errors: string[] = [];
+  const references = new Set<string>();
+  let totalCents = 0;
+  if (debts.length > 50) errors.push("Enter no more than 50 existing loans.");
+  debts.forEach((debt, index) => {
+    const report = (message: string) => errors.push(`Existing loan ${index + 1} — ${message}`);
+    const lender = debt.creditor.trim().toLowerCase().replace(/\s+/g, " ");
+    const ref = debt.account_reference?.trim().toLowerCase();
+    if (lender.length < 2) report("Enter the lender or creditor.");
+    if (ref) {
+      const key = JSON.stringify([lender, ref]);
+      if (references.has(key)) report("This lender and account reference appear twice.");
+      references.add(key);
+    }
+    if (!debt.started_on || debt.started_on > today) report("Enter a start date on or before today.");
+    if (debt.next_due_date && debt.started_on && debt.next_due_date < debt.started_on) report("The next due date cannot precede the start.");
+    if (![debt.original_amount, debt.current_balance, debt.installment_amount].every(validAmount)) {
+      report("Use non-negative amounts with up to 13 whole digits and two decimal places.");
+    }
+    if (monthlyInstalmentCents(debt.installment_amount, debt.installment_frequency) >= 1e15) report("The monthly instalment exceeds the supported amount.");
+    if (debt.original_amount <= 0) report("Enter a positive original loan amount.");
+    const total = debt.total_installments;
+    const paid = debt.installments_paid ?? 0;
+    const remaining = debt.remaining_installments ?? (total == null ? null : total - paid);
+    if (total === 0 || [paid, remaining, total].some(n => n != null && (!Number.isInteger(n) || n < 0 || n > 5000))) {
+      report("Use whole instalment counts from 0 to 5,000. Leave an unknown total blank.");
+    }
+    if (total != null && (paid > total || paid + (remaining ?? 0) > total)) report("Instalment counts exceed the total.");
+    if (debt.status === "settled") {
+      if (debt.current_balance || remaining || debt.next_due_date) report("Clear the balance, remaining instalments and next due date for a settled loan.");
+    } else if (debt.status !== "written_off") {
+      totalCents += Math.round(debt.current_balance * 100);
+      if (debt.current_balance <= 0 || debt.installment_amount <= 0 || !remaining) report("Enter a positive balance, instalment amount and remaining count for an open loan.");
+      if (total != null && paid + (remaining ?? 0) < total) report("Paid and remaining instalments must add up to the total.");
+    }
+  });
+  if (totalCents >= 1e15) errors.push("Combined outstanding balance exceeds the supported amount.");
+  return errors;
+}
