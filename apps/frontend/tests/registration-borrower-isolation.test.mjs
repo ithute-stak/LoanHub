@@ -17,6 +17,7 @@ function block(start, end) {
 function draft(initial = {}) {
   const state = {
     clientDialog: true,
+    registrationAttempt:{current:null}, setRecovery(){},
     editingIdentity: {current: null}, lookupRequest: {current: null},
     cdasVerificationSequence: {current: 7}, scanGeneration: 0, existingLoanCheckNonce: 0,
     registrationFiles: {identity: "old", payslip: "old", bank_statement: "old"},

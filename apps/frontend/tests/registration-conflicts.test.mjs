@@ -19,6 +19,9 @@ function wizard(step = 0) {
       next_of_kin:{name:"Contact",relationship:"Sibling",phone:"50000001"}, external_debts:[], temporary_password:"private", bank_account:null},
     existingBorrowerFound:false, borrowerAlreadyLinked:false, existingLoanCheck:null,
     contactRequest:{current:null}, documentRequest:{current:null}, submissionPending:{current:false}, AbortController,
+    registrationAttempt:{current:null}, recoveryLocked:false, scopeKey:"test", loadedScopeRef:{current:"test"},
+    crypto:{randomUUID:()=> "test-id"}, load:()=>state.refreshed=true,
+    setRecovery:v=>{state.recovery=v;state.recoveryLocked=v!==null&&v!=="not_found";},
     validateClientStep:()=>[], optional:v=>v?.trim() || null, activeExternalDebtBalance:()=>0,
     setClientStep:v=>state.clientStep=v, setClientStepErrors:v=>state.errors=v,
     setCheckingContacts:v=>state.checking=v, setSaving:v=>state.saving=v,
@@ -29,8 +32,9 @@ function wizard(step = 0) {
   };
   const src = [
     block("async function moveToClientStep", "function nextClientStep"),
+    block("async function reconcileRegistration","async function submitClient"),
     block("async function submitClient", "function startInternalLoan").split("\n  }\n")[0]+"\n  }",
-    "({moveToClientStep,submitClient})",
+    "({moveToClientStep,submitClient,checkLastSubmission})",
   ].join("\n");
   return Object.assign(state, runInNewContext(stripTypeScriptTypes(src), state));
 }
@@ -104,4 +108,45 @@ test("review waits for an in-flight document check and blocks an incomplete scan
   assert.equal(w.calls.length,0);
   assert.match(w.errors[0], /Incomplete/);
   assert.equal(w.saving,false);
+});
+
+test("lost responses check only the reference and never replay a write", async () => {
+  for (const failure of [new Error(), {response:{status:503}}, {response:{status:409,data:{detail:{code:"CHECK_REGISTRATION_STATUS"}}}}]) {
+    const w = wizard(5);
+    w.openCompanyClientAccount = async data => { w.calls.push(data); throw failure; };
+    w.checkRegistrationOutcome = async (...args) => { w.checked=args; return {status:"pending"}; };
+    const event = {preventDefault(){}};
+    await w.submitClient(event);
+    assert.deepEqual(w.checked,[w.calls[0].registration_request_id]);
+    assert.equal(w.recovery,"pending");
+    await w.submitClient(event);
+    w.checkRegistrationOutcome = async () => { throw Error(); };
+    await w.checkLastSubmission();
+    assert.equal(w.recovery,"unknown");
+    await w.submitClient(event);
+    w.checkRegistrationOutcome = async () => ({status:"completed",account_reference:"TEST"});
+    await w.checkLastSubmission();
+    assert.equal(w.refreshed,true);
+    assert.equal(w.calls.length,1);
+  }
+});
+
+test("only explicit retries reuse the reference and stale confirmations are ignored", async () => {
+  const w = wizard(5);
+  let n=0;
+  w.crypto.randomUUID=()=>String(++n);
+  w.openCompanyClientAccount = async data => { w.calls.push(data); throw Error(); };
+  w.checkRegistrationOutcome = async () => ({status:"not_found"});
+  const event = {preventDefault(){}};
+  await w.submitClient(event);
+  assert.equal(w.calls.length,1);
+  assert.equal(w.recovery,"not_found");
+  w.checkRegistrationOutcome = async () => {
+    w.loadedScopeRef.current="another";
+    return {status:"completed",account_reference:"TEST"};
+  };
+  await w.submitClient(event);
+  assert.equal(w.calls.length,2);
+  assert.equal(n,1);
+  assert.equal(w.refreshed,undefined);
 });

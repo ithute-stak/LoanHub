@@ -213,3 +213,68 @@ def test_single_scan_reaches_private_storage_once_through_http(registration, mon
     db.commit.assert_called_once()
     assert db.add.call_args.args[0].category == "borrower_national_id"
     assert db.add.call_args.args[0].visibility == "private"
+
+
+@pytest.mark.parametrize("multipart", [False, True])
+def test_receipt_saved_once_with_account(registration, multipart):
+    submit, create, account, ctx, db, storage = registration
+    request_id = uuid4()
+    db.scalar.return_value = True
+    first = db.query.return_value.filter.return_value.first
+    first.return_value = None
+
+    def save():
+        if multipart:
+            return submit(registration=json.dumps({**BASE, "registration_request_id": str(request_id)}),
+                          identity=pdf())
+        return route.open_company_client_account(SimpleNamespace(registration_request_id=request_id), db, ctx)
+
+    assert save() == account.id
+    receipt = db.add.call_args.args[0]
+    assert receipt.record_id == account.id and receipt.request_id == str(request_id)
+    assert receipt.user_id == ctx.user.id and receipt.company_id == ctx.company_id
+    assert create.call_args.kwargs["commit"] is False
+    account.account_reference = "TEST"
+    first.side_effect = [receipt, account, receipt, account]
+    with pytest.raises(HTTPException) as error:
+        save()
+    assert error.value.detail["code"] == "CHECK_REGISTRATION_STATUS"
+    create.assert_called_once()
+    db.commit.assert_called_once()
+    assert storage.put.call_count == int(multipart)
+    response = route.Response()
+    payload = route.RegistrationStatusRequest(registration_request_id=request_id)
+    assert route.registration_status(payload, response, db, ctx) == {
+        "status": "completed", "account_reference": "TEST"}
+    assert "no-store" in response.headers["Cache-Control"]
+
+
+def test_pending_and_missing_never_write(registration):
+    _, create, _, ctx, db, _ = registration
+    payload = route.RegistrationStatusRequest(registration_request_id=uuid4())
+    db.scalar.return_value = False
+    with pytest.raises(HTTPException) as error:
+        route.open_company_client_account(payload, db, ctx)
+    assert error.value.status_code == 409
+    assert route.registration_status(payload, route.Response(), db, ctx) == {"status": "pending"}
+    db.query.assert_not_called()
+    db.scalar.return_value = True
+    db.query.return_value.filter.return_value.first.return_value = None
+    assert route.registration_status(payload, route.Response(), db, ctx) == {"status": "not_found"}
+    filters = db.query.return_value.filter.call_args.args
+    assert {item.left.key: item.right.value for item in filters} == {
+        "company_id": ctx.company_id, "user_id": ctx.user.id, "status": "success",
+        "action": route._REGISTRATION_ACTION, "request_id": str(payload.registration_request_id)}
+    create.assert_not_called()
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+
+
+def test_other_branch_receipt_denied(registration):
+    _, _, _, ctx, db, _ = registration
+    db.scalar.return_value = True
+    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(branch_id=uuid4())
+    with pytest.raises(HTTPException) as error:
+        route.registration_status(route.RegistrationStatusRequest(registration_request_id=uuid4()),
+                                  route.Response(), db, ctx)
+    assert error.value.status_code == 403

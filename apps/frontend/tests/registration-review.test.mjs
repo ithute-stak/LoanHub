@@ -12,7 +12,7 @@ function review(password = "Synthetic42!", confirmation = password, linked = fal
       consent_to_share_profile: true, first_name: "Test" },
     confirmPassword: { current: linked ? null : { value: confirmation } },
     registrationFiles: {}, clientStep: 5, LAST_CLIENT_STEP: 5,
-    submissionPending: {current:false}, contactRequest: {current:null}, documentRequest: {current:null},
+    recoveryLocked:false, submissionPending: {current:false}, contactRequest: {current:null}, documentRequest: {current:null},
     setClientStepErrors() {}, setClientStep: n => state.clientStep = n,
     setClientForm: fn => state.clientForm = fn(state.clientForm),
   };
