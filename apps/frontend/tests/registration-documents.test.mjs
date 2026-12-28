@@ -37,6 +37,7 @@ function review() {
     clientForm:{first_name:"Example",consent_to_share_profile:true,consent_to_credit_checks:true},
     setCheckingDocument:v=>state.checking=v, setClientStepErrors(){},
     setClientForm:fn=>state.clientForm=fn(state.clientForm),
+    invalidateCdasVerification:()=>{},
     setRegistrationFiles:fn=>state.registrationFiles=fn(state.registrationFiles),
   };
   const block=page.slice(page.indexOf("function changeAttachment("),page.indexOf("const cdasVerificationSequence"));
@@ -87,7 +88,7 @@ function payrollDraft() {
     setClientForm:fn=>state.clientForm=fn(state.clientForm),
     setRegistrationFiles:fn=>state.registrationFiles=typeof fn==="function"?fn(state.registrationFiles):fn,
     setPayRevision:fn=>state.revision=fn(state.revision),
-    verifyEmployeeOnBlur:n=>state.verified=n,
+    verifyPayroll:n=>state.verified=n,
     invalidateCdasVerification(){state.invalidations++;state.verified=null;},
   };
   const handlers=page.slice(page.indexOf("function applyPayslipIncome("),page.indexOf("const cdasVerificationSequence"));
