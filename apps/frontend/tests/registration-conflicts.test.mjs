@@ -14,6 +14,7 @@ function block(start, end) {
 
 function wizard(step = 0) {
   const state = {
+    editingReview:false, setEditingReview:v=>state.editingReview=v,
     clientStep: step, LAST_CLIENT_STEP: 5, CLIENT_STEPS: [0,1,2,3,4,5],
     clientForm: {phone:"50000000", email:"demo@example.com", passport_number:"ABC1234",
       next_of_kin:{name:"Contact",relationship:"Sibling",phone:"50000001"}, external_debts:[], temporary_password:"private", bank_account:null},
@@ -27,7 +28,7 @@ function wizard(step = 0) {
     setClientStep:v=>state.clientStep=v, setClientStepErrors:v=>state.errors=v,
     setCheckingContacts:v=>state.checking=v, setSaving:v=>state.saving=v,
     registrationFiles:{}, identityType:"passport", setClients(){}, resetClientDialog(){}, setClientDialog(){},
-    toast:{success(){}, error(m){throw Error(m)}}, getErrorMessage:e=>e.message,
+    scanPending:false, toast:{warning(){}, success(){}, error(m){throw Error(m)}}, getErrorMessage:e=>e.message,
     checkRegistrationContacts:async ()=>[], calls:[],
     openCompanyClientAccount:data=>new Promise(resolve=>{state.calls.push(data);state.finish=resolve}),
   };
@@ -171,4 +172,70 @@ test("save reference exists before sending and clears on success or definitive r
     if(status===503) assert.equal(events.length,2);
     else assert.deepEqual(events[2],["remove","test","test-id"]);
   }
+});
+
+test("direct review is limited to edits and checks all earlier steps before the duplicate request", async()=>{
+  for (const step of [0,1,2,3,4]) {
+    const w=wizard(step);
+    const checked=[];
+    const identity={name:"synthetic.pdf"};
+    w.registrationFiles={identity};
+    w.validateClientStep=i=>{checked.push(i);return [];};
+    w.checkRegistrationContacts=async data=>{w.contact=data;return [];};
+    if(step<4){
+      await w.moveToClientStep(5);
+      assert.equal(w.clientStep,step);
+      assert.deepEqual(checked,[]);
+    }
+    w.editingReview=true;
+    await w.moveToClientStep(5);
+    assert.deepEqual(checked,[0,1,2,3,4]);
+    assert.equal(w.clientStep,5);
+    assert.equal(w.editingReview,false);
+    assert.equal(w.registrationFiles.identity,identity);
+    assert.deepEqual({...w.contact},{phone:"50000000",email:"demo@example.com",passport_number:"ABC1234"});
+    assert.equal(w.calls.length,0);
+  }
+});
+
+test("an invalidated earlier or later section is shown before any contact check",async()=>{
+  for(const target of [0,1,2,3,4]){
+    const w=wizard(2);
+    w.editingReview=true;
+    w.validateClientStep=i=>i===target?[{message:"Review this entry"}]:[];
+    w.checkRegistrationContacts=async()=>{w.contacted=true;return [];};
+    await w.moveToClientStep(5);
+    assert.equal(w.clientStep,target);
+    assert.equal(w.errors[0].message,"Review this entry");
+    assert.equal(w.editingReview,true);
+    assert.equal(w.contacted,undefined);
+    assert.equal(w.calls.length,0);
+  }
+});
+
+test("return keeps existing logins separate and blocks unresolved scans, conflicts and stale checks",async()=>{
+  const w=wizard(0);
+  w.editingReview=true;
+  w.scanPending=true;
+  await w.moveToClientStep(5);
+  assert.equal(w.clientStep,0);
+  assert.match(w.errors[0].message,/ID scan/);
+  w.scanPending=false;
+  w.checkRegistrationContacts=async()=>["passport_number"];
+  await w.moveToClientStep(5);
+  assert.equal(w.clientStep,1);
+  assert.equal(w.errors[0].target,"passport_number");
+  let checks=0;
+  w.checkRegistrationContacts=()=>new Promise(resolve=>{checks++;w.resolve=resolve;});
+  const pending=w.moveToClientStep(5);
+  await w.moveToClientStep(5);
+  w.contactRequest.current.abort();
+  w.resolve([]);
+  await pending;
+  assert.equal(w.clientStep,1);
+  w.existingBorrowerFound=true;
+  await w.moveToClientStep(5);
+  assert.equal(checks,1);
+  assert.equal(w.clientStep,5);
+  assert.equal(w.calls.length,0);
 });

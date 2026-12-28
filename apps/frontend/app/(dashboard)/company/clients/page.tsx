@@ -335,6 +335,7 @@ export default function CompanyClientsPage() {
   const [registrationFiles, setRegistrationFiles] = useState<RegistrationFiles>({});
   const [identityChoice, setIdentityChoice] = useState<"national_id" | "passport" | null>(null);
   const identityType = identityChoice ?? (clientForm.passport_number && !clientForm.national_id ? "passport" : "national_id");
+  const [editingReview, setEditingReview] = useState(false);
   const [clientStep, setClientStep] = useState<ClientStep>(0);
   const [clientStepErrors, setClientStepErrors] = useState<RegistrationIssue[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
@@ -419,6 +420,7 @@ export default function CompanyClientsPage() {
 
   const clearBorrowerDraft = useCallback(() => {
     setDiscardRequest(null);
+    setEditingReview(false);
     setScanPending(false);
     registrationAttempt.current = null;
     setRecovery(null);
@@ -978,6 +980,7 @@ export default function CompanyClientsPage() {
   }
 
   function leaveReview() {
+    setEditingReview(true);
     // Approval belongs to the details just reviewed, never to a later edit.
     setClientForm(current => ({
       ...current, temporary_password: "", consent_to_credit_checks: false, consent_to_share_profile: false,
@@ -993,25 +996,31 @@ export default function CompanyClientsPage() {
       return;
     }
 
-    const personalErrors = clientStep === 1 ? validateClientStep(0) : [];
-    if (personalErrors.length) {
-      setClientStep(0);
-      setClientStepErrors(personalErrors);
+    const returning = editingReview && target === LAST_CLIENT_STEP;
+    if (target > clientStep + 1 && !returning) return;
+    if (returning && scanPending) {
+      setClientStepErrors([{message: "Finish or discard the ID scan before returning to review."}]);
       return;
     }
-    const errors = validateClientStep(clientStep);
-    if (errors.length > 0) {
-      setClientStepErrors(errors);
-      toast.warning("Complete this step before continuing.", {
-        description: errors[0].message,
-      });
-      return;
+
+    // A change can invalidate a different step (e.g. matching borrower and kin phones).
+    // Review-only password and consent checks still run on final submission.
+    const start = returning || clientStep === 1 ? 0 : clientStep;
+    const end = returning ? LAST_CLIENT_STEP : clientStep + 1;
+    for (let index = start; index < end; index++) {
+      const errors = validateClientStep(index as ClientStep);
+      if (errors.length) {
+        setClientStep(index as ClientStep);
+        setClientStepErrors(errors);
+        toast.warning("Complete this step before continuing.", {description: errors[0].message});
+        return;
+      }
     }
 
     // Existing links retain their login and contact details. Only new
     // registrations need this preflight. The server checks again on save.
-    const passport = clientStep === 1 ? optional(clientForm.passport_number) : null;
-    if (!existingBorrowerFound && (clientStep === 0 || passport)) {
+    const passport = returning || clientStep === 1 ? optional(clientForm.passport_number) : null;
+    if (!existingBorrowerFound && (returning || clientStep === 0 || passport)) {
       const controller = new AbortController();
       contactRequest.current = controller;
       setCheckingContacts(true);
@@ -1041,6 +1050,7 @@ export default function CompanyClientsPage() {
       }
     }
 
+    if (returning) setEditingReview(false);
     setClientStepErrors([]);
     setClientStep(target);
   }
@@ -1766,7 +1776,7 @@ export default function CompanyClientsPage() {
                 </div>
               </div>
 
-              <ScrollArea className="min-h-0 flex-1">
+              <ScrollArea key={clientStep} className="min-h-0 flex-1">
                 <div className="space-y-6 p-4 sm:p-6 lg:p-8">
                   {clientStepErrors.length > 0 && <RegistrationErrors issues={clientStepErrors} />}
 
@@ -2248,7 +2258,9 @@ export default function CompanyClientsPage() {
               <p className="text-xs leading-5 text-muted-foreground">
                 {clientStep === LAST_CLIENT_STEP
                   ? "Confirm consent and submit the assisted borrower registration."
-                  : "Complete the required fields, then continue to the next step."}
+                  : editingReview
+                    ? "Return to review checks all steps. Confirm consent again before submitting."
+                    : "Complete the required fields, then continue to the next step."}
               </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
@@ -2261,9 +2273,15 @@ export default function CompanyClientsPage() {
                   Back
                 </Button>
               )}
+              {editingReview && clientStep < LAST_CLIENT_STEP - 1 && (
+                <Button type="button" variant="outline" onClick={() => void moveToClientStep(LAST_CLIENT_STEP as ClientStep)}
+                  disabled={saving || checkingContacts || recoveryLocked || borrowerAlreadyLinked || existingLoanCheckStatus === "checking"}>
+                  Return to review
+                </Button>
+              )}
               {clientStep < LAST_CLIENT_STEP ? (
                 <Button type="button" onClick={nextClientStep} disabled={saving || checkingContacts || borrowerAlreadyLinked || existingLoanCheckStatus === "checking" || (clientStep === 2 && cdasVerificationBlocked)}>
-                  {checkingContacts ? "Checking details…" : "Continue"}
+                  {checkingContacts ? "Checking details…" : editingReview && clientStep === LAST_CLIENT_STEP - 1 ? "Return to review" : "Continue"}
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               ) : (
