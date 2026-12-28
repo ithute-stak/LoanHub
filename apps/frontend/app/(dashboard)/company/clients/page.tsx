@@ -58,6 +58,7 @@ import { useAppSelector } from "@/store/hooks";
 import { expenseManagementApi } from "@/api/expenseManagement";
 import {
   checkCompanyClientExistingLoans,
+  checkRegistrationContacts,
   createInternalClientLoanRequest,
   getCompanyClientPortfolioInsights,
   getLoanNextOfKin,
@@ -325,6 +326,14 @@ export default function CompanyClientsPage() {
   const [clientStep, setClientStep] = useState<ClientStep>(0);
   const [clientStepErrors, setClientStepErrors] = useState<string[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
+  const submissionPending = useRef(false);
+  const contactRequest = useRef<AbortController | null>(null);
+  const [checkingContacts, setCheckingContacts] = useState(false);
+
+  useEffect(() => () => {
+    contactRequest.current?.abort();
+  }, [clientForm, clientStep, clientDialog, scopeKey]);
+
   const cdasVerificationSequence = useRef(0);
   const governmentEmployeeNumber = String(clientForm.cdas_employee_number ?? "").trim();
   const needsCdasVerification = !existingLoanCheck?.borrower_found && clientForm.employment_status === "employed" && clientForm.employment_type === "government";
@@ -909,7 +918,8 @@ export default function CompanyClientsPage() {
     return errors;
   }
 
-  function moveToClientStep(target: ClientStep) {
+  async function moveToClientStep(target: ClientStep) {
+    if (submissionPending.current || contactRequest.current) return;
     if (target <= clientStep) {
       setClientStepErrors([]);
       setClientStep(target);
@@ -929,6 +939,38 @@ export default function CompanyClientsPage() {
         description: errors[0],
       });
       return;
+    }
+
+    // Existing links retain their login and contact details. Only new
+    // registrations need this preflight. The server checks again on save.
+    const passport = clientStep === 1 ? optional(clientForm.passport_number) : null;
+    if (!existingBorrowerFound && (clientStep === 0 || passport)) {
+      const controller = new AbortController();
+      contactRequest.current = controller;
+      setCheckingContacts(true);
+      try {
+        const conflicts = await checkRegistrationContacts({
+          phone: clientForm.phone.trim(),
+          email: optional(clientForm.email),
+          passport_number: passport,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        if (conflicts.length) {
+          const personal = conflicts.includes("phone") || conflicts.includes("email");
+          setClientStep(personal ? 0 : 1);
+          const labels = { phone: "Phone number", email: "Email address", passport_number: "Passport number" };
+          setClientStepErrors(conflicts.map(field =>
+            labels[field] + " already registered. Check the details or look up the existing borrower."
+          ));
+          return;
+        }
+      } catch {
+        if (!controller.signal.aborted) setClientStepErrors(["Duplicate check unavailable. Try Continue again."]);
+        return;
+      } finally {
+        contactRequest.current = null;
+        setCheckingContacts(false);
+      }
     }
 
     setClientStepErrors([]);
@@ -961,6 +1003,7 @@ export default function CompanyClientsPage() {
 
   async function submitClient(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submissionPending.current || contactRequest.current) return;
 
     if (clientStep < LAST_CLIENT_STEP) {
       nextClientStep();
@@ -995,6 +1038,7 @@ export default function CompanyClientsPage() {
       toast.error("This borrower already belongs to the active company.");
       return;
     }
+    submissionPending.current = true;
     setSaving(true);
     try {
       const normalizedDebts = (existingBorrowerFound ? [] : clientForm.external_debts).map((debt) => ({
@@ -1034,6 +1078,7 @@ export default function CompanyClientsPage() {
         : null;
       const created = await openCompanyClientAccount({
         ...clientForm,
+        registration_intent: existingBorrowerFound ? "link" : "new",
         next_of_kin: {
           name: clientForm.next_of_kin.name.trim(),
           relationship: clientForm.next_of_kin.relationship.trim(),
@@ -1073,6 +1118,7 @@ export default function CompanyClientsPage() {
     } catch (error: unknown) {
       toast.error(getErrorMessage(error, "The borrower account could not be opened."));
     } finally {
+      submissionPending.current = false;
       setSaving(false);
     }
   }
@@ -1513,7 +1559,7 @@ export default function CompanyClientsPage() {
                     <button
                       key={step.title}
                       type="button"
-                      disabled={!available || saving}
+                      disabled={!available || saving || checkingContacts}
                       onClick={() => moveToClientStep(index as ClientStep)}
                       className={`group flex w-full items-start gap-3 rounded-2xl border px-3 py-3 text-left transition ${
                         active
@@ -2045,14 +2091,14 @@ export default function CompanyClientsPage() {
                 Cancel
               </Button>
               {clientStep > 0 && (
-                <Button type="button" variant="outline" onClick={previousClientStep} disabled={saving}>
+                <Button type="button" variant="outline" onClick={previousClientStep} disabled={saving || checkingContacts}>
                   <ChevronLeft className="h-4 w-4" />
                   Back
                 </Button>
               )}
               {clientStep < LAST_CLIENT_STEP ? (
-                <Button type="button" onClick={nextClientStep} disabled={saving || borrowerAlreadyLinked || existingLoanCheckStatus === "checking" || (clientStep === 2 && cdasVerificationBlocked)}>
-                  Continue
+                <Button type="button" onClick={nextClientStep} disabled={saving || checkingContacts || borrowerAlreadyLinked || existingLoanCheckStatus === "checking" || (clientStep === 2 && cdasVerificationBlocked)}>
+                  {checkingContacts ? "Checking details…" : "Continue"}
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               ) : (
