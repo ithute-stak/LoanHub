@@ -1,9 +1,29 @@
 "use client";
 
 import {useEffect, useRef, useState} from "react";
-import {api} from "@/lib/api";
+import {api, resolveApiBaseUrl} from "@/lib/api";
 import {Button} from "@/components/ui/button";
 import {getErrorMessage} from "@/utils/apiError";
+
+let lastProbe = -Infinity;
+
+// Establish the credentialed API connection while the file picker is open.
+// Never send a document or wait for this request before starting a scan.
+function prepareScanConnection() {
+  const now = performance.now();
+  if (now - lastProbe < 30_000) return;
+  const base = resolveApiBaseUrl();
+  if (!URL.canParse?.(base, window.location.href)) return;
+  const origin = new URL(base, window.location.href).origin;
+  if (origin === window.location.origin) return;
+  lastProbe = now;
+  const probe = new AbortController();
+  const timeout = window.setTimeout(() => probe.abort(), 2500);
+  void fetch(new URL("/health", origin), {
+    method: "GET", credentials: "include", cache: "no-store",
+    redirect: "error", referrerPolicy: "no-referrer", signal: probe.signal,
+  }).catch(() => undefined).finally(() => window.clearTimeout(timeout));
+}
 
 type Details = {
   national_id: string;
@@ -23,7 +43,13 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState<{details: Details; file: File} | null>(null);
   const [error, setError] = useState("");
-  useEffect(() => () => request.current?.abort(), []);
+  useEffect(() => {
+    const timer = window.setTimeout(prepareScanConnection, 0);
+    return () => {
+      window.clearTimeout(timer);
+      request.current?.abort();
+    };
+  }, []);
 
   async function read(file: File) {
     request.current?.abort();
@@ -61,7 +87,7 @@ export function RegistrationIdScan({onApply, attached, currentId}: {
         </div>
         <label className="cursor-pointer rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground focus-within:ring-2">
           <span role="status">{busy ? "Reading ID…" : "Choose ID"}</span>
-          <input className="sr-only" type="file" accept=".pdf,.jpg,.jpeg,.png" disabled={busy}
+          <input className="sr-only" type="file" onClick={prepareScanConnection} accept=".pdf,.jpg,.jpeg,.png" disabled={busy}
             onChange={e => {
               const file = e.currentTarget.files?.[0];
               e.currentTarget.value = "";
