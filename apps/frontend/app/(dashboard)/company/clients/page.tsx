@@ -1,11 +1,12 @@
 "use client";
 
 import {
-  hasLetters, incomeErrors, needsRegularIncome, pastBirthDate, registrationDebtErrors,
+  hasLetters, incomeIssues, needsRegularIncome, pastBirthDate, registrationDebtErrors,
   registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
 import { forgetSubmission, rememberSubmission } from "@/lib/registration-recovery";
 import { RegistrationRecoveryNotice } from "@/components/clients/registration-recovery-notice";
+import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
@@ -335,7 +336,7 @@ export default function CompanyClientsPage() {
   const [identityChoice, setIdentityChoice] = useState<"national_id" | "passport" | null>(null);
   const identityType = identityChoice ?? (clientForm.passport_number && !clientForm.national_id ? "passport" : "national_id");
   const [clientStep, setClientStep] = useState<ClientStep>(0);
-  const [clientStepErrors, setClientStepErrors] = useState<string[]>([]);
+  const [clientStepErrors, setClientStepErrors] = useState<RegistrationIssue[]>([]);
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const submissionPending = useRef(false);
   const registrationAttempt = useRef<string | null>(null);
@@ -877,99 +878,100 @@ export default function CompanyClientsPage() {
     }));
   }
 
-  function validateClientStep(step: ClientStep): string[] {
-    const errors: string[] = [];
+  function validateClientStep(step: ClientStep): RegistrationIssue[] {
+    const errors: RegistrationIssue[] = [];
+    const report = (target: RegistrationIssue["target"], message: string) => errors.push({ target, message });
     const nationalId = String(clientForm.national_id ?? "").trim();
     const passport = String(clientForm.passport_number ?? "").trim();
 
     if (step === 0) {
       // Verify an entered national ID before collecting the rest of the profile.
       // Passport-only borrowers continue through the existing identity step.
-      if (nationalId && !validDocumentNumber(nationalId, "national_id")) errors.push("Enter a national ID with 8–100 letters or digits.");
+      if (nationalId && !validDocumentNumber(nationalId, "national_id")) report("national_id", "Enter a national ID with 8–100 letters or digits.");
       if (nationalId && (existingLoanCheckStatus !== "ready" || existingLoanCheck?.national_id.trim() !== nationalId)) {
-        errors.push(existingLoanCheckStatus === "error"
+        report("national_id", existingLoanCheckStatus === "error"
           ? "Retry the national-ID check before continuing."
           : "Wait for the national-ID check to complete before continuing.");
       }
-      if (borrowerAlreadyLinked) errors.push("This borrower is already linked to the active company.");
-      if (!hasLetters(clientForm.first_name)) errors.push("Enter the borrower’s first name using letters.");
-      if (!hasLetters(clientForm.last_name)) errors.push("Enter the borrower’s last name using letters.");
-      if (clientForm.middle_name?.trim() && !hasLetters(clientForm.middle_name)) errors.push("Check the middle name.");
-      if (!registrationPhoneKey(clientForm.phone)) errors.push("Enter a borrower phone number with 8 to 15 digits.");
-      if (!pastBirthDate(clientForm.date_of_birth)) errors.push("Enter a valid date of birth before today.");
-      if (!validRegistrationEmail(clientForm.email)) errors.push("Enter a valid email address or leave it blank.");
+      if (borrowerAlreadyLinked) report("national_id", "This borrower is already linked to the active company.");
+      if (!hasLetters(clientForm.first_name)) report("first_name", "Enter the borrower’s first name using letters.");
+      if (!hasLetters(clientForm.last_name)) report("last_name", "Enter the borrower’s last name using letters.");
+      if (clientForm.middle_name?.trim() && !hasLetters(clientForm.middle_name)) report("middle_name", "Check the middle name.");
+      if (!registrationPhoneKey(clientForm.phone)) report("phone", "Enter a borrower phone number with 8 to 15 digits.");
+      if (!pastBirthDate(clientForm.date_of_birth)) report("date_of_birth", "Enter a valid date of birth before today.");
+      if (!validRegistrationEmail(clientForm.email)) report("email", "Enter a valid email address or leave it blank.");
     }
 
     if (step === 1) {
-      if (!nationalId && !passport) errors.push("Enter either a national ID or passport number.");
-      if (nationalId && !validDocumentNumber(nationalId, "national_id")) errors.push("Enter a national ID with 8–100 letters or digits.");
-      if (passport && !validDocumentNumber(passport, "passport")) errors.push("Enter a passport number with 5–100 letters or digits.");
-      if (!clientForm.nationality?.trim()) errors.push("Enter the borrower’s nationality.");
-      else if (!hasLetters(clientForm.nationality)) errors.push("Check the nationality.");
-      if (!hasLetters(clientForm.district)) errors.push("Enter the borrower’s district.");
-      if (existingLoanCheckStatus === "checking") errors.push("Wait for the national-ID loan check to finish.");
+      if (!nationalId && !passport) report("national_id", "Enter either a national ID or passport number.");
+      if (nationalId && !validDocumentNumber(nationalId, "national_id")) report("national_id", "Enter a national ID with 8–100 letters or digits.");
+      if (passport && !validDocumentNumber(passport, "passport")) report("passport_number", "Enter a passport number with 5–100 letters or digits.");
+      if (!clientForm.nationality?.trim()) report("nationality", "Enter the borrower’s nationality.");
+      else if (!hasLetters(clientForm.nationality)) report("nationality", "Check the nationality.");
+      if (!hasLetters(clientForm.district)) report("district", "Enter the borrower’s district.");
+      if (existingLoanCheckStatus === "checking") report("national_id", "Wait for the national-ID loan check to finish.");
       if (nationalId && existingLoanCheckStatus === "error") {
-        errors.push("Retry the national-ID loan check before continuing.");
+        report("national_id", "Retry the national-ID loan check before continuing.");
       }
-      if (borrowerAlreadyLinked) errors.push("This borrower is already linked to the active company.");
+      if (borrowerAlreadyLinked) report("national_id", "This borrower is already linked to the active company.");
     }
 
     if (step === 2 && !existingBorrowerFound) {
       if (cdasVerificationBlocked) {
-        errors.push(cdasVerification.status === "invalid" && cdasVerification.number === governmentEmployeeNumber
+        report("employer", cdasVerification.status === "invalid" && cdasVerification.number === governmentEmployeeNumber
           ? cdasVerification.message || "CDAS employee verification failed."
           : "Verify the government employee number with CDAS before continuing.");
       }
-      errors.push(...incomeErrors(clientForm.employment_status, clientForm.monthly_income, clientForm.income_day));
+      errors.push(...incomeIssues(clientForm.employment_status, clientForm.monthly_income, clientForm.income_day));
       if (clientForm.employment_status === "employed" && !clientForm.employment_type) {
-        errors.push("Select whether the borrower works for government, the private sector, an NGO or another employer.");
+        report("employer", "Select whether the borrower works for government, the private sector, an NGO or another employer.");
       }
       if (clientForm.employment_status === "employed" && !clientForm.employer_group_id && !clientForm.new_employer_group) {
-        errors.push("Select the borrower’s employer/work group or add a new group.");
+        report("employer", "Select the borrower’s employer/work group or add a new group.");
       }
       if (clientForm.employment_status === "self_employed" && !String(clientForm.employment_type ?? "").trim()) {
-        errors.push("Enter the self-employed borrower’s work type or main business activity.");
+        report("employer", "Enter the self-employed borrower’s work type or main business activity.");
       }
-      errors.push(...registrationDebtErrors(clientForm.external_debts));
+      for (const message of registrationDebtErrors(clientForm.external_debts)) report("debts", message);
     }
 
     if (step === 3 && !existingBorrowerFound) {
-      errors.push(...registrationBankErrors(clientForm.bank_account));
+      for (const message of registrationBankErrors(clientForm.bank_account)) report("banking", message);
     }
 
     if (step === 4) {
       const contact = clientForm.next_of_kin;
-      if (!hasLetters(contact.name)) errors.push("Enter the full name of the next of kin.");
-      if (!hasLetters(contact.relationship)) errors.push("Enter their relationship to the borrower.");
+      if (!hasLetters(contact.name)) report("kin_name", "Enter the full name of the next of kin.");
+      if (!hasLetters(contact.relationship)) report("kin_relationship", "Enter their relationship to the borrower.");
       const kinPhone = registrationPhoneKey(contact.phone);
-      if (!kinPhone) errors.push("Enter a next-of-kin phone number with 8 to 15 digits.");
-      else if (kinPhone === registrationPhoneKey(clientForm.phone)) errors.push("Enter a different phone number for the next of kin.");
+      if (!kinPhone) report("kin_phone", "Enter a next-of-kin phone number with 8 to 15 digits.");
+      else if (kinPhone === registrationPhoneKey(clientForm.phone)) report("kin_phone", "Enter a different phone number for the next of kin.");
     }
 
     if (step === 5) {
       if (!existingBorrowerFound && String(clientForm.temporary_password ?? "").trim().length < 10) {
-        errors.push("Create a temporary password with at least 10 characters.");
+        report("password", "Create a temporary password with at least 10 characters.");
       }
       if (!existingBorrowerFound) {
         const password = clientForm.temporary_password ?? "";
         if (password !== password.trim() || password.includes("\u0000") || new TextEncoder().encode(password).length > 72) {
-          errors.push("Remove outer spaces and null characters and keep the password within 72 bytes.");
+          report("password", "Remove outer spaces and null characters and keep the password within 72 bytes.");
         }
         if (!/\p{Lu}/u.test(password) || !/\p{Ll}/u.test(password) || !/\p{Nd}/u.test(password)) {
-          errors.push("Use uppercase and lowercase letters and a number.");
+          report("password", "Use uppercase and lowercase letters and a number.");
         }
-        if (password !== confirmPassword.current?.value) errors.push("The temporary passwords must match.");
+        if (password !== confirmPassword.current?.value) report("confirmation", "The temporary passwords must match.");
       }
       if (registrationFiles.identity && !(identityType === "passport" ? passport : nationalId)) {
-        errors.push("Enter the matching document number in Identity and address or remove the identity upload.");
+        report("documents", "Enter the matching document number in Identity and address or remove the identity upload.");
       }
       if (!clientForm.consent_to_credit_checks) {
-        errors.push("Confirm the borrower’s consent to permitted credit checks.");
+        report("credit", "Confirm the borrower’s consent to permitted credit checks.");
       }
       if (!clientForm.consent_to_share_profile) {
-        errors.push("Confirm the borrower’s consent to share the profile with this company.");
+        report("share", "Confirm the borrower’s consent to share the profile with this company.");
       }
-      if (borrowerAlreadyLinked) errors.push("This borrower is already linked to the active company.");
+      if (borrowerAlreadyLinked) report(undefined, "This borrower is already linked to the active company.");
     }
 
     return errors;
@@ -1001,7 +1003,7 @@ export default function CompanyClientsPage() {
     if (errors.length > 0) {
       setClientStepErrors(errors);
       toast.warning("Complete this step before continuing.", {
-        description: errors[0],
+        description: errors[0].message,
       });
       return;
     }
@@ -1024,13 +1026,14 @@ export default function CompanyClientsPage() {
           const personal = conflicts.includes("phone") || conflicts.includes("email");
           setClientStep(personal ? 0 : 1);
           const labels = { phone: "Phone number", email: "Email address", passport_number: "Passport number" };
-          setClientStepErrors(conflicts.map(field =>
-            labels[field] + " already registered. Check the details or look up the existing borrower."
-          ));
+          setClientStepErrors(conflicts.map(field => ({
+            message: labels[field] + " already registered. Check the details or look up the existing borrower.",
+            target: personal && field === "passport_number" ? undefined : field,
+          })));
           return;
         }
       } catch {
-        if (!controller.signal.aborted) setClientStepErrors(["Duplicate check unavailable. Try Continue again."]);
+        if (!controller.signal.aborted) setClientStepErrors([{message: "Duplicate check unavailable. Try Continue again."}]);
         return;
       } finally {
         contactRequest.current = null;
@@ -1115,7 +1118,7 @@ export default function CompanyClientsPage() {
       setClientStep(firstInvalidStep);
       setClientStepErrors(errors);
       toast.warning("Review the borrower registration details.", {
-        description: errors[0],
+        description: errors[0].message,
       });
       return;
     }
@@ -1146,7 +1149,7 @@ export default function CompanyClientsPage() {
         const error = await registrationFileError(file);
         if (error) {
           const label = key === "identity" ? "ID or passport" : key === "payslip" ? "Payslip" : "Bank statement";
-          setClientStepErrors([label + " — " + error]);
+          setClientStepErrors([{target: "documents", message: label + " — " + error}]);
           return;
         }
       }
@@ -1765,17 +1768,7 @@ export default function CompanyClientsPage() {
 
               <ScrollArea className="min-h-0 flex-1">
                 <div className="space-y-6 p-4 sm:p-6 lg:p-8">
-                  {clientStepErrors.length > 0 && (
-                    <Alert variant="destructive">
-                      <TriangleAlert className="h-4 w-4" />
-                      <AlertTitle>Complete the required information</AlertTitle>
-                      <AlertDescription>
-                        <ul className="mt-2 list-disc space-y-1 pl-5">
-                          {clientStepErrors.map((error) => <li key={error}>{error}</li>)}
-                        </ul>
-                      </AlertDescription>
-                    </Alert>
-                  )}
+                  {clientStepErrors.length > 0 && <RegistrationErrors issues={clientStepErrors} />}
 
                   {clientStep === 0 && (
                     <FormSection
@@ -1801,7 +1794,7 @@ export default function CompanyClientsPage() {
                         />
                         <Field label="Check national ID first" description="Enter the national ID before capturing personal details. LoanHub checks existing borrower and loan records automatically.">
                           <div className="relative">
-                            <Input className="h-11 pr-10" autoFocus autoComplete="off" value={clientForm.national_id ?? ""} aria-describedby="national-id-first-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
+                            <Input data-registration-target="national_id" aria-label="National ID" className="h-11 pr-10" autoFocus autoComplete="off" value={clientForm.national_id ?? ""} aria-describedby="national-id-first-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
                             {existingLoanCheckStatus === "checking" ? <LoaderCircle className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" /> : existingLoanCheckStatus === "ready" ? <CircleCheckBig className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600" /> : null}
                           </div>
                         </Field>
@@ -1816,22 +1809,22 @@ export default function CompanyClientsPage() {
                       </div>
                       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         <Field label="First name" required>
-                          <Input className="h-11" required autoFocus autoComplete="given-name" value={clientForm.first_name} onChange={(event) => updateClient("first_name", event.target.value)} />
+                          <Input data-registration-target="first_name" aria-label="First name" className="h-11" required autoFocus autoComplete="given-name" value={clientForm.first_name} onChange={(event) => updateClient("first_name", event.target.value)} />
                         </Field>
                         <Field label="Middle name">
-                          <Input className="h-11" autoComplete="additional-name" value={clientForm.middle_name ?? ""} onChange={(event) => updateClient("middle_name", event.target.value)} />
+                          <Input data-registration-target="middle_name" aria-label="Middle name" className="h-11" autoComplete="additional-name" value={clientForm.middle_name ?? ""} onChange={(event) => updateClient("middle_name", event.target.value)} />
                         </Field>
                         <Field label="Last name" required>
-                          <Input className="h-11" required autoComplete="family-name" value={clientForm.last_name} onChange={(event) => updateClient("last_name", event.target.value)} />
+                          <Input data-registration-target="last_name" aria-label="Last name" className="h-11" required autoComplete="family-name" value={clientForm.last_name} onChange={(event) => updateClient("last_name", event.target.value)} />
                         </Field>
                         <Field label="Phone" required description="Use a number the borrower can access for authentication and notices.">
-                          <Input className="h-11" required inputMode="tel" autoComplete="tel" value={clientForm.phone} onChange={(event) => updateClient("phone", event.target.value)} />
+                          <Input data-registration-target="phone" aria-label="Phone" className="h-11" required inputMode="tel" autoComplete="tel" value={clientForm.phone} onChange={(event) => updateClient("phone", event.target.value)} />
                         </Field>
                         <Field label="Email" description="Optional, but recommended for statements and account recovery.">
-                          <Input className="h-11" type="email" autoComplete="email" value={clientForm.email ?? ""} onChange={(event) => updateClient("email", event.target.value)} />
+                          <Input data-registration-target="email" aria-label="Email" className="h-11" type="email" autoComplete="email" value={clientForm.email ?? ""} onChange={(event) => updateClient("email", event.target.value)} />
                         </Field>
                         <Field label="Date of birth" required>
-                          <Input className="h-11" required type="date" value={clientForm.date_of_birth} onChange={(event) => updateClient("date_of_birth", event.target.value)} />
+                          <Input data-registration-target="date_of_birth" aria-label="Date of birth" className="h-11" required type="date" value={clientForm.date_of_birth} onChange={(event) => updateClient("date_of_birth", event.target.value)} />
                         </Field>
                         <Field label="Gender" required>
                           <Select value={clientForm.gender} onValueChange={(value) => updateClient("gender", value as AssistedCompanyClientCreate["gender"])}>
@@ -1868,15 +1861,15 @@ export default function CompanyClientsPage() {
                       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         <Field label="National ID" description="The automatic loan check starts after 8 characters.">
                           <div className="relative">
-                            <Input className="h-11 pr-10" autoFocus value={clientForm.national_id ?? ""} autoComplete="off" aria-describedby="national-id-loan-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
+                            <Input data-registration-target="national_id" aria-label="National ID" className="h-11 pr-10" autoFocus value={clientForm.national_id ?? ""} autoComplete="off" aria-describedby="national-id-loan-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
                             {existingLoanCheckStatus === "checking" ? <LoaderCircle className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" /> : existingLoanCheckStatus === "ready" ? <CircleCheckBig className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600" /> : null}
                           </div>
                         </Field>
                         <Field label="Passport number" description="Use this when the borrower has no national ID.">
-                          <Input className="h-11" value={clientForm.passport_number ?? ""} onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("passport_number", event.target.value)} />
+                          <Input data-registration-target="passport_number" aria-label="Passport number" className="h-11" value={clientForm.passport_number ?? ""} onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("passport_number", event.target.value)} />
                         </Field>
                         <Field label="Nationality" required description="Check the nationality against the borrower’s ID or passport and correct it if needed.">
-                          <Input className="h-11" required maxLength={100} value={clientForm.nationality ?? ""} onChange={(event) => updateClient("nationality", event.target.value)} />
+                          <Input data-registration-target="nationality" aria-label="Nationality" className="h-11" required maxLength={100} value={clientForm.nationality ?? ""} onChange={(event) => updateClient("nationality", event.target.value)} />
                         </Field>
                         <Field label="Branch">
                           <Select value={clientForm.branch_id ?? "none"} onValueChange={(value) => updateClient("branch_id", value === "none" ? null : value)}>
@@ -1888,7 +1881,7 @@ export default function CompanyClientsPage() {
                           </Select>
                         </Field>
                         <Field label="District" required>
-                          <Input className="h-11" required value={clientForm.district} onChange={(event) => updateClient("district", event.target.value)} />
+                          <Input data-registration-target="district" aria-label="District" className="h-11" required value={clientForm.district} onChange={(event) => updateClient("district", event.target.value)} />
                         </Field>
                         <Field label="Town or village">
                           <Input className="h-11" value={clientForm.town_or_village ?? ""} onChange={(event) => updateClient("town_or_village", event.target.value)} />
@@ -1949,7 +1942,7 @@ export default function CompanyClientsPage() {
                             </SelectContent>
                           </Select>
                         </Field>
-                        <div className="md:col-span-2">
+                        <div className="md:col-span-2" data-registration-target="employer" role="group" aria-label="Employment details" tabIndex={-1}>
                           <EmployerGroupRegistrationField
                             employmentStatus={clientForm.employment_status}
                             employmentType={clientForm.employment_type}
@@ -1974,18 +1967,20 @@ export default function CompanyClientsPage() {
                           </Field>
                         ) : null}
                         <Field label="Monthly income" required={needsRegularIncome(clientForm.employment_status)} description="Gross monthly income declared by the borrower.">
-                          <Input className="h-11" type="number" min={0} step="0.01" inputMode="decimal" value={clientForm.monthly_income ?? ""} onChange={(event) => updateClient("monthly_income", event.target.value ? Number(event.target.value) : null)} />
+                          <Input data-registration-target="monthly_income" aria-label="Monthly income" className="h-11" type="number" min={0} step="0.01" inputMode="decimal" value={clientForm.monthly_income ?? ""} onChange={(event) => updateClient("monthly_income", event.target.value ? Number(event.target.value) : null)} />
                         </Field>
                         <Field label="Income / pay day" required={needsRegularIncome(clientForm.employment_status)} description="Day of the month the borrower normally receives income, for example 20 for the 20th.">
-                          <Input className="h-11" type="number" min={1} max={31} inputMode="numeric" value={clientForm.income_day ?? ""} onChange={(event) => updateClient("income_day", event.target.value ? Number(event.target.value) : null)} placeholder="1–31" />
+                          <Input data-registration-target="income_day" aria-label="Income day" className="h-11" type="number" min={1} max={31} inputMode="numeric" value={clientForm.income_day ?? ""} onChange={(event) => updateClient("income_day", event.target.value ? Number(event.target.value) : null)} placeholder="1–31" />
                         </Field>
                       </div>
 
-                      <ExternalDebtRegistrationFields
-                        debts={clientForm.external_debts}
-                        onChange={updateExternalDebts}
-                        disabled={existingLoanFieldsLocked}
-                      />
+                      <div data-registration-target="debts" role="group" aria-label="Existing debts" tabIndex={-1}>
+                        <ExternalDebtRegistrationFields
+                          debts={clientForm.external_debts}
+                          onChange={updateExternalDebts}
+                          disabled={existingLoanFieldsLocked}
+                        />
+                      </div>
 
                       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                         <ReviewMetric label="Open LoanHub loans" value={String(existingLoanCheck?.active_loan_count ?? 0)} />
@@ -2002,11 +1997,13 @@ export default function CompanyClientsPage() {
                       title="Banking details"
                       description="Capture the borrower’s bank account for salary, payout and repayment workflows. The step may be skipped when banking information is not yet available."
                     >
-                      <ClientBankingRegistrationStep
-                        value={clientForm.bank_account}
-                        borrowerName={[clientForm.first_name, clientForm.middle_name, clientForm.last_name].filter(Boolean).join(" ")}
-                        onChange={(value) => updateClient("bank_account", value)}
-                      />
+                      <div data-registration-target="banking" role="group" aria-label="Banking details" tabIndex={-1}>
+                        <ClientBankingRegistrationStep
+                          value={clientForm.bank_account}
+                          borrowerName={[clientForm.first_name, clientForm.middle_name, clientForm.last_name].filter(Boolean).join(" ")}
+                          onChange={(value) => updateClient("bank_account", value)}
+                        />
+                      </div>
                     </FormSection>
                   )}
 
@@ -2018,17 +2015,17 @@ export default function CompanyClientsPage() {
                     >
                       <div className="grid gap-4 md:grid-cols-2">
                         <Field label="Full name" required>
-                          <Input className="h-11" aria-label="Next of kin full name" autoComplete="off" required maxLength={200}
+                          <Input data-registration-target="kin_name" className="h-11" aria-label="Next of kin full name" autoComplete="off" required maxLength={200}
                             value={clientForm.next_of_kin.name} placeholder="First name and surname"
                             onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, name: event.target.value })} />
                         </Field>
                         <Field label="Relationship to borrower" required>
-                          <Input className="h-11" aria-label="Relationship to borrower" autoComplete="off" required maxLength={100}
+                          <Input data-registration-target="kin_relationship" className="h-11" aria-label="Relationship to borrower" autoComplete="off" required maxLength={100}
                             value={clientForm.next_of_kin.relationship} placeholder="e.g. Sister, father or spouse"
                             onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, relationship: event.target.value })} />
                         </Field>
                         <Field label="Phone number" required description="Enter a local number or include the country code.">
-                          <Input className="h-11" type="tel" aria-label="Next of kin phone number" autoComplete="off" required maxLength={30}
+                          <Input data-registration-target="kin_phone" className="h-11" type="tel" aria-label="Next of kin phone number" autoComplete="off" required maxLength={30}
                             value={clientForm.next_of_kin.phone} placeholder="+266 5XXX XXXX"
                             onChange={(event) => updateClient("next_of_kin", { ...clientForm.next_of_kin, phone: event.target.value })} />
                         </Field>
@@ -2139,7 +2136,7 @@ export default function CompanyClientsPage() {
                           {checkingDocument ? "Checking file…" : `${Object.values(registrationFiles).filter(Boolean).length} of 3 optional files attached`}.
                           {" "}Changing files clears both consents.
                         </p>
-                        <fieldset disabled={saving || checkingDocument || recoveryLocked} className="grid gap-4 lg:grid-cols-3">
+                        <fieldset data-registration-target="documents" aria-label="Supporting documents" tabIndex={-1} disabled={saving || checkingDocument || recoveryLocked} className="grid gap-4 lg:grid-cols-3">
                           {(["identity", "payslip", "bank_statement"] as const).map((key) => {
                             const label = { identity: "ID or passport", payslip: "Payslip", bank_statement: "Bank statement" }[key];
                             const file = registrationFiles[key];
@@ -2195,12 +2192,12 @@ export default function CompanyClientsPage() {
                           >
                             <div className="relative">
                               <LockKeyhole className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                              <Input readOnly={saving || recoveryLocked} maxLength={72} className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
+                              <Input data-registration-target="password" aria-label="Temporary password" readOnly={saving || recoveryLocked} maxLength={72} className="h-11 pl-9" required={!existingBorrowerFound} disabled={existingBorrowerFound} type="password" minLength={10} autoComplete="new-password" value={clientForm.temporary_password ?? ""} placeholder={existingBorrowerFound ? "Existing account will be linked" : "At least 10 characters"} onChange={(event) => updateClient("temporary_password", event.target.value)} />
                             </div>
                           </Field>
                           {!existingBorrowerFound && (
                             <Field label="Confirm temporary password" required>
-                              <Input ref={confirmPassword} className="h-11" type="password" required minLength={10} maxLength={72}
+                              <Input data-registration-target="confirmation" aria-label="Confirm temporary password" ref={confirmPassword} className="h-11" type="password" required minLength={10} maxLength={72}
                                 autoComplete="new-password" readOnly={saving || recoveryLocked} onChange={() => setClientStepErrors([])} />
                             </Field>
                           )}
@@ -2221,6 +2218,7 @@ export default function CompanyClientsPage() {
                           />
                           <ConsentChoice
                             disabled={saving || recoveryLocked}
+                            target="credit"
                             label="Consent to credit checks"
                             description="Authorises affordability and permitted credit-information checks."
                             checked={clientForm.consent_to_credit_checks}
@@ -2228,6 +2226,7 @@ export default function CompanyClientsPage() {
                           />
                           <ConsentChoice
                             disabled={saving || recoveryLocked}
+                            target="share"
                             label="Consent to share profile"
                             description="Allows this company to use the borrower profile for lending workflows."
                             checked={clientForm.consent_to_share_profile}
@@ -2490,6 +2489,7 @@ function FormSection({
 }
 
 function ConsentChoice({
+  target,
   label,
   description,
   checked,
@@ -2500,11 +2500,12 @@ function ConsentChoice({
   description: string;
   checked: boolean;
   disabled?: boolean;
+  target?: "credit" | "share";
   onCheckedChange: (value: boolean) => void;
 }) {
   return (
     <label className={`group flex min-h-24 items-start gap-3 rounded-2xl border p-4 transition ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer hover:border-primary/50 hover:bg-primary/5"} ${checked ? "border-primary/40 bg-primary/5" : "bg-background"}`}>
-      <Checkbox className="mt-0.5" checked={checked} disabled={disabled} onCheckedChange={(value) => onCheckedChange(value === true)} />
+      <Checkbox data-registration-target={target} className="mt-0.5" checked={checked} disabled={disabled} onCheckedChange={(value) => onCheckedChange(value === true)} />
       <span className="min-w-0">
         <span className="block text-sm font-bold">{label}</span>
         <span className="mt-1 block text-xs leading-5 text-muted-foreground">{description}</span>
