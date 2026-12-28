@@ -74,7 +74,6 @@ import { EmployerGroupRegistrationField } from "@/components/clients/employer-gr
 import {
   ExternalDebtRegistrationFields,
   activeExternalDebtBalance,
-  blankExternalDebt,
   monthlyExternalDebtCommitment,
 } from "@/components/clients/external-debt-registration-fields";
 import { InstallmentDueDateFields, installmentDueDatesComplete, resizeInstallmentDueDates, generatePaydayInstallmentDueDates } from "@/components/loans/installment-due-date-fields";
@@ -313,6 +312,9 @@ export default function CompanyClientsPage() {
   const [existingLoanCheckStatus, setExistingLoanCheckStatus] = useState<"idle" | "checking" | "ready" | "error">("idle");
   const [existingLoanCheckError, setExistingLoanCheckError] = useState<string | null>(null);
   const [existingLoanCheckNonce, setExistingLoanCheckNonce] = useState(0);
+  const lookupRequest = useRef<AbortController | null>(null);
+  const editingIdentity = useRef<"national_id" | "passport_number" | null>(null);
+  const [scanGeneration, setScanGeneration] = useState(0);
   const [registrationFiles, setRegistrationFiles] = useState<RegistrationFiles>({});
   const [identityChoice, setIdentityChoice] = useState<"national_id" | "passport" | null>(null);
   const identityType = identityChoice ?? (clientForm.passport_number && !clientForm.national_id ? "passport" : "national_id");
@@ -321,7 +323,7 @@ export default function CompanyClientsPage() {
   const [cdasVerification, setCdasVerification] = useState<{number: string; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const cdasVerificationSequence = useRef(0);
   const governmentEmployeeNumber = String(clientForm.cdas_employee_number ?? "").trim();
-  const needsCdasVerification = clientForm.employment_status === "employed" && clientForm.employment_type === "government";
+  const needsCdasVerification = !existingLoanCheck?.borrower_found && clientForm.employment_status === "employed" && clientForm.employment_type === "government";
   const cdasVerificationBlocked = needsCdasVerification && !(governmentEmployeeNumber && cdasVerification.status === "verified" && cdasVerification.number === governmentEmployeeNumber);
 
   function invalidateCdasVerification() {
@@ -354,6 +356,27 @@ export default function CompanyClientsPage() {
   }
 
 
+  const clearBorrowerDraft = useCallback(() => {
+    lookupRequest.current?.abort();
+    editingIdentity.current = null;
+    setScanGeneration(value => value + 1);
+    cdasVerificationSequence.current += 1;
+    setCdasVerification({number: "", status: "idle", message: null});
+    setRegistrationFiles({});
+    setIdentityChoice(null);
+    setClientForm(emptyClient);
+    setExistingLoanCheck(null);
+    setExistingLoanCheckStatus("idle");
+    setExistingLoanCheckError(null);
+    setExistingLoanCheckNonce(value => value + 1);
+    setClientStepErrors([]);
+  }, []);
+
+  const resetClientDialog = useCallback(() => {
+    clearBorrowerDraft();
+    setClientStep(0);
+  }, [clearBorrowerDraft]);
+
   const applyGlobalBorrowerLookup = useCallback((detail: GlobalBorrowerLookupDetail) => {
     const nationalId = detail.nationalId.trim();
     if (nationalId.length < 8) return;
@@ -366,19 +389,10 @@ export default function CompanyClientsPage() {
       return;
     }
 
-    setRegistrationFiles({});
-    setIdentityChoice(null);
+    resetClientDialog();
     setClientForm({ ...emptyClient, national_id: nationalId });
-    setExistingLoanCheck(null);
-    setExistingLoanCheckStatus("idle");
-    setExistingLoanCheckError(null);
-    setExistingLoanCheckNonce(0);
-    setClientStep(0);
-    setClientStepErrors([]);
-    cdasVerificationSequence.current += 1;
-    setCdasVerification({number: "", status: "idle", message: null});
     setClientDialog(true);
-  }, []);
+  }, [resetClientDialog]);
 
   useEffect(() => {
     function handleGlobalLookup(event: Event) {
@@ -416,6 +430,10 @@ export default function CompanyClientsPage() {
   const load = useCallback(async (forceRefresh = false) => {
     const sequence = ++loadSequenceRef.current;
     if (loadedScopeRef.current !== scopeKey) {
+      if (loadedScopeRef.current !== null) {
+        setClientDialog(false);
+        resetClientDialog();
+      }
       loadedScopeRef.current = scopeKey;
       loadedClientsRef.current = false;
       setLoadedScopeKey(null);
@@ -456,7 +474,7 @@ export default function CompanyClientsPage() {
     })();
 
     await directoryTask;
-  }, [scopeKey]);
+  }, [scopeKey, resetClientDialog]);
 
   useEffect(() => {
     if (!(directoryOpen || clientDialog) || loadedScopeKey !== scopeKey) return;
@@ -521,6 +539,7 @@ export default function CompanyClientsPage() {
     }
 
     const controller = new AbortController();
+    lookupRequest.current = controller;
     setExistingLoanCheck(null);
     setExistingLoanCheckStatus("checking");
     setExistingLoanCheckError(null);
@@ -529,49 +548,17 @@ export default function CompanyClientsPage() {
       void checkCompanyClientExistingLoans(nationalId, controller.signal)
         .then((result) => {
           if (controller.signal.aborted) return;
+          if (result.national_id.trim() !== nationalId) {
+            throw new Error("The identity check returned a different national ID. Please retry.");
+          }
+          // Exposure is a read-only lookup, never an editable debt template.
           setExistingLoanCheck(result);
           setExistingLoanCheckStatus("ready");
-          setClientForm((current) => {
-            if (String(current.national_id ?? "").trim() !== nationalId) return current;
-            const trackedDebts: CompanyClientExternalDebtInput[] = result.external_debts.length > 0
-              ? result.external_debts.map((row) => ({
-                  creditor: row.creditor,
-                  account_reference: row.account_reference,
-                  debt_type: row.debt_type,
-                  started_on: row.started_on,
-                  original_amount: Number(row.original_amount || 0),
-                  current_balance: Number(row.current_balance || 0),
-                  installment_amount: Number(row.installment_amount || 0),
-                  installment_frequency: row.installment_frequency,
-                  total_installments: row.total_installments,
-                  installments_paid: Number(row.installments_paid || 0),
-                  remaining_installments: row.remaining_installments,
-                  next_due_date: row.next_due_date,
-                  status: row.status,
-                  source: row.source,
-                  is_verified: row.is_verified,
-                  notes: row.notes,
-                }))
-              : Number(result.declared_existing_loan_total || 0) > 0
-                ? [{
-                    ...blankExternalDebt(),
-                    creditor: "Borrower-declared external lender",
-                    original_amount: Number(result.declared_existing_loan_total || 0),
-                    current_balance: Number(result.declared_existing_loan_total || 0),
-                    status: "unknown",
-                    source: "legacy_registration",
-                    notes: "Review this legacy balance and complete its start date and installment schedule.",
-                  }]
-                : current.external_debts;
-            const externalBalance = activeExternalDebtBalance(trackedDebts);
-            return {
-              ...current,
-              temporary_password: result.borrower_found ? null : current.temporary_password,
-              external_debts: trackedDebts,
-              has_existing_loans: result.active_loan_count > 0 || externalBalance > 0,
-              existing_loan_total: externalBalance,
-            };
-          });
+          if (result.borrower_found) {
+            setClientForm(current => current.national_id?.trim() === nationalId
+              ? { ...current, temporary_password: null }
+              : current);
+          }
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
@@ -732,26 +719,17 @@ export default function CompanyClientsPage() {
   const existingBorrowerFound = existingLoanCheck?.borrower_found === true;
   const borrowerAlreadyLinked = existingLoanCheck?.already_company_client === true;
   const existingLoanFieldsLocked = existingLoanCheckStatus === "checking" || borrowerAlreadyLinked;
-  const externalDebtBalanceTotal = activeExternalDebtBalance(clientForm.external_debts);
-  const externalDebtMonthlyCommitment = monthlyExternalDebtCommitment(clientForm.external_debts);
+  const externalDebtBalanceTotal = existingBorrowerFound
+    ? Number(existingLoanCheck?.declared_existing_loan_total ?? 0)
+    : activeExternalDebtBalance(clientForm.external_debts);
+  const externalDebtMonthlyCommitment = existingBorrowerFound
+    ? Number(existingLoanCheck?.external_debt_monthly_commitment ?? 0)
+    : monthlyExternalDebtCommitment(clientForm.external_debts);
   const loanHubOutstandingTotal = Number(existingLoanCheck?.loanhub_outstanding_total || 0);
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
   const activeClientStep = CLIENT_STEPS[clientStep];
   const ActiveClientStepIcon = activeClientStep.icon;
   const clientProgress = ((clientStep + 1) / CLIENT_STEPS.length) * 100;
-
-  function resetClientDialog() {
-    invalidateCdasVerification();
-    setRegistrationFiles({});
-    setIdentityChoice(null);
-    setClientForm(emptyClient);
-    setExistingLoanCheck(null);
-    setExistingLoanCheckStatus("idle");
-    setExistingLoanCheckError(null);
-    setExistingLoanCheckNonce(0);
-    setClientStep(0);
-    setClientStepErrors([]);
-  }
 
   function updateDirectoryFilter<K extends keyof DirectoryFilters>(key: K, value: DirectoryFilters[K]) {
     setDirectoryFilters((current) => ({ ...current, [key]: value }));
@@ -779,7 +757,25 @@ export default function CompanyClientsPage() {
     value: AssistedCompanyClientCreate[K],
   ) {
     setClientStepErrors([]);
-    if ((key === "national_id" || key === "passport_number" || key === "branch_id") && clientForm[key] !== value) {
+    if (key === "national_id" || key === "passport_number") {
+      const previous = String(clientForm[key] ?? "").trim();
+      const next = String(value ?? "").trim();
+      if (previous !== next) {
+        lookupRequest.current?.abort();
+        setExistingLoanCheck(null);
+        setExistingLoanCheckError(null);
+        setExistingLoanCheckStatus("idle");
+        const other = key === "national_id" ? clientForm.passport_number : clientForm.national_id;
+        // A first passport can be typed over several keystrokes after Step 1.
+        // A later edit of an established identifier starts a clean draft.
+        if (other?.trim() || (previous && (editingIdentity.current !== key || !next.startsWith(previous)))) {
+          clearBorrowerDraft();
+          toast.warning("Identity changed. Re-enter the borrower’s details before continuing.");
+        }
+        editingIdentity.current = key as "national_id" | "passport_number";
+      }
+    }
+    if (key === "branch_id" && clientForm[key] !== value) {
       setRegistrationFiles({});
       setIdentityChoice(null);
     }
@@ -833,7 +829,7 @@ export default function CompanyClientsPage() {
       if (borrowerAlreadyLinked) errors.push("This borrower is already linked to the active company.");
     }
 
-    if (step === 2) {
+    if (step === 2 && !existingBorrowerFound) {
       if (cdasVerificationBlocked) {
         errors.push(cdasVerification.status === "invalid" && cdasVerification.number === governmentEmployeeNumber
           ? cdasVerification.message || "CDAS employee verification failed."
@@ -866,7 +862,7 @@ export default function CompanyClientsPage() {
       });
     }
 
-    if (step === 3) {
+    if (step === 3 && !existingBorrowerFound) {
       const bank = clientForm.bank_account;
       if (bank) {
         const accountNumber = String(bank.account_number ?? "").replace(/[\s/-]+/g, "");
@@ -919,6 +915,12 @@ export default function CompanyClientsPage() {
       return;
     }
 
+    const personalErrors = clientStep === 1 ? validateClientStep(0) : [];
+    if (personalErrors.length) {
+      setClientStep(0);
+      setClientStepErrors(personalErrors);
+      return;
+    }
     const errors = validateClientStep(clientStep);
     if (errors.length > 0) {
       setClientStepErrors(errors);
@@ -994,7 +996,7 @@ export default function CompanyClientsPage() {
     }
     setSaving(true);
     try {
-      const normalizedDebts = clientForm.external_debts.map((debt) => ({
+      const normalizedDebts = (existingBorrowerFound ? [] : clientForm.external_debts).map((debt) => ({
         ...debt,
         creditor: debt.creditor.trim(),
         account_reference: optional(debt.account_reference),
@@ -1009,7 +1011,7 @@ export default function CompanyClientsPage() {
         next_due_date: optional(debt.next_due_date),
         notes: optional(debt.notes),
       }));
-      const normalizedBankAccount = clientForm.bank_account
+      const normalizedBankAccount = !existingBorrowerFound && clientForm.bank_account
         ? {
             ...clientForm.bank_account,
             account_holder: clientForm.bank_account.account_holder.trim(),
@@ -1595,9 +1597,13 @@ export default function CompanyClientsPage() {
                     >
                       <div className="space-y-3">
                         <RegistrationIdScan
+                          key={`${scanGeneration}-${clientForm.national_id ?? ""}`}
                           currentId={clientForm.national_id ?? ""}
                           attached={identityType === "national_id" ? registrationFiles.identity : undefined}
                           onApply={(details, file) => {
+                            if (clientForm.national_id?.trim() !== details.national_id.trim()) {
+                              clearBorrowerDraft();
+                            }
                             setClientStepErrors([]);
                             setClientForm(current => ({ ...current, ...details }));
                             setIdentityChoice("national_id");
@@ -1606,7 +1612,7 @@ export default function CompanyClientsPage() {
                         />
                         <Field label="Check national ID first" description="Enter the national ID before capturing personal details. LoanHub checks existing borrower and loan records automatically.">
                           <div className="relative">
-                            <Input className="h-11 pr-10" autoFocus autoComplete="off" value={clientForm.national_id ?? ""} aria-describedby="national-id-first-check" onChange={(event) => updateClient("national_id", event.target.value)} />
+                            <Input className="h-11 pr-10" autoFocus autoComplete="off" value={clientForm.national_id ?? ""} aria-describedby="national-id-first-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
                             {existingLoanCheckStatus === "checking" ? <LoaderCircle className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" /> : existingLoanCheckStatus === "ready" ? <CircleCheckBig className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600" /> : null}
                           </div>
                         </Field>
@@ -1673,12 +1679,12 @@ export default function CompanyClientsPage() {
                       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
                         <Field label="National ID" description="The automatic loan check starts after 8 characters.">
                           <div className="relative">
-                            <Input className="h-11 pr-10" autoFocus value={clientForm.national_id ?? ""} autoComplete="off" aria-describedby="national-id-loan-check" onChange={(event) => updateClient("national_id", event.target.value)} />
+                            <Input className="h-11 pr-10" autoFocus value={clientForm.national_id ?? ""} autoComplete="off" aria-describedby="national-id-loan-check" onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("national_id", event.target.value)} />
                             {existingLoanCheckStatus === "checking" ? <LoaderCircle className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" /> : existingLoanCheckStatus === "ready" ? <CircleCheckBig className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600" /> : null}
                           </div>
                         </Field>
                         <Field label="Passport number" description="Use this when the borrower has no national ID.">
-                          <Input className="h-11" value={clientForm.passport_number ?? ""} onChange={(event) => updateClient("passport_number", event.target.value)} />
+                          <Input className="h-11" value={clientForm.passport_number ?? ""} onBlur={() => { editingIdentity.current = null; }} onChange={(event) => updateClient("passport_number", event.target.value)} />
                         </Field>
                         <Field label="Nationality" required description="Check the nationality against the borrower’s ID or passport and correct it if needed.">
                           <Input className="h-11" required maxLength={100} value={clientForm.nationality ?? ""} onChange={(event) => updateClient("nationality", event.target.value)} />
@@ -1713,7 +1719,19 @@ export default function CompanyClientsPage() {
                     </FormSection>
                   )}
 
-                  {clientStep === 2 && (
+                  {existingBorrowerFound && (clientStep === 2 || clientStep === 3) && (
+                    <Alert>
+                      <ShieldCheck className="h-4 w-4" />
+                      <AlertTitle>{clientStep === 2 ? "Employment and debt history" : "Existing bank accounts"}</AlertTitle>
+                      <AlertDescription>
+                        {clientStep === 2
+                          ? `Employment and payroll will stay unchanged. Current total exposure is ${formatMoney(combinedExistingExposure)}. No debts will be copied.`
+                          : "Linking keeps the existing bank accounts and verification status. Continue to record next of kin for this company."}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {clientStep === 2 && !existingBorrowerFound && (
                     <FormSection
                       icon={BriefcaseBusiness}
                       title="Employment and affordability"
@@ -1789,7 +1807,7 @@ export default function CompanyClientsPage() {
                     </FormSection>
                   )}
 
-                  {clientStep === 3 && (
+                  {clientStep === 3 && !existingBorrowerFound && (
                     <FormSection
                       icon={Landmark}
                       title="Banking details"
@@ -1862,6 +1880,9 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Address" value={clientForm.next_of_kin.address || "Not supplied"} />
                           </ReviewCard>
                           <ReviewCard icon={BriefcaseBusiness} title="Employment and affordability">
+                            {existingBorrowerFound ? (
+                              <ReviewItem label="Employment and payroll" value="Existing details retained" />
+                            ) : <>
                             <ReviewItem label="Employment" value={titleCase(clientForm.employment_status)} />
                             {clientForm.employment_status === "employed" ? (
                               <>
@@ -1876,15 +1897,20 @@ export default function CompanyClientsPage() {
                             <ReviewItem label="Income / pay day" value={clientForm.income_day ? `Day ${clientForm.income_day} of each month` : "Not supplied"} />
                             <ReviewItem label="Monthly income" value={clientForm.monthly_income !== null ? formatMoney(clientForm.monthly_income) : "Not supplied"} />
                             <ReviewItem label="External loans" value={clientForm.external_debts.length > 0 ? `${clientForm.external_debts.length} tracked · ${formatMoney(externalDebtBalanceTotal)}` : "None recorded"} />
+                            </>}
                             <ReviewItem label="Monthly debt commitment" value={formatMoney(externalDebtMonthlyCommitment)} />
                             <ReviewItem label="Total exposure" value={formatMoney(combinedExistingExposure)} />
                           </ReviewCard>
                           <ReviewCard icon={Landmark} title="Banking">
+                            {existingBorrowerFound ? (
+                              <ReviewItem label="Bank accounts" value="Existing details retained" />
+                            ) : <>
                             <ReviewItem label="Bank" value={clientForm.bank_account?.bank_name || "Not supplied"} />
                             <ReviewItem label="Account holder" value={clientForm.bank_account?.account_holder || "Not supplied"} />
                             <ReviewItem label="Account" value={clientForm.bank_account?.account_number ? `••••${String(clientForm.bank_account.account_number).replace(/[\s/-]+/g, "").slice(-4)}` : "Not supplied"} />
                             <ReviewItem label="Account type" value={clientForm.bank_account ? titleCase(clientForm.bank_account.account_type || "savings") : "Not supplied"} />
                             <ReviewItem label="Salary account" value={clientForm.bank_account ? (clientForm.bank_account.salary_account ? "Yes" : "No") : "Not supplied"} />
+                            </>}
                           </ReviewCard>
                           <ReviewCard icon={BadgeCheck} title="Account outcome">
                             <ReviewItem label="Registration" value={existingBorrowerFound ? "Link existing LoanHub borrower" : "Create a new borrower account"} />
@@ -2354,7 +2380,7 @@ function ExistingLoanCheckPanel({
         <ShieldCheck className={`mt-0.5 h-5 w-5 ${result.already_company_client ? "text-destructive" : result.has_existing_loans ? "text-amber-600" : "text-emerald-600"}`} />
         <div className="min-w-0 flex-1">
           <p className="font-bold">{result.already_company_client ? "Borrower already belongs to this company" : result.has_existing_loans ? "Existing loan exposure detected" : "Existing borrower found with no outstanding loan"}</p>
-          <p className="mt-1 text-xs text-muted-foreground">{result.already_company_client ? "Open the existing client record instead of creating another company account." : "The borrower identity and tracked obligations can be linked after the date of birth and surname are verified."}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{result.already_company_client ? "Open the existing client record instead of creating another company account." : "Confirm the surname, date of birth, registered phone and consent. Linking preserves the existing profile."}</p>
         </div>
       </div>
       {result.legacy_capture_count > 0 ? <p className="mt-3 text-xs font-semibold text-amber-700">{result.legacy_capture_count} historical cash-out capture(s) also match this ID in your company. Review the legacy register to avoid duplicates.</p> : null}
