@@ -55,3 +55,17 @@ export function bankAccountPrefixHint(bankName: string | null | undefined): stri
     ? `Exactly ${details.length} digits; any prefix except 6, 90 or 10.`
     : `Exactly ${details.length} digits, starting with ${details.prefixes.join(" or ")}.`;
 }
+
+export function registrationBankErrors(bank?: import("@/types/origination").BankAccountInput | null) {
+  if (!bank) return [];
+  const errors: string[] = [];
+  const number = normalizeBankAccountNumber(bank.account_number);
+  const accountError = bankAccountValidationMessage(bank.bank_name, number);
+  if (bank.account_holder.trim().length < 2 || !/\p{L}/u.test(bank.account_holder)) errors.push("Enter the bank account holder’s name.");
+  if (!isBankName(bank.bank_name)) errors.push("Select a supported borrower bank.");
+  if (!number || /^0+$/.test(number)) errors.push("Enter a valid bank account number.");
+  else if (accountError) errors.push(accountError);
+  if (!["savings", "current", "cheque"].includes(bank.account_type)) errors.push("Select an account type.");
+  if (!["LSL", "ZAR"].includes(bank.currency)) errors.push("Select an account currency.");
+  return errors;
+}
