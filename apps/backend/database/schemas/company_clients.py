@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from database.models.enums import (
     EmploymentStatus,
@@ -217,6 +217,29 @@ class RegistrationContactCheck(BaseModel):
 
 
 class CompanyClientRegistration(AssistedCompanyClientCreate):
+    consent_to_share_profile: StrictBool
+    consent_to_credit_checks: StrictBool
+    temporary_password: str | None = Field(default=None, repr=False, exclude=True)
+
+    @field_validator("consent_to_share_profile", "consent_to_credit_checks")
+    @classmethod
+    def require_explicit_consent(cls, value: bool) -> bool:
+        if not value:
+            raise ValueError("Borrower consent is required")
+        return value
+
+    @field_validator("temporary_password")
+    @classmethod
+    def check_temporary_password(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        # The local password hasher uses bcrypt. Never silently truncate.
+        if (value != value.strip() or len(value) < 10 or len(value.encode("utf-8")) > 72
+                or not any(c.isupper() for c in value) or not any(c.islower() for c in value)
+                or not any(c.isdecimal() for c in value) or chr(0) in value):
+            raise ValueError("Use 10 or more characters with uppercase, lowercase and a number, up to 72 bytes")
+        return value
+
     # Older callers infer the operation from the ID lookup.
     registration_intent: Literal["new", "link"] | None = None
     passport_number: str | None = Field(default=None, max_length=100, validate_default=True)

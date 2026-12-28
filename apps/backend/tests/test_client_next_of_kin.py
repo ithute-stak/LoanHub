@@ -13,6 +13,7 @@ from services import company_client_service as service
 
 
 BASE = dict(first_name="Example", last_name="Client", phone="50000000",
+            consent_to_share_profile=True, consent_to_credit_checks=True,
             gender="male", date_of_birth="1990-01-01", district="Maseru",
             employment_status="employed", national_id="012345678901")
 KIN = dict(name="  Example Contact ", relationship=" Sister ", phone="+266 5000-0001")

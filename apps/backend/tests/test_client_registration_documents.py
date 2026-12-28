@@ -16,6 +16,7 @@ from services import file_service
 
 
 BASE = dict(first_name="Sample", last_name="Borrower", phone="50000000",
+            consent_to_share_profile=True, consent_to_credit_checks=True,
             gender="male", date_of_birth="1990-01-01", district="Maseru",
             employment_status="employed", national_id="123456789012", passport_number="TEST123",
             next_of_kin=dict(name="Sample Contact", relationship="Sister", phone="50000001"))

@@ -63,7 +63,7 @@ def wizard(monkeypatch):
 @pytest.mark.parametrize("income,day", [(0, 20), (None, 20), (100, None)])
 def test_new_income_required_before_writes(wizard, status, income, day):
     db, context = wizard
-    payload = registration(temporary_password="synthetic-only", employment_status=status,
+    payload = registration(temporary_password="Synthetic-only42", employment_status=status,
                            monthly_income=income, income_day=day)
     with pytest.raises(HTTPException) as err:
         service.create_assisted_company_client(db, payload=payload, context=context)

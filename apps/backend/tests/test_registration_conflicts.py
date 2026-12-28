@@ -14,8 +14,9 @@ from services import company_client_service as service
 
 def payload(**changes):
     base = dict(first_name="Test", last_name="Example", phone="50000000", national_id="012345678901",
+                consent_to_share_profile=True, consent_to_credit_checks=True,
                 gender="female", date_of_birth="1990-01-01", district="Maseru", employment_status="student",
-                temporary_password="synthetic-only", registration_intent="new",
+                temporary_password="Synthetic-only42", registration_intent="new",
                 next_of_kin=dict(name="Test Contact", relationship="Sister", phone="50000001"))
     return CompanyClientRegistration(**{**base, **changes})
 

@@ -18,6 +18,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Request, Response, status
 from fastapi.responses import StreamingResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
 from services import register_snapshot, registration_id_scan as reader
 from pydantic import TypeAdapter, BaseModel, Field, ValidationError
 from sqlalchemy import func, or_
@@ -2293,7 +2295,22 @@ def registration_id_scan(
         reader.slots.release()
 
 
-@router.post("/register-with-documents", response_model=CompanyClientRead, status_code=201)
+class RegistrationRoute(APIRoute):
+    """Do not echo rejected inputs or the registration body in FastAPI errors."""
+
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def safe_handler(request: Request):
+            try:
+                return await handler(request)
+            except RequestValidationError:
+                raise HTTPException(422, "Check the registration details and borrower consents.") from None
+
+        return safe_handler
+
+
+
 async def register_with_documents(
     registration: str = Form(...),
     identity_type: str = Form("national_id"),
@@ -2349,7 +2366,6 @@ async def register_with_documents(
     return result
 
 
-@router.post("", response_model=CompanyClientRead, status_code=status.HTTP_201_CREATED)
 def open_company_client_account(
     payload: CompanyClientRegistration,
     db: Session = Depends(get_db),
@@ -2358,6 +2374,16 @@ def open_company_client_account(
     require_tenant_roles(context, LENDING_ROLES)
     account = create_assisted_company_client(db, payload=payload, context=context)
     return _client_read(account)
+
+
+router.add_api_route(
+    "/register-with-documents", register_with_documents, methods=["POST"],
+    response_model=CompanyClientRead, status_code=201, route_class_override=RegistrationRoute,
+)
+router.add_api_route(
+    "", open_company_client_account, methods=["POST"], response_model=CompanyClientRead,
+    status_code=status.HTTP_201_CREATED, route_class_override=RegistrationRoute,
+)
 
 
 @router.post(
