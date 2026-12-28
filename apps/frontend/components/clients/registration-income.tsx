@@ -11,9 +11,11 @@ type Payroll = {
 };
 type Budget = { disposable: string; estimate: string };
 
-export function RegistrationIncome({ file, government, commitment, employee, verify, applyGross }: {
+export function RegistrationIncome({ file, government, verified, checking, commitment, employee, verify, applyGross }: {
   file?: File;
   government: boolean;
+  verified: boolean;
+  checking: boolean;
   commitment: number;
   employee: string;
   verify: (number: string) => void;
@@ -64,13 +66,13 @@ export function RegistrationIncome({ file, government, commitment, employee, ver
         {([["Staff No.", pay.staff], ["Employee reference", pay.reference]] as const).map(([label, value]) =>
           <div key={label} className="flex flex-wrap items-center gap-2">
             {label} · {value || "Check original"}
-            {value && <Button type="button" size="sm" variant="outline" onClick={() => verify(value)}>Use and check in CDAS</Button>}
+            {value && <Button type="button" size="sm" variant="outline" disabled={checking} onClick={() => verify(value)}>Use and check in CDAS</Button>}
           </div>)}
         {employee && (pay.staff || pay.reference) && employee !== pay.staff && employee !== pay.reference &&
           <p role="alert">The entered employee number differs from the numbers read. Check the original before continuing.</p>}
         {pay.gross && pay.net ? <>
           <p>Gross M{pay.gross} · Deductions M{pay.deductions} · Take-home M{pay.net}</p>
-          <Button type="button" variant="outline" onClick={() => {
+          <Button type="button" variant="outline" disabled={!verified} onClick={() => {
             applyGross(Number(pay.gross));
             setInputs({ ...inputs, net: pay.net || "" });
             setBudget(undefined);
