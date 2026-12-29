@@ -55,6 +55,16 @@ function validAmount(value: number) {
   return Number.isFinite(value) && value >= 0 && value < 1e13 && Number(value.toFixed(2)) === value;
 }
 
+// Invalid amounts must not disappear into the tracker's zero fallback during preview.
+export function registrationTrackerError(debts: RegistrationDebt[]) {
+  for (const [index, debt] of debts.entries()) {
+    if (debt.status === "settled" || debt.status === "written_off") continue;
+    const field = !validAmount(debt.current_balance) ? "balance"
+      : !validAmount(debt.installment_amount) ? "instalment" : null;
+    if (field) return `Existing loan ${index + 1} — Enter a non-negative ${field} with up to 13 whole digits and two decimal places.`;
+  }
+}
+
 // Match normalized_monthly_debt_installment: six-decimal factors, then
 // round each obligation to the nearest cent (ties to even) before summing.
 const monthlyMillionths = {

@@ -2,7 +2,7 @@
 
 import {
   hasLetters, incomeIssues, needsRegularIncome, pastBirthDate, registrationDebtErrors,
-  registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
+  registrationPhoneKey, registrationTrackerError, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
 import { forgetSubmission, rememberSubmission } from "@/lib/registration-recovery";
 import { RegistrationRecoveryNotice } from "@/components/clients/registration-recovery-notice";
@@ -420,8 +420,10 @@ export default function CompanyClientsPage() {
       }
       changeAttachment(key, file);
     } finally {
-      documentRequest.current = null;
-      setCheckingDocument(false);
+      if (documentRequest.current === controller) {
+        documentRequest.current = null;
+        setCheckingDocument(false);
+      }
     }
   }
 
@@ -501,6 +503,13 @@ export default function CompanyClientsPage() {
     registrationAttempt.current = null;
     setRecovery(null);
     lookupRequest.current?.abort();
+    // A discarded draft must not block the next borrower while an old check settles.
+    contactRequest.current?.abort();
+    contactRequest.current = null;
+    setCheckingContacts(false);
+    documentRequest.current?.abort();
+    documentRequest.current = null;
+    setCheckingDocument(false);
     editingIdentity.current = null;
     setScanGeneration(value => value + 1);
     cdasVerificationSequence.current += 1;
@@ -1171,8 +1180,10 @@ export default function CompanyClientsPage() {
         if (!controller.signal.aborted) setClientStepErrors([{message: "Duplicate check unavailable. Try Continue again."}]);
         return;
       } finally {
-        contactRequest.current = null;
-        setCheckingContacts(false);
+        if (contactRequest.current === controller) {
+          contactRequest.current = null;
+          setCheckingContacts(false);
+        }
       }
     }
 
@@ -2194,6 +2205,7 @@ export default function CompanyClientsPage() {
                         setBudget={(inputs, summary) => setBudgetReview({context: budgetContext, inputs, summary})}
                         matched={matchedIncome} incomeWarning={incomeWarning}
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
+                        trackerError={existingBorrowerFound ? undefined : registrationTrackerError(clientForm.external_debts)}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
                         verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
                         employee={governmentEmployeeNumber} applyGross={existingBorrowerFound ? undefined : applyPayslipIncome}

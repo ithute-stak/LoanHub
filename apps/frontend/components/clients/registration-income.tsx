@@ -33,7 +33,7 @@ function budgetRequest(inputs: BudgetInputs, government: boolean, matched: Match
 }
 
 function budgetErrors(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
-                      commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
+                      commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean, trackerError?: string) {
   const errors: Partial<Record<keyof BudgetInputs | "tracked", string>> = {};
   // The API accepts twelve whole digits and two decimal places. Compare totals in cents.
   function cents(key: Exclude<keyof BudgetInputs, "dependants">) {
@@ -54,7 +54,8 @@ function budgetErrors(inputs: BudgetInputs, government: boolean, matched: Matche
   if (hasLoanHubPayments && !errors.loanhub && !internal) errors.loanhub = "Enter the monthly payment for open LoanHub loans.";
   const deducted = cents("payroll_debt");
   const tracked = Math.round(commitment * 100);
-  if (!Number.isSafeInteger(tracked) || tracked < 0 || tracked >= 1e14)
+  if (trackerError) errors.tracked = trackerError;
+  else if (!Number.isSafeInteger(tracked) || tracked < 0 || tracked >= 1e14)
     errors.tracked = "Check the tracked instalments in the external loan tracker.";
   if (!errors.payroll_debt) {
     if (government && matched && deducted > Math.round(Number(matched.deductions) * 100))
@@ -109,7 +110,7 @@ function incomeDiscrepancy(declared: number | null | undefined, matched?: Matche
 
 const emptyInputs: BudgetInputs = { net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" };
 
-export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments }: {
+export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments, trackerError }: {
   budget?: Budget;
   inputs?: BudgetInputs;
   setBudget: (inputs: BudgetInputs, value?: Budget) => void;
@@ -124,13 +125,14 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
   incomeWarning?: string | null;
   hasLoanHubPayments: boolean;
   missingInstalments: boolean;
+  trackerError?: string;
   applyGross?: (amount: number) => void;
 }) {
   const pending = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
-  const errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
+  const errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments, trackerError);
   const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments, errors);
   const [visited, setVisited] = useState<Partial<Record<keyof BudgetInputs, boolean>>>({});
 
@@ -197,8 +199,8 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
       {Number(matched.net) <= 0 && <p role="alert">No positive take-home pay available.</p>}
     </>}
     {(!government || matched) && <>
-      <p>Tracked external instalments of <strong>M{commitment.toFixed(2)}</strong> are included automatically.
-        Enter only additional payments below. Enter zero where none apply.</p>
+      {errors.tracked ? <p role="alert">{errors.tracked}</p> : <p>Tracked external instalments of <strong>M{commitment.toFixed(2)}</strong> are included automatically.
+        Enter only additional payments below. Enter zero where none apply.</p>}
       {missingInstalments && <p role="alert">Some balances have no monthly payment. Include their instalments under additional loans.</p>}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {([["net", "Take-home pay (M)"], ["living", "Living expenses (M)"], ["dependants", "Dependants"],
@@ -213,7 +215,6 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
             </label>)}
       </div>
       <p className="text-xs text-muted-foreground">Include payroll loans in the loan totals. Only enter the loan portion of payroll deductions in the last field. Exclude tax, pension and insurance.</p>
-      {errors.tracked && <p role="alert">{errors.tracked}</p>}
       <Button type="button" variant="outline" disabled={!requestBody || checking}
         onClick={() => void preview(false)}>Estimate monthly capacity</Button>
     </>}
@@ -228,7 +229,7 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
         <p>Remaining after that instalment M{budget.remaining}</p>
       </div>)}
     </div>
-    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs clear when you leave this step. The estimate stays in this registration for review.</p>
+    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs and estimates stay in this draft for review. Cancelling registration clears them.</p>
   </fieldset>;
 }
 

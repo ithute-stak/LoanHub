@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
+import * as validation from "../lib/registration-validation.ts";
 import { registrationFileError } from "../lib/registration-documents.ts";
 
 const pdf = () => new File(["%PDF-1.7\n%%EOF"], "sample.pdf", {type:"application/pdf"});
@@ -292,4 +293,28 @@ test("simulated payroll compares payments in cents and distinguishes the two lim
   assert.match(validateBudget(excess,true,matched,0.20,false,false).payroll_debt,/listed monthly/);
   assert.equal(requestBudget(excess,true,matched,0.20,false,false),null);
   assert.ok(requestBudget({...excess,net:"4000"},false,slip,0.21,false,false));
+});
+
+test("a malformed tracked instalment cannot silently count as zero in an estimate", () => {
+  const tracker = readFileSync(new URL("../components/clients/external-debt-registration-fields.tsx",import.meta.url),"utf8");
+  const code = tracker.slice(tracker.indexOf("const ACTIVE_STATUSES"),tracker.indexOf("function setDebtField"));
+  const total = runInNewContext(stripTypeScriptTypes(code.replaceAll("export function","function")) +
+    "\nmonthlyExternalDebtCommitment",validation);
+  const row = {status:"active",current_balance:300,installment_amount:120.01};
+  const inputs = {...amounts,debt:"0",payroll_debt:"0"};
+  for (const invalid of [{installment_amount:120.001},{installment_amount:1e13},{current_balance:-1}]) {
+    const debts = [row,{...row,...invalid}];
+    const issue = validation.registrationTrackerError(debts);
+    assert.match(issue,/Existing loan 2/);
+    for (const government of [true,false]) {
+      const args = [inputs,government,government ? matched : null,total(debts),false,false];
+      const errors = validateBudget(...args,issue);
+      assert.equal(errors.tracked,issue);
+      assert.equal(requestBudget(...args,errors),null);
+    }
+  }
+  const valid = [row,{...row,status:"settled",current_balance:0},{...row,installment_amount:0.02}];
+  assert.equal(validation.registrationTrackerError(valid),undefined);
+  assert.equal(requestBudget(inputs,false,null,total(valid),false,false).tracked,"120.03");
+  assert.match(page,/trackerError=\{existingBorrowerFound \? undefined : registrationTrackerError\(clientForm.external_debts\)\}/);
 });
