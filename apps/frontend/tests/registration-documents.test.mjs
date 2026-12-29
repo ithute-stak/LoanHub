@@ -221,3 +221,27 @@ test("show all binding policy limits and distinguish zero capacity from a positi
   assert.equal(explain({estimate:"100.00"}),"");
   assert.equal(explain({estimate:"0",limiting_factors:["unexpected"]}),"");
 });
+
+test("compare declared gross at cent precision without changing the payslip or the estimate",()=>{
+  const compare=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+    incomeSource.indexOf("function incomeDiscrepancy("),incomeSource.indexOf("export function RegistrationIncome(")))+"\nincomeDiscrepancy");
+  const slip=Object.freeze({...matched,gross:"5000.01",net:"4000.01"});
+  assert.match(compare(4000.01,slip),/matches take-home pay.*M5000\.01/);
+  assert.match(compare(5000,slip),/M0\.01 below/);
+  assert.match(compare(5000.02,slip),/M0\.01 above/);
+  for(const amount of [5000.01,null,undefined,NaN,0,-1,5000.001]) assert.equal(compare(amount,slip),null);
+  assert.equal(compare(5000,{...slip,gross:"unknown"}),null);
+  assert.equal(compare(5000,undefined),null);
+});
+
+test("only new borrowers with a current government match see the warning in entry and review",()=>{
+  const code=page.slice(page.indexOf("const matchedIncome ="),page.indexOf("const budgetContext ="));
+  const check=runInNewContext("(state)=>{with(state){"+stripTypeScriptTypes(code)+";return incomeWarning}}");
+  const state={cdasVerificationBlocked:false,payslipRequired:true,existingBorrowerFound:false,
+    cdasVerification:{income:matched},clientForm:{monthly_income:4000},incomeDiscrepancy:(amount,slip)=>slip && amount!==Number(slip.gross) ? "check" : null};
+  assert.equal(check(state),"check");
+  for(const changed of [{cdasVerificationBlocked:true},{payslipRequired:false},{existingBorrowerFound:true},
+    {cdasVerification:{}},{clientForm:{monthly_income:5000}}]) assert.equal(check({...state,...changed}),null);
+  assert.match(page,/incomeWarning=\{incomeWarning\}/);
+  assert.match(page,/!hideReviewValues && incomeWarning && <p/);
+});
