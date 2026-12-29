@@ -313,6 +313,8 @@ def test_budget_uses_company_policy_and_preserves_minimum(registration, monkeypa
     response = route.Response()
     result = route.registration_budget(budget, response, db, ctx)
     assert float(result["estimate"]) == 300
+    assert result["limiting_factors"] == ["minimum_remaining"]
+    assert result["payroll_debt"] == "0.00"
     assert float(result["disposable"]) == 1200
     assert "no-store" in response.headers["Cache-Control"]
     db.add.assert_not_called()
@@ -572,6 +574,8 @@ def test_payroll_birth_date_multipart_and_rejection(registration, monkeypatch):
                       loanhub="300", debt="100", payroll_debt="400")
         calculated = client.post("/company-clients/registration-budget", json=budget)
         assert calculated.status_code == 200 and calculated.json()["estimate"] == "500.00"
+        assert calculated.json()["limiting_factors"] == ["debt_ratio"]
+        assert calculated.json()["payroll_debt"] == "400.00"
         assert "no-store" in calculated.headers["cache-control"]
         assert verified.json()["proof"] not in calculated.text
         budget["payroll"].update(gross="5500.00", net="4000.00")
@@ -646,11 +650,20 @@ def test_matched_budget_is_read_only_and_counts_payroll_loans_once(registration,
 
     assert calculate() == dict(source="matched_payslip", disposable="1600.00", estimate="500.00",
                                allowances="300.00", monthly_commitments="1000.00", outside_payroll="600.00",
-                               minimum_remaining="900.00", remaining="1100.00")
+                               minimum_remaining="900.00", remaining="1100.00",
+                               limiting_factors=["debt_ratio"], payroll_debt="400.00")
     assert calculate(payroll_debt=0)["estimate"] == "300.00"
     assert calculate(tracked=1400)["estimate"] == "0.00"
     assert calculate(living=3000)["estimate"] == "0.00"
+    assert calculate(living=700)["limiting_factors"] == ["debt_ratio", "minimum_remaining"]
+    assert calculate(living=3000)["limiting_factors"] == ["minimum_remaining", "disposable_share"]
+    assert calculate(tracked=1400)["limiting_factors"] == ["debt_ratio", "minimum_remaining"]
+    policy.disposable_income_usage_percent = 20
+    assert calculate()["limiting_factors"] == ["disposable_share"]
+    policy.max_installment_income_percent = 10
+    assert calculate()["limiting_factors"] == ["instalment_share"]
     policy.min_verified_net_income = 3001
+    assert calculate()["limiting_factors"] == ["minimum_income"]
     assert calculate()["estimate"] == "0.00"
     for changes in [dict(net=9000), dict(payroll_debt=1001), dict(tracked=2000, payroll_debt=1501),
                     dict(payroll={**evidence, "gross": "4700", "net": "3200"}),
