@@ -9,7 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
-import { RegistrationIncome, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
+import { RegistrationIncome, budgetExplanation, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -2290,11 +2290,13 @@ export default function CompanyClientsPage() {
                             {hideReviewValues ? <p>Estimate hidden</p> : reviewedBudget ? <>
                               <ReviewItem label="Income source" value={reviewedBudget.source === "matched_payslip" ? "Matched payslip" : "Manually entered"} />
                               <ReviewItem label="All loan payments" value={formatMoney(Number(reviewedBudget.monthly_commitments))} />
+                              {reviewedBudget.payroll_debt != null && <ReviewItem label="Via payroll" value={formatMoney(Number(reviewedBudget.payroll_debt))} />}
                               <ReviewItem label="Outside payroll" value={formatMoney(Number(reviewedBudget.outside_payroll))} />
                               <ReviewItem label="Allowances and buffer" value={formatMoney(Number(reviewedBudget.allowances))} />
                               <ReviewItem label="Disposable income" value={formatMoney(Number(reviewedBudget.disposable))} />
                               <ReviewItem label="Required minimum" value={formatMoney(Number(reviewedBudget.minimum_remaining))} />
                               <ReviewItem label="Estimated limit" value={formatMoney(Number(reviewedBudget.estimate))} />
+                              {budgetExplanation(reviewedBudget) && <ReviewItem label="What sets the limit" value={budgetExplanation(reviewedBudget)} />}
                               <ReviewItem label="After instalment" value={formatMoney(Number(reviewedBudget.remaining))} />
                               <p className="text-xs text-muted-foreground">Indicative only. This estimate does not approve a loan or update the borrower’s profile.</p>
                             </> : <p className="text-sm text-muted-foreground">No current estimate. Use Step 3 to calculate monthly capacity.</p>}
