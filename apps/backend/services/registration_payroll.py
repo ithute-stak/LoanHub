@@ -38,17 +38,42 @@ def names(given, surname):
     return result
 
 
+def _cdas_calendar_date(text):
+    # A birthday is a calendar date. Keep the written day even with a UTC offset.
+    if re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+        r"(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)?",
+        text,
+    ):
+        return datetime.fromisoformat(text).date()
+    year_first = re.fullmatch(r"([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})", text)
+    if year_first:
+        return date(*(int(value) for value in year_first.group(1, 3, 4)))
+    year_last = re.fullmatch(r"([0-9]{1,2})([-/])([0-9]{1,2})\2([0-9]{4})", text)
+    if year_last:
+        first, second, year = map(int, year_last.group(1, 3, 4))
+        # Never use the applicant's date to choose between two interpretations.
+        if first > 12 or first == second:
+            return date(year, second, first)
+        if second > 12:
+            return date(year, first, second)
+    raise ValueError("Unrecognized or ambiguous CDAS date")
+
+
 def birth_date(value, source):
-    # Compare calendar dates without guessing day/month order or converting time zones.
-    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value.strip()):
-        try:
-            parsed = date.fromisoformat(value.strip())
-        except ValueError:
-            pass
+    text = value.strip() if isinstance(value, str) else ""
+    try:
+        if source == "CDAS":
+            parsed = _cdas_calendar_date(text)
+        elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+            parsed = date.fromisoformat(text)
         else:
-            if parsed < datetime.now(timezone(timedelta(hours=2))).date():
-                return parsed.isoformat()
-    raise HTTPException(422, f"{source} date of birth missing or invalid. Payslip not verified.")
+            raise ValueError
+        if date(1900, 1, 1) <= parsed < datetime.now(timezone(timedelta(hours=2))).date():
+            return parsed.isoformat()
+    except ValueError:
+        pass
+    raise HTTPException(422, f"{source} date of birth missing, invalid or ambiguous. Payslip not verified.")
 
 
 def inspect_documents(identity, payslip, national_id, employee_no):
