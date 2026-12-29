@@ -49,12 +49,44 @@ class Contracts(unittest.TestCase):
         for target in ("company_web", "borrower_web"):
             self.assertIn("--target lib/" + target + ".dart", build)
             self.assertIn("void main()", source("lib/" + target + ".dart"))
-        self.assertIn('<base href="/borrower/">', build)
+        self.assertIn("cp borrower-index.html web/index.html", build)
+        self.assertLess(build.index("--output build/borrower"), build.index("-m loanhub.web_build"))
+        self.assertLess(build.index("-m loanhub.web_build"), build.index("docker build"))
         route = source("loanhub/Caddyfile.example")
         self.assertIn("handle_path /borrower/*", route)
         self.assertIn("@api path /api/* /healthz", route)
         self.assertNotIn("header_down Location", route)
         self.assertIn("reverse_proxy company:8080", route)
+
+    def test_portal_pages_resolve_their_own_bootstrap(self):
+        from loanhub.web_build import check_entry, portal_page
+        template = source("web/index.html")
+        company = portal_page(template, "company")
+        borrower = portal_page(template, "borrower")
+        self.assertIn('<base href="/">', company)
+        self.assertIn('<base href="/borrower/">', borrower)
+        for html in (company, borrower):
+            self.assertIn("Batlokoa", html)
+            self.assertNotIn("wallet and payments", html)
+        for html in (company, borrower.replace('src="flutter', 'src="/flutter'),
+                     borrower.replace('src="flutter', 'src="https://other.invalid/flutter'),
+                     borrower.replace("</head>", '<base href="/"></head>')):
+            with self.assertRaises(ValueError):
+                check_entry(html, "borrower")
+
+    def test_missing_or_linked_bundles_block_packaging(self):
+        import tempfile
+        from loanhub.web_build import verify_bundles
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            with self.assertRaisesRegex(ValueError, "Missing or linked company"):
+                verify_bundles(build)
+            (build / "company").mkdir()
+            with self.assertRaisesRegex(ValueError, "Missing or empty company file index.html"):
+                verify_bundles(build)
+            (build / "company/index.html").symlink_to(ROOT / "web/index.html")
+            with self.assertRaisesRegex(ValueError, "Missing or linked company"):
+                verify_bundles(build)
 
     def test_review_stack_is_private(self):
         spec = yaml.safe_load(source("loanhub/compose.review.yaml"))
@@ -73,6 +105,9 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             copy = Path(work) / "lib"
             stage(Path(work))
+            from loanhub.web_build import check_entry
+            check_entry((Path(work) / "web/index.html").read_text(), "company")
+            check_entry((Path(work) / "borrower-index.html").read_text(), "borrower")
             gateway = Path(work) / "gateway/backend/app"
             for path in (Path(work) / "gateway").rglob("*.py"):
                 compile(path.read_bytes(), str(path), "exec")

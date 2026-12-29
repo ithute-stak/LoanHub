@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 from .verify_import import ROOT, verify
+from .web_build import portal_page
 
 
 def stage(work):
@@ -21,6 +22,10 @@ def stage(work):
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, dest)
+    index = work / "web/index.html"
+    template = index.read_text(encoding="utf-8")
+    index.write_text(portal_page(template, "company"), encoding="utf-8")
+    (work / "borrower-index.html").write_text(portal_page(template, "borrower"), encoding="utf-8")
     overlay = ROOT / "loanhub"
     (gateway / "loanhub").mkdir()
     for name in ("gateway.py", "budget.py"):

@@ -12,19 +12,11 @@ flutter analyze --no-pub --no-fatal-infos
 flutter test --no-pub
 flutter build web --release --no-pub --no-web-resources-cdn --target lib/company_web.dart \
   --dart-define=STAFF_LENDING_ENABLED=true --output build/company
-# Upstream web/index.html uses a literal base, not Flutter's template variable.
-python3 - <<'PY'
-from pathlib import Path
-index = Path("web/index.html")
-html = index.read_text()
-if html.count('<base href="/">') != 1:
-    raise SystemExit("Unexpected web template")
-index.write_text(html.replace('<base href="/">', '<base href="/borrower/">'))
-PY
+cp borrower-index.html web/index.html
 flutter build web --release --no-pub --no-web-resources-cdn --target lib/borrower_web.dart --output build/borrower
 cd - >/dev/null
+python3 -B -m loanhub.web_build "$work/build"
 for app in company borrower; do
-  test -s "$work/build/$app/main.dart.js"
   mkdir -p "$work/$app/build" "$work/$app/deploy"
   cp "$work/Dockerfile.web" "$work/$app/"
   cp "$work/deploy/nginx.conf" "$work/$app/deploy/"
