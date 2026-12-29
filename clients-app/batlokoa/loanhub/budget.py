@@ -1,6 +1,7 @@
 """Read-only registration preview. Only LoanHub computes capacity and validates payroll."""
 from decimal import Decimal
 from secrets import compare_digest
+from time import time
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -82,6 +83,11 @@ def estimate(cfg, company, cookie, csrf, body, transport):
     if (body.payroll is None) == (body.net is None):
         return reply(422)
     net = body.payroll.net if body.payroll else body.net
+    # Check the public receipt deadline and exact reconciliation locally.
+    # Only LoanHub can authenticate the receipt and income signature.
+    if body.payroll and (int(body.payroll.receipt.split(".")[0]) <= time() or
+            Decimal(body.payroll.gross) != Decimal(body.payroll.net) + Decimal(body.payroll.deductions)):
+        return reply(422)
     payments = sum(map(Decimal, (body.tracked, body.debt, body.loanhub)))
     deducted = Decimal(body.payroll_debt)
     if (Decimal(net) <= 0 or deducted > payments or
@@ -114,6 +120,9 @@ def estimate(cfg, company, cookie, csrf, body, transport):
         if (not current or not compare_digest(current.csrf_token, csrf)
                 or not compare_digest(current.access_token, record.access_token)):
             return reply(401)
+        # A matched payslip may expire while the estimate is in flight.
+        if body.payroll and int(body.payroll.receipt.split(".")[0]) <= time():
+            return reply(422)
         return reply(200, summary.model_dump())
     except (ValueError, httpx.HTTPError):
         return reply(502)

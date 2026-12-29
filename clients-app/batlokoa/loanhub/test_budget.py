@@ -2,6 +2,7 @@
 import json
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -70,15 +71,38 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post(PATH, json=self.body)).status_code, 403)
         self.assertFalse(self.requests)
 
-    async def test_synthetic_payroll(self):
+    def synthetic_payroll(self):
         self.body.pop("net")
         self.body["payroll"] = dict(gross="3000", net="2500", deductions="500",
-                                    signature="a"*64, receipt="1234567890."+"b"*64)
+                                    signature="a"*64, receipt="2000000000."+"b"*64)
         self.result["source"] = "matched_payslip"
-        response = await self.client.post(PATH, json=self.body)
+
+    async def test_synthetic_payroll(self):
+        self.synthetic_payroll()
+        with patch("loanhub.budget.time", return_value=1999999999):
+            response = await self.client.post(PATH, json=self.body)
         self.assertEqual(response.status_code, 200)
         self.assertNotIn("receipt", response.text)
         self.assertNotIn("net", self.requests[0])
+
+    async def test_expired_or_unbalanced_payroll_never_reaches_loanhub(self):
+        self.synthetic_payroll()
+        with patch("loanhub.budget.time", return_value=2000000000):
+            response = await self.client.post(PATH, json=self.body)
+            self.assertEqual(response.status_code, 422)
+        self.body["payroll"]["gross"] = "3000.01"
+        with patch("loanhub.budget.time", return_value=1999999999):
+            response = await self.client.post(PATH, json=self.body)
+            self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.requests)
+
+    async def test_payroll_expiring_during_estimate_is_not_forwarded(self):
+        self.synthetic_payroll()
+        with patch("loanhub.budget.time", side_effect=[1999999999, 2000000000]):
+            response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(response.status_code, 422)
+        self.assertNotIn("estimate", response.json())
 
     async def test_no_unexpected_upstream_fields(self):
         self.result["private"] = "do-not-forward"
