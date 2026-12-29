@@ -110,13 +110,14 @@ function incomeDiscrepancy(declared: number | null | undefined, matched?: Matche
 
 const emptyInputs: BudgetInputs = { net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" };
 
-export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments, trackerError }: {
+export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, payrollExpiresAt, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments, trackerError }: {
   budget?: Budget;
   inputs?: BudgetInputs;
   setBudget: (inputs: BudgetInputs, value?: Budget) => void;
   file?: File;
   government: boolean;
   verified: boolean;
+  payrollExpiresAt?: number;
   checking: boolean;
   commitment: number;
   employee: string;
@@ -140,6 +141,15 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
 
   async function preview(scan: boolean) {
     if (pending.current || (!scan && !requestBody)) return;
+    // A sleeping tab can delay the parent's expiry timer. Check the clock
+    // at both ends of the read-only request, not just on registration review.
+    const payrollCurrent = () => !government || (payrollExpiresAt !== undefined && payrollExpiresAt > Date.now());
+    const expiredMessage = "CDAS confirmation expired. Verify the payslip again.";
+    if (!scan && !payrollCurrent()) {
+      setBudget(inputs);
+      setError(expiredMessage);
+      return;
+    }
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
@@ -154,7 +164,10 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
         if (!request.signal.aborted) setPay(data);
       } else {
         const { data } = await api.post<Budget>("/company-clients/registration-budget", requestBody, config);
-        if (!request.signal.aborted) setBudget(inputs, reviewSummary(data));
+        if (!request.signal.aborted) {
+          if (payrollCurrent()) setBudget(inputs, reviewSummary(data));
+          else setError(expiredMessage);
+        }
       }
     } catch {
       if (!request.signal.aborted) setError(scan

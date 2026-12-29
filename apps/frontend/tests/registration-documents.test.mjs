@@ -341,3 +341,77 @@ test("a malformed tracked instalment cannot silently count as zero in an estimat
   assert.equal(requestBudget(inputs,false,null,total(valid),false,false).tracked,"120.03");
   assert.match(page,/trackerError=\{existingBorrowerFound \? undefined : registrationTrackerError\(clientForm.external_debts\)\}/);
 });
+
+// Execute the actual preview handler with a controlled clock and no network.
+// A delayed browser timeout must not let a stale match produce an estimate.
+function budgetPreview(government = true) {
+  let now = 999;
+  let calls = 0;
+  let resolve;
+  const state = {
+    government, payrollExpiresAt: 1000, Date: {now: () => now}, AbortController,
+    inputs: amounts, requestBody: requestBudget(amounts, government, matched, 0, true, false),
+    pending: {current: null}, reviewSummary: data => data,
+    setBusy: value => state.busy = value, setError: value => state.error = value,
+    setBudget: (inputs, summary) => state.summary = summary,
+    api: {post: (url, data, config) => {
+      assert.equal(url, "/company-clients/registration-budget");
+      assert.ok(config.signal);
+      calls++;
+      return new Promise(done => { resolve = done; });
+    }},
+    complete: () => resolve({data: {estimate:"500.00"}}),
+    expire: () => { now = 1000; },
+    calls: () => calls,
+  };
+  const code = incomeSource.slice(incomeSource.indexOf("async function preview(scan:"), incomeSource.indexOf("  return <fieldset"));
+  return Object.assign(state, runInNewContext(stripTypeScriptTypes(code) + "\n({preview})", state));
+}
+
+test("an expired or missing CDAS expiry cannot request a new estimate before the browser timer runs", async () => {
+  for (const expiresAt of [1000, undefined]) {
+    const state = budgetPreview();
+    state.payrollExpiresAt = expiresAt;
+    state.summary = {estimate:"200.00"};
+    state.expire();
+    const pending = state.preview(false);
+    // A mistakenly allowed mocked request must finish so the assertion fails
+    // deterministically rather than waiting forever.
+    if (state.calls()) state.complete();
+    await pending;
+    assert.equal(state.calls(), 0);
+    assert.equal(state.summary, undefined);
+    assert.match(state.error, /expired/i);
+  }
+});
+
+test("a matched estimate arriving before expiry is available for review", async () => {
+  const state = budgetPreview();
+  const pending = state.preview(false);
+  assert.equal(state.calls(), 1);
+  state.complete();
+  await pending;
+  assert.equal(state.summary.estimate, "500.00");
+  assert.equal(state.error, "");
+  assert.equal(state.busy, false);
+});
+
+test("an estimate arriving at CDAS expiry is discarded, without restricting manual income", async () => {
+  for (const government of [true, false]) {
+    const state = budgetPreview(government);
+    const pending = state.preview(false);
+    assert.equal(state.calls(), 1);
+    state.expire();
+    state.complete();
+    await pending;
+    if (government) {
+      assert.equal(state.summary, undefined);
+      assert.match(state.error, /expired/i);
+    } else {
+      assert.equal(state.summary.estimate, "500.00");
+      assert.equal(state.error, "");
+    }
+    assert.equal(state.busy, false);
+  }
+  assert.match(page, /payrollExpiresAt=\{cdasVerification\.expiresAt\}/);
+});

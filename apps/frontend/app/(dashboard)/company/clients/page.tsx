@@ -2209,7 +2209,7 @@ export default function CompanyClientsPage() {
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
                         trackerError={existingBorrowerFound ? undefined : registrationTrackerError(clientForm.external_debts)}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
-                        verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
+                        verified={!cdasVerificationBlocked} payrollExpiresAt={cdasVerification.expiresAt} checking={cdasVerification.status === "checking"}
                         employee={governmentEmployeeNumber} applyGross={existingBorrowerFound ? undefined : applyPayslipIncome}
                         verify={applyPayslipEmployee} />}
                     </fieldset>
