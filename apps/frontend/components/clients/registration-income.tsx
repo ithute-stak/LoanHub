@@ -12,7 +12,7 @@ type Payroll = {
 export type MatchedIncome = {
   gross: string; deductions: string; net: string; receipt: string; signature: string;
 };
-type Budget = {
+export type Budget = {
   disposable: string; estimate: string; monthly_commitments: string; outside_payroll: string;
   allowances: string; minimum_remaining: string; remaining: string; source: "manual" | "matched_payslip";
 };
@@ -32,7 +32,17 @@ function budgetRequest(inputs: Inputs, government: boolean, matched: MatchedInco
   };
 }
 
-export function RegistrationIncome({ file, government, verified, checking, commitment, employee, verify, applyGross, matched, hasLoanHubPayments, missingInstalments }: {
+// Retain only the calculated amounts and source for the current registration.
+function reviewSummary(data: Budget): Budget {
+  const { source, disposable, estimate, monthly_commitments, outside_payroll, allowances,
+    minimum_remaining, remaining } = data;
+  return { source, disposable, estimate, monthly_commitments, outside_payroll, allowances,
+    minimum_remaining, remaining };
+}
+
+export function RegistrationIncome({ budget, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, hasLoanHubPayments, missingInstalments }: {
+  budget?: Budget;
+  setBudget: (value?: Budget) => void;
   file?: File;
   government: boolean;
   verified: boolean;
@@ -49,7 +59,6 @@ export function RegistrationIncome({ file, government, verified, checking, commi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
-  const [budget, setBudget] = useState<Budget>();
   const [inputs, setInputs] = useState<Inputs>({ net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" });
   const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
   const overlap = Number(inputs.payroll_debt);
@@ -74,7 +83,7 @@ export function RegistrationIncome({ file, government, verified, checking, commi
         if (!request.signal.aborted) setPay(data);
       } else {
         const { data } = await api.post<Budget>("/company-clients/registration-budget", requestBody, config);
-        if (!request.signal.aborted) setBudget(data);
+        if (!request.signal.aborted) setBudget(reviewSummary(data));
       }
     } catch {
       if (!request.signal.aborted) setError(scan
@@ -145,6 +154,6 @@ export function RegistrationIncome({ file, government, verified, checking, commi
         <p>Remaining after that instalment M{budget.remaining}</p>
       </div>)}
     </div>
-    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Budget inputs clear when you leave this step.</p>
+    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs clear when you leave this step. The estimate stays in this registration for review.</p>
   </fieldset>;
 }
