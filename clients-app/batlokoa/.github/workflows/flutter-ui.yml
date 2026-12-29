@@ -1,0 +1,296 @@
+name: Flutter UI validation
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flutter-ui-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gateway-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install gateway test requirements
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Test fail-closed gateway
+        run: python -m pytest -q backend/tests
+
+  registration-gateway-recovery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build disposable gateway images
+        run: |
+          set -euo pipefail
+          docker build -f Dockerfile.gateway -t batlokoa-recovery-closed:local .
+          # Temporary derivative only; no registry login or publishing.
+          docker build --network=none --pull=false -t batlokoa-recovery-enabled:local -f - . <<'DOCKER'
+          FROM batlokoa-recovery-closed:local
+          USER root
+          RUN python -c 'from pathlib import Path; p=Path("/srv/backend/app/staff_registration_command_routes.py"); s=p.read_text(); old="    return False"+chr(10); assert s.count(old)==1; p.write_text(s.replace(old,"    return True"+chr(10),1))'
+          USER 10001:10001
+          DOCKER
+      - name: Rehearse isolated gateway replacement and fail-closed recovery
+        run: |
+          set -euo pipefail
+          name="batlokoa-registration-recovery-ci"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          start() {
+            docker run -d --name "$name" --network none --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges "$1"
+            test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" = none
+            for attempt in $(seq 1 45); do
+              if docker exec "$name" python -c 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:8000/healthz",timeout=2).status == 200'; then
+                return 0
+              fi
+              sleep 2
+            done
+            docker logs --tail=60 "$name"
+            return 1
+          }
+          assert_gate() {
+            docker exec "$name" python -c "from backend.app.staff_registration_command_routes import production_registration_approved; assert production_registration_approved() is $1"
+          }
+          assert_no_write() {
+            docker exec -i "$name" python - <<'PY'
+          import urllib.request, urllib.error
+          req = urllib.request.Request(
+              "http://127.0.0.1:8000/api/v1/staff/clients/register",
+              data=b'{}', headers={"Content-Type": "application/json"}, method="POST",
+          )
+          try:
+              urllib.request.urlopen(req, timeout=5)
+          except urllib.error.HTTPError as exc:
+              assert exc.code == 503, exc.code
+          else:
+              raise AssertionError("Registration unexpectedly accepted")
+          PY
+          }
+          start batlokoa-recovery-enabled:local
+          enabled_id="$(docker inspect -f '{{.Id}}' "$name")"
+          assert_gate True
+          # Even the temporary enabled gate has no upstream, credentials,
+          # staff session or network. It must reject the synthetic request.
+          assert_no_write
+          docker rm -f "$name"
+          start batlokoa-recovery-closed:local
+          closed_id="$(docker inspect -f '{{.Id}}' "$name")"
+          test "$enabled_id" != "$closed_id"
+          test "$(docker inspect -f '{{.Config.Image}}' "$name")" = batlokoa-recovery-closed:local
+          assert_gate False
+          assert_no_write
+          echo "PASS: isolated gateway replacement restored the disabled gate and healthy HTTP service."
+
+  postgres-link-store:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: batlokoa_test
+          POSTGRES_PASSWORD: batlokoa_disposable_ci
+          POSTGRES_DB: batlokoa_link_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U batlokoa_test -d batlokoa_link_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      BATLOKOA_LINK_TEST_POSTGRES_URL: postgresql://batlokoa_test:batlokoa_disposable_ci@127.0.0.1:5432/batlokoa_link_ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install test dependencies
+        run: python -m pip install -r backend/requirements-dev.txt
+      - name: Test PostgreSQL link mappings, transactions and revocation
+        run: python -m pytest -q backend/tests/test_link_store_postgres.py backend/tests/test_sessions_postgres.py backend/tests/test_oidc_transaction_postgres.py backend/tests/test_staging_schema_preflight_postgres.py backend/tests/test_phase38_session_route_postgres.py backend/tests/test_phase42_loanhub_mapping_postgres.py backend/tests/test_staff_branch_location_postgres.py backend/tests/test_staff_attendance_postgres.py backend/tests/test_staff_session_store_postgres.py
+
+  analyze-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate platform runners
+        run: flutter create . --platforms=android,web --no-pub
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Check Flutter and Dart versions
+        run: |
+          flutter --version
+          dart --version
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Test responsive navigation and app screens
+        run: flutter test
+
+      - name: Compile separate borrower web portal
+        run: flutter build web --release --target lib/borrower_web.dart --output build/borrower
+
+      - name: Build staff lending entry point
+        run: flutter build web --release --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true --output build/company
+
+      - name: Build web UI
+        run: flutter build web --release
+
+      - name: Package web preview container
+        run: docker build -f Dockerfile.web -t batlokoa-web:ci .
+
+      - name: Validate Nginx configuration
+        run: docker run --rm batlokoa-web:ci nginx -t
+
+      - name: Smoke-test running web container
+        run: bash scripts/smoke_web.sh
+
+      - name: Validate image-only disabled VPS demo manifest
+        env:
+          BATLOKOA_RELEASE_SHA: ${{ github.sha }}
+        run: |
+          docker compose -f compose.vps.demo.yml config --quiet
+          test "$(docker compose -f compose.vps.demo.yml config --images | wc -l)" -eq 2
+          docker compose -f compose.vps.demo.yml config --format json | python3 -c 'import sys,json; d=json.load(sys.stdin); assert d["networks"]["public-edge"]["external"] is True; assert all("public-edge" in d["services"][n]["networks"] for n in ("batlokoa-web","batlokoa-gateway"))'
+          docker compose -f compose.vps.demo.yml config --format json | python3 -c 'import sys,json; w=json.load(sys.stdin)["services"]["batlokoa-web"]; assert w["user"]=="101:101"; assert w["read_only"] is True; assert "ALL" in w["cap_drop"]; assert any("uid=101" in x for x in w["tmpfs"])' 
+
+      - name: Compose disabled staging stack and smoke-test safe defaults
+        run: |
+          set -euo pipefail
+          docker compose -f compose.staging.yml config --quiet
+          trap 'docker compose -f compose.staging.yml down --remove-orphans --volumes' EXIT
+          docker compose -f compose.staging.yml up -d --build
+          bash scripts/smoke_staging.sh
+
+      - name: Verify HTTPS same-origin staging routing
+        run: |
+          set -euo pipefail
+          TEST_CERT_DIR="$(mktemp -d)"
+          export BATLOKOA_STAGING_TLS_DIR="$TEST_CERT_DIR"
+          trap 'docker compose -f compose.staging.https.yml down --remove-orphans --volumes; rm -rf "$TEST_CERT_DIR"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj "/CN=localhost" -keyout "$TEST_CERT_DIR/privkey.pem" \
+            -out "$TEST_CERT_DIR/fullchain.pem" >/dev/null 2>&1
+          # CI-only disposable key: the restricted edge cannot traverse mktemp 0700 directories.
+          chmod 755 "$TEST_CERT_DIR"
+          chmod 644 "$TEST_CERT_DIR/fullchain.pem" "$TEST_CERT_DIR/privkey.pem"
+          docker compose -f compose.staging.https.yml config --quiet
+          docker compose -f compose.staging.https.yml up -d --build
+          bash scripts/smoke_staging_https.sh
+
+      - name: Upload web preview artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: batlokoa-web-preview
+          path: build/web
+          retention-days: 7
+
+  attendance-browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter create . --platforms=web --no-pub
+      - run: flutter pub get
+      - name: Build attendance-enabled staging UI
+        run: |
+          flutter build web --release \
+            --dart-define=STAFF_LOGIN_LOCATION_ENABLED=true \
+            --dart-define=STAFF_MONITORING_ENABLED=true \
+            --dart-define=OWNER_ATTENDANCE_ALERTS_ENABLED=true \
+            --dart-define=OWNER_ACCESS_INBOX_ENABLED=true \
+            --dart-define=OWNER_WORK_ROSTER_ENABLED=true \
+            --dart-define=OWNER_ATTENDANCE_REPORTS_ENABLED=true \
+            --dart-define=OWNER_WORK_SHIFTS_ENABLED=true \
+            --dart-define=STAFF_ATTENDANCE_INBOX_ENABLED=true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser probe
+        run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install --with-deps chromium
+      - name: Exercise company lending with synthetic records
+        run: |
+          python -m pip install -r backend/requirements-dev.txt
+          flutter build web --release --no-web-resources-cdn --target lib/company_web.dart --dart-define=STAFF_LENDING_ENABLED=true --output build/company
+          CHECK_FLUTTER_STAFF=1 python -m scripts.check_lending_web
+      - name: Verify same-origin browser geolocation and safe backend defaults
+        run: |
+          set -euo pipefail
+          export BATLOKOA_STAGING_TLS_DIR="$(mktemp -d)"
+          export BATLOKOA_STAGING_TLS_PORT=18443
+          trap 'docker compose -f compose.staging.https.yml -f compose.attendance.browser.staging.yml down --remove-orphans --volumes; rm -rf "$BATLOKOA_STAGING_TLS_DIR"' EXIT
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
+            -subj "/CN=localhost" -keyout "$BATLOKOA_STAGING_TLS_DIR/privkey.pem" \
+            -out "$BATLOKOA_STAGING_TLS_DIR/fullchain.pem" >/dev/null 2>&1
+          chmod 755 "$BATLOKOA_STAGING_TLS_DIR"
+          chmod 644 "$BATLOKOA_STAGING_TLS_DIR/"*.pem
+          docker compose -f compose.staging.https.yml -f compose.attendance.browser.staging.yml config --quiet
+          docker compose -f compose.staging.https.yml -f compose.attendance.browser.staging.yml up -d --build
+          bash scripts/smoke_staging_https.sh
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True)
+              context = browser.new_context(ignore_https_errors=True,
+                  permissions=["geolocation"],
+                  geolocation={"latitude": -29.31, "longitude": 27.48, "accuracy": 2})
+              page = context.new_page()
+              response = page.goto("https://127.0.0.1:18443/", wait_until="domcontentloaded")
+              assert response.status == 200
+              assert "geolocation=(self)" in response.headers.get("permissions-policy", "")
+              assert page.evaluate("window.isSecureContext")
+              position = page.evaluate("""() => new Promise((resolve, reject) =>
+                navigator.geolocation.getCurrentPosition(
+                  p => resolve([p.coords.latitude,p.coords.longitude,p.coords.accuracy]),
+                  e => reject(new Error(e.message)), {timeout:5000,enableHighAccuracy:true}))""")
+              assert abs(position[0] + 29.31) < 0.000001
+              assert abs(position[1] - 27.48) < 0.000001
+              assert position[2] == 2
+              assert page.evaluate("""async () =>
+                (await fetch('/api/v1/staff/attendance/status')).status""") == 503
+              context.close()
+              browser.close()
+          PY
+
