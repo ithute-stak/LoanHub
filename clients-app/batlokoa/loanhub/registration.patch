@@ -1,0 +1,37 @@
+--- a/lib/staff_client_registration_screen.dart
++++ b/lib/staff_client_registration_screen.dart
+@@ -2,6 +2,7 @@
+ import 'dart:math';
+ import 'package:flutter/material.dart';
+ import 'staff_gateway.dart';
++import 'budget_preview.dart';
+ import 'staff_client_registration_payload.dart';
+ import 'batlokoa_design.dart';
+ import 'bfs_responsive.dart';
+@@ -896,6 +897,26 @@
+           _field('Monthly income', _income, validate: _validateIncome,
+               type: const TextInputType.numberWithOptions(decimal: true)),
+           _extraField('salary_date', 'Salary date'),
++          if (widget.gateway is SameOriginStaffGateway && _identityChecked &&
++              !_possibleExistingIdentity && _checkedBranch == _branch && _branch != null &&
++              _checkedNationalId == _nationalId.text.trim() &&
++              (_choice['employment_status'] != 'employed' ||
++               const {'private', 'ngo', 'other'}.contains(_choice['employment_type'])))
++            OutlinedButton.icon(
++              icon: const Icon(Icons.calculate_outlined),
++              label: const Text('Estimate monthly affordability'),
++              onPressed: () => showDialog<void>(
++                context: context,
++                builder: (_) => BudgetPreview(
++                  gateway: widget.gateway as SameOriginStaffGateway,
++                  branch: _branch!,
++                  hasLoans: _hasExistingLoans,
++                  instalments: _hasExistingLoans
++                      ? _externalDebt.map((row) => row['installment_amount']!.text).toList()
++                      : const <String>[],
++                ),
++              ),
++            ),
+           const SizedBox(height: 15),
+           CheckboxListTile(
+             key: const Key('register-existing-loans'),

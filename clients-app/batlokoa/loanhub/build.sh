@@ -7,6 +7,9 @@ test -d "${BATLOKOA_WHEELS:?Supply a reviewed local Python wheel directory}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cp -R lib assets test web pubspec.yaml analysis_options.yaml "$work/"
+cp loanhub/budget_preview.dart "$work/lib/"
+cp loanhub/budget_preview_test.dart "$work/test/"
+(cd "$work" && git apply -) < loanhub/registration.patch
 cd "$work"
 flutter pub get --offline
 flutter analyze --no-pub --no-fatal-infos

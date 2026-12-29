@@ -62,3 +62,23 @@ class Contracts(unittest.TestCase):
             self.assertEqual(service["pull_policy"], "never")
             self.assertNotIn("ports", service)
             self.assertNotIn("volumes", service)
+
+    def test_overlay_in_temporary_workspace(self):
+        import shutil
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            copy = Path(work) / "lib"
+            shutil.copytree(ROOT / "lib", copy)
+            shutil.copy(ROOT / "loanhub/budget_preview.dart", copy)
+            subprocess.run(["git", "apply", "-"], cwd=work, check=True, text=True,
+                           input=source("loanhub/registration.patch"))
+            page = (copy / "staff_client_registration_screen.dart").read_text()
+            self.assertIn("!_possibleExistingIdentity", page)
+            self.assertIn("_checkedBranch == _branch", page)
+            self.assertIn("const {'private', 'ngo', 'other'}", page)
+            self.assertEqual(page.count("builder: (_) => BudgetPreview("), 1)
+            overlay = (copy / "budget_preview.dart").read_text()
+            self.assertIn("/api/v1/staff/clients/registration-budget", overlay)
+            self.assertNotIn("/clients/register", overlay)
+            self.assertNotIn("company_id", overlay)
