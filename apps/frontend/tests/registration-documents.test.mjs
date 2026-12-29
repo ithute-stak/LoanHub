@@ -133,6 +133,24 @@ test("manual payroll corrections survive replacement and need fresh verification
   assert.equal(w.info,undefined);
 });
 
+test("existing borrower employee correction survives a payslip change but requires fresh CDAS proof",async()=>{
+  const edit=page.split("value={governmentEmployeeNumber} onChange={event => {")[1].split("}} />")[0];
+  for (const action of ["remove","replace"]) {
+    const w=payrollDraft();
+    w.fromPayslip.current.income=false;
+    runInNewContext(stripTypeScriptTypes(edit),{...w,event:{target:{value:"0000987"}}});
+    assert.equal(w.verified,null);
+    assert.equal(w.clientForm.cdas_employee_number,"0000987");
+    w.verifyPayroll("0000987");
+    if (action==="replace") await w.selectAttachment("payslip",jpg(),"Payslip");
+    else w.changeAttachment("payslip");
+    assert.equal(w.clientForm.cdas_employee_number,"0000987");
+    assert.equal(w.verified,null);
+    assert.equal(w.clientForm.consent_to_credit_checks,false);
+    assert.equal(w.clientForm.consent_to_share_profile,false);
+  }
+});
+
 test("manual income and copied employee number have independent sources",()=>{
   const w=payrollDraft();
   w.editMonthlyIncome(6000);

@@ -2184,6 +2184,7 @@ export default function CompanyClientsPage() {
                       {clientStep === 2 && payslipRequired && <div className="space-y-2">
                         {existingBorrowerFound && <Field label="Employee number for payslip verification" required>
                           <Input value={governmentEmployeeNumber} onChange={event => {
+                            fromPayslip.current.employee = false;
                             invalidateCdasVerification();
                             updateClient("cdas_employee_number", event.target.value);
                           }} />
