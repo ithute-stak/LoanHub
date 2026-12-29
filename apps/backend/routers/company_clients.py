@@ -2540,7 +2540,22 @@ def registration_budget(
     if net < (policy.min_verified_net_income or 0):
         ceiling = Decimal("0")
     estimate = max(Decimal("0"), ceiling).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    # Describe the existing result at the same precision used for the displayed limit.
+    # DTI includes payroll loans, whereas the cash-flow assessment excludes those payments.
+    limits = assessment["limits"]
+    caps = {
+        "debt_ratio": min(dti_room, Decimal(limits["dti_limit"])),
+        "minimum_remaining": disposable - minimum,
+        "disposable_share": Decimal(limits["disposable_income_limit"]),
+        "instalment_share": Decimal(limits["installment_income_limit"]),
+    }
+    if net < (policy.min_verified_net_income or 0):
+        factors = ["minimum_income"]
+    else:
+        factors = [key for key, cap in caps.items()
+                   if max(Decimal("0"), cap).quantize(Decimal("0.01"), rounding=ROUND_DOWN) == estimate]
     return {"disposable": f"{disposable:.2f}", "estimate": str(estimate),
+            "payroll_debt": f"{payload.payroll_debt:.2f}", "limiting_factors": factors,
             "source": "matched_payslip" if payload.payroll else "manual",
             "monthly_commitments": f"{commitments:.2f}", "outside_payroll": f"{outside:.2f}",
             "allowances": f"{net - payload.living - outside - disposable:.2f}",

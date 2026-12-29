@@ -186,7 +186,7 @@ test("review keeps only calculated amounts and source, including a zero limit",(
   const sanitize=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
     incomeSource.indexOf("function reviewSummary("),incomeSource.indexOf("export function RegistrationIncome(")))+"\nreviewSummary");
   const summary={source:"matched_payslip",estimate:"0.00",disposable:"100.00",monthly_commitments:"600.00",
-    outside_payroll:"200.00",allowances:"300.00",minimum_remaining:"900.00",remaining:"100.00"};
+    payroll_debt:"400.00",limiting_factors:["minimum_remaining"],outside_payroll:"200.00",allowances:"300.00",minimum_remaining:"900.00",remaining:"100.00"};
   assert.deepEqual({...sanitize({...summary,receipt:"private",signature:"private",employee:"private",net:"private"})},summary);
 });
 
@@ -209,4 +209,15 @@ test("Step 6 keeps the estimate across navigation but rejects stale and late res
     assert.equal(render({...state,...changed}).reviewedBudget,undefined);
     assert.equal(render(state).reviewedBudget,undefined);
   }
+});
+
+test("show all binding policy limits and distinguish zero capacity from a positive cap",()=>{
+  const explain=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+    incomeSource.indexOf("function budgetExplanation("),incomeSource.indexOf("export function RegistrationIncome(")))+"\nbudgetExplanation");
+  const budget={estimate:"500.00",limiting_factors:["debt_ratio","minimum_remaining"]};
+  assert.match(explain(budget),/already deducted.*required minimum/);
+  assert.match(explain({...budget,estimate:"0.00"}),/no room.*No extra payment/);
+  assert.match(explain({estimate:"0.00",limiting_factors:["minimum_income"]}),/below/);
+  assert.equal(explain({estimate:"100.00"}),"");
+  assert.equal(explain({estimate:"0",limiting_factors:["unexpected"]}),"");
 });

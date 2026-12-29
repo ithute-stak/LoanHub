@@ -13,6 +13,8 @@ export type MatchedIncome = {
   gross: string; deductions: string; net: string; receipt: string; signature: string;
 };
 export type Budget = {
+  payroll_debt?: string;
+  limiting_factors?: string[];
   disposable: string; estimate: string; monthly_commitments: string; outside_payroll: string;
   allowances: string; minimum_remaining: string; remaining: string; source: "manual" | "matched_payslip";
 };
@@ -35,9 +37,30 @@ function budgetRequest(inputs: Inputs, government: boolean, matched: MatchedInco
 // Retain only the calculated amounts and source for the current registration.
 function reviewSummary(data: Budget): Budget {
   const { source, disposable, estimate, monthly_commitments, outside_payroll, allowances,
-    minimum_remaining, remaining } = data;
+    minimum_remaining, remaining, payroll_debt, limiting_factors } = data;
   return { source, disposable, estimate, monthly_commitments, outside_payroll, allowances,
-    minimum_remaining, remaining };
+    minimum_remaining, remaining, payroll_debt, limiting_factors };
+}
+
+function budgetExplanation(budget: Budget) {
+  const zero = Number(budget.estimate) === 0;
+  const reasons = (budget.limiting_factors ?? []).map(factor => {
+    switch (factor) {
+      case "minimum_income": return "Take-home pay is below the lender’s minimum income.";
+      case "debt_ratio": return zero
+        ? "Existing loan payments leave no room under the debt-to-income limit."
+        : "The debt-to-income limit includes loans already deducted from pay.";
+      case "minimum_remaining": return zero
+        ? "No extra payment fits while keeping the required minimum income."
+        : "The borrower must retain the required minimum after the instalment.";
+      case "disposable_share": return zero
+        ? "The lender’s disposable income rule leaves no payment capacity."
+        : "The lender limits the share of disposable income available for repayment.";
+      case "instalment_share": return "The lender caps each instalment at a share of take-home pay.";
+      default: return "";
+    }
+  }).filter(Boolean);
+  return reasons.join(" ");
 }
 
 export function RegistrationIncome({ budget, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, hasLoanHubPayments, missingInstalments }: {
@@ -148,12 +171,16 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
     <div role="status">
       {busy ? "Checking…" : error || (budget && <div className="space-y-1 rounded-lg bg-muted/50 p-3 tabular-nums">
         <p>{budget.source === "matched_payslip" ? "Matched payslip" : "Manually entered income"} · Monthly loan payments M{budget.monthly_commitments}</p>
-        <p>Payments outside payroll M{budget.outside_payroll} · Dependant allowance and policy buffer M{budget.allowances}</p>
+        <p>{budget.payroll_debt != null && <>Already deducted from pay M{budget.payroll_debt} · </>}Payments outside payroll M{budget.outside_payroll}</p>
+        <p>Dependant allowance and policy buffer M{budget.allowances}</p>
         <p>Disposable income M{budget.disposable} · Required minimum M{budget.minimum_remaining}</p>
         <p className="font-semibold">Estimated monthly instalment limit M{budget.estimate}</p>
+        {budgetExplanation(budget) && <p className="text-muted-foreground">{budgetExplanation(budget)}</p>}
         <p>Remaining after that instalment M{budget.remaining}</p>
       </div>)}
     </div>
     <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs clear when you leave this step. The estimate stays in this registration for review.</p>
   </fieldset>;
 }
+
+export { budgetExplanation };
