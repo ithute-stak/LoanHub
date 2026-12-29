@@ -9,7 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
-import { RegistrationIncome, budgetExplanation, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
+import { RegistrationIncome, budgetExplanation, incomeDiscrepancy, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -899,6 +899,8 @@ export default function CompanyClientsPage() {
       && Number(row.current_balance) > 0 && !(Number(row.installment_amount) > 0));
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
   const hideReviewValues = saving || recoveryLocked || Boolean(discardRequest) || !clientDialog;
+  const matchedIncome = cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income;
+  const incomeWarning = existingBorrowerFound ? null : incomeDiscrepancy(clientForm.monthly_income, matchedIncome);
   // A new context makes late results and reverted edits ineligible for review.
   const budgetContext = useMemo(() => ({
     scopeKey, scanGeneration, payRevision, debtRevision, branch: clientForm.branch_id, income: clientForm.monthly_income,
@@ -2173,7 +2175,7 @@ export default function CompanyClientsPage() {
                           cdasVerification.expiresAt, cdasVerificationBlocked, existingBorrowerFound, hasLoanHubPayments, missingInstalments].join("-")}
                         budget={reviewedBudget}
                         setBudget={summary => setBudgetReview(summary ? {context: budgetContext, summary} : null)}
-                        matched={cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income}
+                        matched={matchedIncome} incomeWarning={incomeWarning}
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
                         verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
@@ -2267,6 +2269,7 @@ export default function CompanyClientsPage() {
                             {["employed", "self_employed"].includes(clientForm.employment_status) ? <ReviewItem label="Job / role" value={clientForm.job_title || "Not supplied"} /> : null}
                             <ReviewItem label="Income / pay day" value={clientForm.income_day ? `Day ${clientForm.income_day} of each month` : "Not supplied"} />
                             <ReviewItem label="Monthly income" value={clientForm.monthly_income !== null ? formatMoney(clientForm.monthly_income) : "Not supplied"} />
+                            {!hideReviewValues && incomeWarning && <p role="status" className="col-span-full font-medium text-amber-800 dark:text-amber-300">{incomeWarning}</p>}
                             <ReviewItem label="External loans" value={clientForm.external_debts.length > 0 ? `${clientForm.external_debts.length} tracked · ${formatMoney(externalDebtBalanceTotal)}` : "None recorded"} />
                             </>}
                             <ReviewItem label="LoanHub balance" value={formatMoney(loanHubOutstandingTotal)} />
