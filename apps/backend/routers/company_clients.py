@@ -14,7 +14,7 @@ import secrets
 from urllib.parse import quote
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, Request, Response, status
@@ -2473,10 +2473,25 @@ def registration_payslip_preview(
         reader.slots.release()
 
 
+BudgetMoney = Annotated[Decimal, Field(ge=0, max_digits=14, decimal_places=2)]
+
+
+class PayslipIncome(BaseModel, extra="forbid"):
+    gross: BudgetMoney
+    deductions: BudgetMoney
+    net: BudgetMoney
+    receipt: str = Field(pattern=r"^[0-9]{10}[.][a-f0-9]{64}$", repr=False)
+    signature: str = Field(pattern=r"^[a-f0-9]{64}$", repr=False)
+
+
 class RegistrationBudget(BaseModel, extra="forbid"):
-    net: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
-    living: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
-    debt: Decimal = Field(ge=0, max_digits=14, decimal_places=2)
+    net: BudgetMoney | None = None
+    payroll: PayslipIncome | None = None
+    living: BudgetMoney
+    debt: BudgetMoney  # Additional monthly payments outside the tracker.
+    tracked: BudgetMoney = Decimal("0")
+    loanhub: BudgetMoney = Decimal("0")
+    payroll_debt: BudgetMoney = Decimal("0")
     dependants: int = Field(ge=0, le=999)
 
 
@@ -2495,19 +2510,41 @@ def registration_budget(
     policy = db.query(OriginationPolicy).filter(OriginationPolicy.company_id == context.company_id).first()
     if policy is None:
         raise HTTPException(409, "No lending policy configured for this company.")
+    if (payload.payroll is None) == (payload.net is None):
+        raise HTTPException(422, "Provide one income source.")
+    net = payload.net
+    if payload.payroll is not None:
+        from routers.cdas_api import _company_cdas_environment
+        from services.registration_payroll import checked_income
+
+        net, deductions = checked_income(context, _company_cdas_environment(db, context.company_id), payload.payroll)
+        if payload.payroll_debt > deductions:
+            raise HTTPException(422, "Payroll instalments exceed the payslip deductions.")
+    if net is None or net <= 0:
+        raise HTTPException(422, "A positive take-home amount is required.")
+    commitments = payload.tracked + payload.loanhub + payload.debt
+    if payload.payroll_debt > commitments:
+        raise HTTPException(422, "Payroll instalments exceed the listed monthly loan commitments.")
+    # Payroll deductions reduce net pay already. Count payroll loans once in total debt for DTI.
+    outside = commitments - payload.payroll_debt
     assessment = quick_loan_affordability(
-        borrower=SimpleNamespace(net_monthly_income=payload.net, other_monthly_income=0,
-                                 monthly_living_expenses=payload.living, monthly_debt_repayments=payload.debt,
+        borrower=SimpleNamespace(net_monthly_income=net, other_monthly_income=0,
+                                 monthly_living_expenses=payload.living, monthly_debt_repayments=outside,
                                  dependants=payload.dependants),
         policy=policy, proposed_installment=Decimal("0"),
     )
-    disposable = (payload.net - payload.living - payload.debt
-                  - payload.dependants * (policy.dependant_allowance or 0) - (policy.living_expense_buffer or 0))
-    ceiling = min(Decimal(assessment["maximum_affordable_installment"]),
-                  disposable - (policy.min_disposable_after_installment or 0))
-    if payload.net < (policy.min_verified_net_income or 0):
+    disposable = Decimal(assessment["disposable_before_new_loan"])
+    minimum = Decimal(policy.min_disposable_after_installment or 0)
+    dti_room = net * Decimal(policy.max_dti_percent or 0) / 100 - commitments
+    ceiling = min(Decimal(assessment["maximum_affordable_installment"]), disposable - minimum, dti_room)
+    if net < (policy.min_verified_net_income or 0):
         ceiling = Decimal("0")
-    return {"disposable": str(disposable), "estimate": str(max(Decimal("0"), ceiling))}
+    estimate = max(Decimal("0"), ceiling).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    return {"disposable": f"{disposable:.2f}", "estimate": str(estimate),
+            "source": "matched_payslip" if payload.payroll else "manual",
+            "monthly_commitments": f"{commitments:.2f}", "outside_payroll": f"{outside:.2f}",
+            "allowances": f"{net - payload.living - outside - disposable:.2f}",
+            "minimum_remaining": f"{minimum:.2f}", "remaining": f"{disposable - estimate:.2f}"}
 
 
 router.add_api_route(
@@ -2540,7 +2577,7 @@ async def registration_payroll_check(
     national_id, employee_no = national_id.strip(), employee_no.strip()
     await _preflight_registration_file("national_id", identity)
     await _preflight_registration_file("payslip", payslip)
-    scanned_names, scanned_dob = await run_in_threadpool(
+    scanned_names, scanned_dob, totals = await run_in_threadpool(
         payroll.inspect_documents, identity, payslip, national_id, employee_no,
     )
     if scanned_dob != payroll.birth_date(date_of_birth, "Registration"):
@@ -2560,7 +2597,10 @@ async def registration_payroll_check(
     expiry = int(time()) + 900
     receipt = await run_in_threadpool(payroll.proof, context, branch_id, environment, national_id,
                                       employee_no, identity, payslip, expiry, scanned_names, scanned_dob)
-    return {"ok": True, "proof": receipt, "expires_at": expiry}
+    income = None
+    if totals:
+        income = {**totals, "receipt": receipt, "signature": payroll.sign_income(context, environment, receipt, totals)}
+    return {"ok": True, "proof": receipt, "expires_at": expiry, "income": income}
 
 
 async def _require_payroll_match(db, context, payload, identity_type, identity, payslip):
