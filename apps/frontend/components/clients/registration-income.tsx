@@ -63,7 +63,20 @@ function budgetExplanation(budget: Budget) {
   return reasons.join(" ");
 }
 
-export function RegistrationIncome({ budget, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, hasLoanHubPayments, missingInstalments }: {
+function incomeDiscrepancy(declared: number | null | undefined, matched?: MatchedIncome | null) {
+  if (!matched || declared == null || !Number.isFinite(declared) || declared <= 0 || Number(declared.toFixed(2)) !== declared) return null;
+  const gross = Number(matched.gross);
+  const net = Number(matched.net);
+  const difference = Math.round(declared * 100) - Math.round(gross * 100);
+  if (!Number.isSafeInteger(difference) || !difference || gross <= 0) return null;
+
+  const reason = declared === net
+    ? "Monthly income matches take-home pay."
+    : `Monthly income is M${(Math.abs(difference) / 100).toFixed(2)} ${difference > 0 ? "above" : "below"} payslip gross pay.`;
+  return `${reason} Check the gross amount of M${gross.toFixed(2)} against the original payslip in Step 3.`;
+}
+
+export function RegistrationIncome({ budget, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments }: {
   budget?: Budget;
   setBudget: (value?: Budget) => void;
   file?: File;
@@ -74,6 +87,7 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
   employee: string;
   verify: (number: string) => void;
   matched?: MatchedIncome | null;
+  incomeWarning?: string | null;
   hasLoanHubPayments: boolean;
   missingInstalments: boolean;
   applyGross?: (amount: number) => void;
@@ -145,6 +159,7 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
           </div>)}
       </dl>
       <p>Check these amounts against the original payslip. CDAS matched the employee’s identity. The estimate uses take-home pay.</p>
+      {incomeWarning && <p role="status" className="font-medium text-amber-800 dark:text-amber-300">{incomeWarning}</p>}
       {applyGross && <Button type="button" variant="outline" onClick={() => applyGross(Number(matched.gross))}>
         Use gross pay as monthly income</Button>}
       {Number(matched.net) <= 0 && <p role="alert">No positive take-home pay available.</p>}
@@ -183,4 +198,4 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
   </fieldset>;
 }
 
-export { budgetExplanation };
+export { budgetExplanation, incomeDiscrepancy };
