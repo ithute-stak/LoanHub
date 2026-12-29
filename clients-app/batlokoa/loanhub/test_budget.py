@@ -17,9 +17,10 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.branch, self.company = uuid4(), uuid4()
         self.staff = VerifiedStaffIdentity(uuid4(), self.company, "LOAN_OFFICER", True,
                                            frozenset({self.branch}))
-        record = SimpleNamespace(access_token="synthetic", csrf_token="check")
-        cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie: record if cookie == "fixture" else None),
+        self.record = SimpleNamespace(access_token="synthetic", csrf_token="check")
+        cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie: self.record if cookie == "fixture" else None),
                               verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False))
+        self.cfg = cfg
         self.requests = []
         self.result = dict(disposable="2000.00", estimate="300.00", payroll_debt="0.30",
                            source="manual", monthly_commitments="0.30", outside_payroll="0.00",
@@ -45,6 +46,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         payload = json.loads(request.content)
         self.assertNotIn("branch_id", payload)
         self.requests.append(payload)
+        if hasattr(self, "replacement"):
+            self.record = self.replacement
         return httpx.Response(200, json=self.result)
 
     async def test_exact_cents(self):
@@ -82,3 +85,74 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(PATH, json=self.body)
         self.assertEqual(response.status_code, 502)
         self.assertNotIn("do-not-forward", response.text)
+
+    async def test_closed_staff_session_discards_pending_result(self):
+        original = self.record
+        for replacement in (None, SimpleNamespace(access_token="other", csrf_token="check"),
+                            SimpleNamespace(access_token="synthetic", csrf_token="rotated")):
+            self.record = original
+            self.replacement = replacement
+            response = await self.client.post(PATH, json=self.body)
+            self.assertEqual(response.status_code, 401)
+            self.assertNotIn("estimate", response.json())
+        self.assertEqual(len(self.requests), 3)
+
+    async def test_inconsistent_cash_flow_is_not_forwarded(self):
+        for key, amount in (("estimate", "300.01"), ("remaining", "1699.99"),
+                            ("allowances", "0.01"), ("disposable", "2000.01")):
+            with self.subTest(key=key):
+                previous, self.result[key] = self.result[key], amount
+                response = await self.client.post(PATH, json=self.body)
+                self.result[key] = previous
+                self.assertEqual(response.status_code, 502)
+                self.assertNotIn("estimate", response.json())
+
+    async def test_zero_limit_and_negative_remaining_are_valid(self):
+        self.body.update(living="2500.01", payroll_debt="0.10")
+        self.result.update(disposable="-0.31", allowances="0.10", estimate="0.00",
+                           payroll_debt="0.10", outside_payroll="0.20", remaining="-0.31")
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), self.result)
+
+    async def test_staff_context_and_lending_membership_must_agree(self):
+        import time
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        user = str(self.staff.user_id)
+        self.record.access_token = jwt.encode(dict(user_id=user, exp=int(time.time()) + 180,
+            session_jti="fixture", token_type="access"), key, algorithm="RS256")
+        scope = dict(company_id=str(self.company), role="loan_officer", branch_id=str(self.branch))
+        membership = dict(scope, is_active=True)
+        identity = dict(id=user, role="loan_officer", is_active=True, is_verified=True,
+                        must_change_password=False, memberships=[membership])
+        reads = []
+
+        def authenticate(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.headers["authorization"], "Bearer " + self.record.access_token)
+            self.assertNotIn("cookie", request.headers)
+            reads.append(request.url.path)
+            if request.url.path == "/api/v1/auth/staff-context":
+                self.assertEqual(request.url.params["company_id"], str(self.company))
+                return httpx.Response(200, json=dict(scope, user_id=user, staff_authorized=True))
+            self.assertEqual(request.url.path, "/api/v1/auth/me")
+            return httpx.Response(200, json=identity)
+
+        with httpx.Client(transport=httpx.MockTransport(authenticate)) as client:
+            self.cfg.verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),
+                batlokoa_company_id=self.company, use_staff_context=True, company_lending=True, client=client)
+            self.assertEqual((await self.client.post(PATH, json=self.body)).status_code, 200)
+            self.assertEqual(reads, ["/api/v1/auth/staff-context", "/api/v1/auth/me"])
+            for record, field, invalid in ((membership, "company_id", str(uuid4())),
+                    (membership, "branch_id", str(uuid4())), (membership, "role", "branch_manager"),
+                    (identity, "is_verified", False), (identity, "id", str(uuid4()))):
+                previous, record[field] = record[field], invalid
+                response = await self.client.post(PATH, json=self.body)
+                record[field] = previous
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn("estimate", response.json())
+            self.assertEqual(len(self.requests), 1)

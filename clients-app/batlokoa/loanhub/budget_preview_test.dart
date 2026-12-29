@@ -18,14 +18,16 @@ void main() {
 
   testWidgets('manual estimate uses same-origin gateway and clears on edit', (tester) async {
     final calls = <http.Request>[];
+    var session = 'synthetic';
     final client = MockClient((request) async {
       calls.add(request);
+      if (calls.length == 2) session = 'replacement';
       return http.Response('{"source":"manual","estimate":"125.50"}', 200,
           headers: {'content-type': 'application/json'});
     });
     addTearDown(client.close);
     final gateway = SameOriginStaffGateway(client: client, origin: Uri.parse('https://example.invalid'),
-        csrfToken: () => 'synthetic', browserManagedOrigin: true);
+        csrfToken: () => session, browserManagedOrigin: true);
     await tester.pumpWidget(MaterialApp(home: Scaffold(body: BudgetPreview(
       gateway: gateway, branch: '00000000-0000-4000-8000-000000000001',
       instalments: const ['0.10', '0.20'], hasLoans: true,
@@ -50,5 +52,15 @@ void main() {
     await tester.enterText(fields.first, '4999');
     await tester.pump();
     expect(find.textContaining('M125.50'), findsNothing);
+
+    // A second response arrives after staff have switched sessions.
+    await tester.tap(find.text('Estimate'));
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(2));
+    expect(find.textContaining('M125.50'), findsNothing);
+    expect(find.textContaining('Estimate unavailable'), findsOneWidget);
+    await tester.tap(find.text('Estimate'));
+    await tester.pumpAndSettle();
+    expect(calls, hasLength(2));
   });
 }

@@ -99,11 +99,21 @@ def estimate(cfg, company, cookie, csrf, body, transport):
                 result.headers.get("content-type", "").split(";")[0] != "application/json"):
             return reply(502)
         summary = Estimate.model_validate_json(result.content)
+        # Reconcile the API's reported totals only. LoanHub owns all policy calculations.
+        outside = payments - deducted
+        disposable = Decimal(net) - Decimal(body.living) - outside - Decimal(summary.allowances)
         if (summary.source != ("matched_payslip" if body.payroll else "manual")
                 or Decimal(summary.estimate) < 0 or Decimal(summary.payroll_debt) != deducted
                 or Decimal(summary.monthly_commitments) != payments
-                or Decimal(summary.outside_payroll) != payments - deducted):
+                or Decimal(summary.outside_payroll) != outside
+                or Decimal(summary.disposable) != disposable
+                or Decimal(summary.remaining) != disposable - Decimal(summary.estimate)):
             return reply(502)
+        # Staff may sign out or change sessions while the upstream call is pending.
+        current = cfg.store.resolve(cookie)
+        if (not current or not compare_digest(current.csrf_token, csrf)
+                or not compare_digest(current.access_token, record.access_token)):
+            return reply(401)
         return reply(200, summary.model_dump())
     except (ValueError, httpx.HTTPError):
         return reply(502)

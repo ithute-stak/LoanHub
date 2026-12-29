@@ -51,6 +51,13 @@ class _BudgetPreviewState extends State<BudgetPreview> {
   final values = <String, String>{};
   bool busy = false;
   String? message;
+  String? _sessionProof;
+
+  @override
+  void initState() {
+    super.initState();
+    _sessionProof = widget.gateway.csrfToken?.call();
+  }
 
   Future<void> calculate(String tracked) async {
     if (busy || form.currentState?.validate() != true) return;
@@ -63,8 +70,10 @@ class _BudgetPreviewState extends State<BudgetPreview> {
     setState(() { busy = true; message = null; });
     try {
       final gateway = widget.gateway;
-      final csrf = gateway.csrfToken?.call();
-      if (csrf == null || csrf.isEmpty) throw StateError('No session');
+      final csrf = _sessionProof;
+      if (csrf == null || csrf.isEmpty || csrf != gateway.csrfToken?.call()) {
+        throw StateError('Staff session changed');
+      }
       final response = await gateway.client.post(
         gateway.origin.resolve('/api/v1/staff/clients/registration-budget'),
         headers: {
@@ -80,6 +89,8 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           'tracked': tracked,
         }),
       ).timeout(const Duration(seconds: 25));
+      if (!mounted) return;
+      if (csrf != gateway.csrfToken?.call()) throw StateError('Staff session changed');
       if (response.statusCode != 200 || response.bodyBytes.length > 4096 ||
           response.headers['content-type']?.split(';').first != 'application/json') {
         throw const FormatException();
