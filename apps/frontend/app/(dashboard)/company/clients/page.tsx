@@ -9,7 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
-import { RegistrationIncome, type MatchedIncome } from "@/components/clients/registration-income";
+import { RegistrationIncome, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -359,6 +359,8 @@ export default function CompanyClientsPage() {
     documentRequest.current?.abort();
   }, [clientStep, clientDialog, scopeKey, scanGeneration]);
 
+  const [debtRevision, setDebtRevision] = useState(0);
+  const [budgetReview, setBudgetReview] = useState<{ context: object; summary: Budget } | null>(null);
   const [payRevision, setPayRevision] = useState(0);
   // Track provenance only in this draft. Never put OCR flags in the registration payload.
   const fromPayslip = useRef({ income: false, employee: false });
@@ -492,6 +494,7 @@ export default function CompanyClientsPage() {
   }
 
   const clearBorrowerDraft = useCallback(() => {
+    setBudgetReview(null);
     setDiscardRequest(null);
     setEditingReview(false);
     setScanPending(false);
@@ -896,6 +899,19 @@ export default function CompanyClientsPage() {
       && Number(row.current_balance) > 0 && !(Number(row.installment_amount) > 0));
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
   const hideReviewValues = saving || recoveryLocked || Boolean(discardRequest) || !clientDialog;
+  // A new context makes late results and reverted edits ineligible for review.
+  const budgetContext = useMemo(() => ({
+    scopeKey, scanGeneration, payRevision, debtRevision, branch: clientForm.branch_id, income: clientForm.monthly_income,
+    status: clientForm.employment_status, sector: clientForm.employment_type, existingBorrowerFound,
+    externalDebtMonthlyCommitment, externalDebtBalanceTotal, loanHubOutstandingTotal,
+    hasLoanHubPayments, missingInstalments, payslipRequired, cdasVerificationBlocked,
+    expiry: cdasVerification.expiresAt, checkedAt: existingLoanCheck?.checked_at,
+  }), [scopeKey, scanGeneration, payRevision, debtRevision, clientForm.branch_id, clientForm.monthly_income,
+    clientForm.employment_status, clientForm.employment_type, existingBorrowerFound,
+    externalDebtMonthlyCommitment, externalDebtBalanceTotal, loanHubOutstandingTotal,
+    hasLoanHubPayments, missingInstalments, payslipRequired, cdasVerificationBlocked,
+    cdasVerification.expiresAt, existingLoanCheck?.checked_at]);
+  const reviewedBudget = budgetReview?.context === budgetContext ? budgetReview.summary : undefined;
   const incomeKey = clientStep === 2 ? "payslip" : "bank_statement";
   const incomeLabel = clientStep === 2 ? "Payslip" : "Bank statement";
   const incomeFile = registrationFiles[incomeKey];
@@ -959,6 +975,7 @@ export default function CompanyClientsPage() {
   }
 
   function updateExternalDebts(debts: CompanyClientExternalDebtInput[]) {
+    setDebtRevision(value => value + 1);
     const balance = activeExternalDebtBalance(debts);
     setClientStepErrors([]);
     setClientForm((current) => ({
@@ -2152,7 +2169,10 @@ export default function CompanyClientsPage() {
                       </div>}
                       {clientStep === 2 && <RegistrationIncome
                         key={[payRevision, clientForm.employment_status, clientForm.employment_type, externalDebtMonthlyCommitment,
+                          externalDebtBalanceTotal, loanHubOutstandingTotal, existingLoanCheck?.checked_at,
                           cdasVerification.expiresAt, cdasVerificationBlocked, existingBorrowerFound, hasLoanHubPayments, missingInstalments].join("-")}
+                        budget={reviewedBudget}
+                        setBudget={summary => setBudgetReview(summary ? {context: budgetContext, summary} : null)}
                         matched={cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income}
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
@@ -2263,8 +2283,21 @@ export default function CompanyClientsPage() {
                                 </div>
                               </details>
                             ))}
-                            <ReviewItem label="Monthly debt commitment" value={formatMoney(externalDebtMonthlyCommitment)} />
+                            <ReviewItem label="External instalments" value={formatMoney(externalDebtMonthlyCommitment)} />
                             <ReviewItem label="Total exposure" value={formatMoney(combinedExistingExposure)} />
+                          </ReviewCard>
+                          <ReviewCard icon={BriefcaseBusiness} title="Monthly affordability" onEdit={saving ? undefined : () => void moveToClientStep(2)}>
+                            {hideReviewValues ? <p>Estimate hidden</p> : reviewedBudget ? <>
+                              <ReviewItem label="Income source" value={reviewedBudget.source === "matched_payslip" ? "Matched payslip" : "Manually entered"} />
+                              <ReviewItem label="All loan payments" value={formatMoney(Number(reviewedBudget.monthly_commitments))} />
+                              <ReviewItem label="Outside payroll" value={formatMoney(Number(reviewedBudget.outside_payroll))} />
+                              <ReviewItem label="Allowances and buffer" value={formatMoney(Number(reviewedBudget.allowances))} />
+                              <ReviewItem label="Disposable income" value={formatMoney(Number(reviewedBudget.disposable))} />
+                              <ReviewItem label="Required minimum" value={formatMoney(Number(reviewedBudget.minimum_remaining))} />
+                              <ReviewItem label="Estimated limit" value={formatMoney(Number(reviewedBudget.estimate))} />
+                              <ReviewItem label="After instalment" value={formatMoney(Number(reviewedBudget.remaining))} />
+                              <p className="text-xs text-muted-foreground">Indicative only. This estimate does not approve a loan or update the borrower’s profile.</p>
+                            </> : <p className="text-sm text-muted-foreground">No current estimate. Use Step 3 to calculate monthly capacity.</p>}
                           </ReviewCard>
                           <ReviewCard icon={Landmark} title="Banking" onEdit={saving || existingBorrowerFound ? undefined : () => void moveToClientStep(3)}>
                             {existingBorrowerFound ? (

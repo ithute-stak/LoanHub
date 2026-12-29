@@ -16,6 +16,7 @@ function block(start, end) {
 // delayed synthetic lookup. No network, real identities, uploads or submit action.
 function draft(initial = {}) {
   const state = {
+    budgetReview:{summary:{estimate:"200.00"}}, setBudgetReview:value=>state.budgetReview=value,
     editingReview:false, setEditingReview:v=>state.editingReview=v,
     clientDialog: true, scopeKey:"staff-a", discardRequest:null, scanPending:false,
     submissionPending:{current:false}, documentRequest:{current:null}, useEffectEvent:fn=>fn,
@@ -70,6 +71,7 @@ test("changing or clearing a bound identifier resets the full draft and stale ve
     assert.equal(s.existingLoanCheck,null);
     assert.equal(s.identityChoice,null);
     assert.equal(Object.keys(s.registrationFiles).length,0);
+    assert.equal(s.budgetReview,null);
     assert.equal(s.cdasVerificationSequence.current,8);
     assert.deepEqual({...s.fromPayslip.current},{income:false,employee:false});
     assert.equal(s.scanGeneration,1);
@@ -95,7 +97,9 @@ test("cancel, global selection and a replacement scan invalidate old data", () =
   s.confirmDraftExit();
   assert.deepEqual({...s.clientForm},{...s.emptyClient,national_id:"33333333"});
   assert.equal(Object.keys(s.registrationFiles).length,0);
+  s.budgetReview={summary:{estimate:"200.00"}};
   s.resetClientDialog();
+  assert.equal(s.budgetReview,null);
   assert.equal(s.clientForm,s.emptyClient);
 });
 

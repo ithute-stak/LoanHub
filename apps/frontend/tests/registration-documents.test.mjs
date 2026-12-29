@@ -181,3 +181,32 @@ test("manual estimates stay separate from matched income and omit stale LoanHub 
   assert.equal(request.payroll,undefined);
   assert.equal(request.loanhub,"0");
 });
+
+test("review keeps only calculated amounts and source, including a zero limit",()=>{
+  const sanitize=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+    incomeSource.indexOf("function reviewSummary("),incomeSource.indexOf("export function RegistrationIncome(")))+"\nreviewSummary");
+  const summary={source:"matched_payslip",estimate:"0.00",disposable:"100.00",monthly_commitments:"600.00",
+    outside_payroll:"200.00",allowances:"300.00",minimum_remaining:"900.00",remaining:"100.00"};
+  assert.deepEqual({...sanitize({...summary,receipt:"private",signature:"private",employee:"private",net:"private"})},summary);
+});
+
+test("Step 6 keeps the estimate across navigation but rejects stale and late results",()=>{
+  const code=page.slice(page.indexOf("const budgetContext ="),page.indexOf("const incomeKey ="));
+  let memo,prev;
+  const render=runInNewContext("(state)=>{with(state){"+stripTypeScriptTypes(code)+";return {budgetContext,reviewedBudget}}}");
+  const state={scopeKey:"staff",scanGeneration:1,payRevision:1,debtRevision:1,clientForm:{branch_id:"A",monthly_income:6000,
+    employment_status:"employed",employment_type:"government"},existingBorrowerFound:false,externalDebtMonthlyCommitment:400,
+    externalDebtBalanceTotal:4000,loanHubOutstandingTotal:0,hasLoanHubPayments:false,missingInstalments:false,payslipRequired:true,
+    cdasVerificationBlocked:false,cdasVerification:{expiresAt:123},existingLoanCheck:{checked_at:"now"},budgetReview:null,
+    useMemo:(fn,deps)=>{if(!prev || deps.some((v,i)=>v!==prev[i])) memo=fn();prev=deps;return memo;}};
+  for(const changed of [{scopeKey:"other"},{scanGeneration:2},{payRevision:2},{debtRevision:2},
+    {clientForm:{...state.clientForm,monthly_income:4200}},{clientForm:{...state.clientForm,branch_id:"B"}},
+    {externalDebtMonthlyCommitment:800},{loanHubOutstandingTotal:200},{cdasVerificationBlocked:true},
+    {cdasVerification:{}},{existingLoanCheck:{checked_at:"later"}}]){
+    const context=render(state).budgetContext;
+    state.budgetReview={context,summary:{estimate:"500.00"}};
+    assert.equal(render({...state,clientStep:5}).reviewedBudget.estimate,"500.00");
+    assert.equal(render({...state,...changed}).reviewedBudget,undefined);
+    assert.equal(render(state).reviewedBudget,undefined);
+  }
+});
