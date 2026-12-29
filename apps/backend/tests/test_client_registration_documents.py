@@ -426,7 +426,8 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
                                      "date_of_birth": None if outcome == "missing_scan_dob" else BASE["date_of_birth"],
                                      "national_id": "012345678900" if outcome == "scan" else nid})
     monkeypatch.setattr(payroll.registration_payslip, "preview",
-                        lambda raw: {"staff": "0000003" if outcome == "slip" else employee})
+                        lambda raw: {"staff": "0000003" if outcome == "slip" else employee,
+                                     "gross": "4500", "deductions": "1500", "net": "3000"})
     monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
 
     def verify():
@@ -451,6 +452,9 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
     result = verify()
     assert BASE["date_of_birth"] not in str(result)
     assert nid not in str(result)
+    assert result["income"]["receipt"] == result["proof"]
+    assert result["income"]["net"] == "3000.00"
+    assert payroll.checked_income(ctx, "test", route.PayslipIncome(**result["income"])) == (3000, 1500)
     record.assert_called_once()
     assert "NID" not in asyncio.run(client.get_employee_details(employee))
     details = dict(BASE, employment_type="government", national_id=nid,
@@ -530,7 +534,17 @@ def test_payroll_birth_date_multipart_and_rejection(registration, monkeypatch):
     monkeypatch.setattr(cdas, "get_company_cdas_client", lambda *a, **kw: provider)
     monkeypatch.setattr(payroll, "_scan_content", lambda data: "clean")
     monkeypatch.setattr(payroll.registration_id_scan, "scan", lambda raw: {**BASE, "date_of_birth": dob})
-    monkeypatch.setattr(payroll.registration_payslip, "preview", lambda raw: {"staff": employee["EmployeeNo"]})
+    monkeypatch.setattr(payroll.registration_payslip, "preview", lambda raw: {
+        "staff": employee["EmployeeNo"], "gross": "4500.00", "deductions": "1500.00", "net": "3000.00",
+    })
+    from services import quick_loan_affordability_service as engine
+    monkeypatch.setattr(engine, "workload_routing_mode", lambda *args: "off")
+    monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
+    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(
+        id=uuid4(), version=1, dependant_allowance=100, living_expense_buffer=100,
+        disposable_income_usage_percent=80, max_dti_percent=50, max_installment_income_percent=40,
+        min_verified_net_income=500, min_disposable_after_installment=900,
+    )
     endpoint = "/company-clients/registration-payroll-check"
     fields = dict(national_id=BASE["national_id"], employee_no=employee["EmployeeNo"],
                   given_names="Sample", surname="Borrower")
@@ -554,6 +568,15 @@ def test_payroll_birth_date_multipart_and_rejection(registration, monkeypatch):
         assert verified.status_code == 200 and verified.json()["proof"]
         assert "no-store" in verified.headers["cache-control"]
         assert all(dob not in r.text for r in (missing, rejected, verified))
+        budget = dict(payroll=verified.json()["income"], living="500", dependants="2", tracked="600.00",
+                      loanhub="300", debt="100", payroll_debt="400")
+        calculated = client.post("/company-clients/registration-budget", json=budget)
+        assert calculated.status_code == 200 and calculated.json()["estimate"] == "500.00"
+        assert "no-store" in calculated.headers["cache-control"]
+        assert verified.json()["proof"] not in calculated.text
+        budget["payroll"].update(gross="5500.00", net="4000.00")
+        altered = client.post("/company-clients/registration-budget", json=budget)
+        assert altered.status_code == 422 and "4000" not in altered.text
     assert provider.get_employee_details.await_count == 3
     create.assert_not_called()
     storage.put.assert_not_called()
@@ -587,3 +610,62 @@ def test_uncertain_cdas_dates_never_become_mismatches(raw):
     assert error.value.status_code == 422
     assert "not verified" in error.value.detail
     assert str(raw) not in error.value.detail
+
+
+@pytest.mark.parametrize("slip", [
+    {}, {"gross": "4000", "net": "3000"}, {"gross": "4000", "deductions": "1000", "net": "3001"},
+    {"gross": "4000", "deductions": "-1", "net": "4001"},
+    {"gross": "4000", "deductions": "NaN", "net": "3000"},
+])
+def test_unreconciled_pay_is_not_issued(slip):
+    from services.registration_payroll import reconciled_totals
+    assert reconciled_totals(slip) is None
+
+
+def test_matched_budget_is_read_only_and_counts_payroll_loans_once(registration, monkeypatch):
+    from routers import cdas_api
+    from services import registration_payroll as payroll, quick_loan_affordability_service as engine
+
+    _, create, _, ctx, db, storage = registration
+    monkeypatch.setattr(engine, "workload_routing_mode", lambda *args: "off")
+    monkeypatch.setattr(cdas_api, "_company_cdas_environment", lambda *_: "test")
+    policy = SimpleNamespace(id=uuid4(), version=1, dependant_allowance=100, living_expense_buffer=100,
+                             disposable_income_usage_percent=80, max_dti_percent=50, max_installment_income_percent=40,
+                             min_verified_net_income=500, min_disposable_after_installment=900)
+    db.query.return_value.filter.return_value.first.return_value = policy
+    totals = payroll.reconciled_totals(dict(gross="4500", deductions="1500", net="3000"))
+    expiry = int(payroll.time.time()) + 900
+    receipt = payroll.proof(ctx, None, "test", BASE["national_id"], "0000001", pdf(), pdf(), expiry,
+                            payroll.names("Sample", "Borrower"), BASE["date_of_birth"])
+    evidence = {**totals, "receipt": receipt, "signature": payroll.sign_income(ctx, "test", receipt, totals)}
+
+    def calculate(**kw):
+        params = dict(payroll=evidence, tracked=600, loanhub=300, debt=100, payroll_debt=400,
+                      living=500, dependants=2)
+        return route.registration_budget(route.RegistrationBudget(**{**params, **kw}), route.Response(), db, ctx)
+
+    assert calculate() == dict(source="matched_payslip", disposable="1600.00", estimate="500.00",
+                               allowances="300.00", monthly_commitments="1000.00", outside_payroll="600.00",
+                               minimum_remaining="900.00", remaining="1100.00")
+    assert calculate(payroll_debt=0)["estimate"] == "300.00"
+    assert calculate(tracked=1400)["estimate"] == "0.00"
+    assert calculate(living=3000)["estimate"] == "0.00"
+    policy.min_verified_net_income = 3001
+    assert calculate()["estimate"] == "0.00"
+    for changes in [dict(net=9000), dict(payroll_debt=1001), dict(tracked=2000, payroll_debt=1501),
+                    dict(payroll={**evidence, "gross": "4700", "net": "3200"}),
+                    dict(payroll={**evidence, "signature": "0" * 64}), dict(payroll=None)]:
+        with pytest.raises(HTTPException) as exc:
+            calculate(**changes)
+        assert exc.value.status_code == 422
+    with pytest.raises(HTTPException):
+        payroll.checked_income(ctx, "other", route.PayslipIncome(**evidence))
+    with pytest.raises(HTTPException):
+        payroll.checked_income(SimpleNamespace(company_id=uuid4(), user=ctx.user), "test", route.PayslipIncome(**evidence))
+    monkeypatch.setattr(payroll.time, "time", lambda: expiry)
+    with pytest.raises(HTTPException):
+        calculate()
+    db.add.assert_not_called()
+    db.commit.assert_not_called()
+    create.assert_not_called()
+    storage.put.assert_not_called()
