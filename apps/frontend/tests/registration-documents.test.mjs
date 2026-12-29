@@ -193,7 +193,7 @@ test("review keeps only calculated amounts and source, including a zero limit",(
 test("Step 6 keeps the estimate across navigation but rejects stale and late results",()=>{
   const code=page.slice(page.indexOf("const budgetContext ="),page.indexOf("const incomeKey ="));
   let memo,prev;
-  const render=runInNewContext("(state)=>{with(state){"+stripTypeScriptTypes(code)+";return {budgetContext,reviewedBudget}}}");
+  const render=runInNewContext("(state)=>{with(state){"+stripTypeScriptTypes(code)+";return {budgetContext,reviewedBudget,activeBudget}}}");
   const state={scopeKey:"staff",scanGeneration:1,payRevision:1,debtRevision:1,clientForm:{branch_id:"A",monthly_income:6000,
     employment_status:"employed",employment_type:"government"},existingBorrowerFound:false,externalDebtMonthlyCommitment:400,
     externalDebtBalanceTotal:4000,loanHubOutstandingTotal:0,hasLoanHubPayments:false,missingInstalments:false,payslipRequired:true,
@@ -204,9 +204,13 @@ test("Step 6 keeps the estimate across navigation but rejects stale and late res
     {externalDebtMonthlyCommitment:800},{loanHubOutstandingTotal:200},{cdasVerificationBlocked:true},
     {cdasVerification:{}},{existingLoanCheck:{checked_at:"later"}}]){
     const context=render(state).budgetContext;
-    state.budgetReview={context,summary:{estimate:"500.00"}};
+    const inputs={net:"",living:"800.50",debt:"0",dependants:"2",loanhub:"",payroll_debt:"0"};
+    state.budgetReview={context,inputs,summary:{estimate:"500.00"}};
+    assert.equal(render({...state,clientStep:2}).activeBudget.inputs,inputs);
     assert.equal(render({...state,clientStep:5}).reviewedBudget.estimate,"500.00");
     assert.equal(render({...state,...changed}).reviewedBudget,undefined);
+    assert.equal(render({...state,...changed}).activeBudget,undefined);
+    assert.equal(render(state).activeBudget,undefined);
     assert.equal(render(state).reviewedBudget,undefined);
   }
 });
@@ -244,4 +248,22 @@ test("only new borrowers with a current government match see the warning in entr
     {cdasVerification:{}},{clientForm:{monthly_income:5000}}]) assert.equal(check({...state,...changed}),null);
   assert.match(page,/incomeWarning=\{incomeWarning\}/);
   assert.match(page,/!hideReviewValues && incomeWarning && <p/);
+});
+
+test("editing a restored budget removes the prior estimate and recalculates with the edited amounts",()=>{
+  const inputs={net:"",living:"550.00",debt:"100",dependants:"1",loanhub:"",payroll_debt:"0"};
+  const state={budgetContext:{},setBudgetReview:value=>state.draft=value};
+  const setter=page.match(/setBudget=\{(.*)\}/)[1];
+  const setBudget=runInNewContext(setter,state);
+  setBudget(inputs,{estimate:"500.00"});
+  assert.equal(state.draft.summary.estimate,"500.00");
+  const edit=incomeSource.match(/onChange=\{event => \{ (setBudget\(\{ .*?;).*?\}\}/)[1];
+  runInNewContext(edit,{inputs:state.draft.inputs,key:"living",event:{target:{value:"625.50"}},setBudget});
+  assert.equal(state.draft.context,state.budgetContext);
+  assert.equal(state.draft.summary,undefined);
+  assert.deepEqual({...state.draft.inputs},{...inputs,living:"625.50"});
+  const request=requestBudget(state.draft.inputs,true,matched,400,false,false);
+  assert.equal(request.living,"625.50");
+  assert.equal(request.payroll,matched);
+  assert.equal("payroll" in state.draft.inputs,false);
 });
