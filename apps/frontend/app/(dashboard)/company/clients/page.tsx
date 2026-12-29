@@ -9,7 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
-import { RegistrationIncome, budgetExplanation, incomeDiscrepancy, type Budget, type MatchedIncome } from "@/components/clients/registration-income";
+import { RegistrationIncome, budgetExplanation, incomeDiscrepancy, type Budget, type BudgetInputs, type MatchedIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -360,7 +360,7 @@ export default function CompanyClientsPage() {
   }, [clientStep, clientDialog, scopeKey, scanGeneration]);
 
   const [debtRevision, setDebtRevision] = useState(0);
-  const [budgetReview, setBudgetReview] = useState<{ context: object; summary: Budget } | null>(null);
+  const [budgetReview, setBudgetReview] = useState<{ context: object; inputs: BudgetInputs; summary?: Budget } | null>(null);
   const [payRevision, setPayRevision] = useState(0);
   // Track provenance only in this draft. Never put OCR flags in the registration payload.
   const fromPayslip = useRef({ income: false, employee: false });
@@ -913,7 +913,9 @@ export default function CompanyClientsPage() {
     externalDebtMonthlyCommitment, externalDebtBalanceTotal, loanHubOutstandingTotal,
     hasLoanHubPayments, missingInstalments, payslipRequired, cdasVerificationBlocked,
     cdasVerification.expiresAt, existingLoanCheck?.checked_at]);
-  const reviewedBudget = budgetReview?.context === budgetContext ? budgetReview.summary : undefined;
+  // Keep amounts in this draft only. A field edit replaces the estimate until recalculated.
+  const activeBudget = budgetReview?.context === budgetContext ? budgetReview : undefined;
+  const reviewedBudget = activeBudget?.summary;
   const incomeKey = clientStep === 2 ? "payslip" : "bank_statement";
   const incomeLabel = clientStep === 2 ? "Payslip" : "Bank statement";
   const incomeFile = registrationFiles[incomeKey];
@@ -948,12 +950,14 @@ export default function CompanyClientsPage() {
   ) {
     setClientStepErrors([]);
     if ((key === "first_name" || key === "middle_name" || key === "last_name" || key === "date_of_birth") && clientForm[key] !== value) {
+      setBudgetReview(null);
       invalidateCdasVerification();
     }
     if (key === "national_id" || key === "passport_number") {
       const previous = String(clientForm[key] ?? "").trim();
       const next = String(value ?? "").trim();
       if (previous !== next) {
+        setBudgetReview(null);
         lookupRequest.current?.abort();
         setExistingLoanCheck(null);
         setExistingLoanCheckError(null);
@@ -2173,8 +2177,8 @@ export default function CompanyClientsPage() {
                         key={[payRevision, clientForm.employment_status, clientForm.employment_type, externalDebtMonthlyCommitment,
                           externalDebtBalanceTotal, loanHubOutstandingTotal, existingLoanCheck?.checked_at,
                           cdasVerification.expiresAt, cdasVerificationBlocked, existingBorrowerFound, hasLoanHubPayments, missingInstalments].join("-")}
-                        budget={reviewedBudget}
-                        setBudget={summary => setBudgetReview(summary ? {context: budgetContext, summary} : null)}
+                        budget={reviewedBudget} inputs={activeBudget?.inputs}
+                        setBudget={(inputs, summary) => setBudgetReview({context: budgetContext, inputs, summary})}
                         matched={matchedIncome} incomeWarning={incomeWarning}
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
