@@ -80,7 +80,7 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
             company, CentralAuthVerifier(ISSUER, "test-client", keys), self.store,
             BackchannelCodeExchanger(token_url, "test-client", CALLBACK, httpx.MockTransport(self.exchange)),
             OidcIdTokenVerifier(ISSUER, "test-client", keys), self.store)
-        auth = auth_routes.AuthRouteConfig(login, self.store, PUBLIC)
+        auth = self.auth = auth_routes.AuthRouteConfig(login, self.store, PUBLIC)
         app = FastAPI()
         app.include_router(auth_routes.router)
         app.include_router(borrower_portal.router)
@@ -136,6 +136,25 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.headers["location"], PUBLIC + "/borrower/")
             self.assertIn("HttpOnly", response.headers["set-cookie"])
         return response
+
+    async def test_activation_stays_unavailable(self):
+        # The reviewed gateway must not accept the upstream account
+        # provisioner, which can activate links and bypass its token vault.
+        app = FastAPI()
+        auth = self.auth
+        unsafe = replace(auth, login=replace(auth.login, provisioner=object()))
+        with self.assertRaisesRegex(ValueError, "Activation is disabled"):
+            _bind(app, auth.login.tenant_id, auth=unsafe,
+                  public_key=self.hub.public_key(), token_for=lambda *_: self.token)
+        self.assertIsNone(getattr(app.state, "auth_route_config", None))
+        self.assertIsNone(getattr(app.state, "borrower_portal", None))
+        for signed_in in (False, True):
+            if signed_in:
+                await self.login()
+            response = await self.browser.post("/api/v1/auth/activate",
+                json={"code": "a" * 32, "consent": True})
+            self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.paths, [])
 
     async def test_loan_schedule_and_logout(self):
         self.assertEqual((await self.browser.get(PORTAL)).status_code, 401)

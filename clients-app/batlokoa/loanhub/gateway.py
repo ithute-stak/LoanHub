@@ -70,6 +70,10 @@ def _bind(app, company, *, auth=None, public_key=None, token_for=None):
         from backend.app.borrower_portal import configure_portal
         if not isinstance(auth, AuthRouteConfig) or public_key is None or not callable(token_for):
             raise ValueError("Verified customer login, public key and vault required")
+        # Activation can create account links and issue a separate grant
+        # which the upstream portal resolves instead of our guarded vault.
+        if auth.login.provisioner is not None:
+            raise ValueError("Activation is disabled")
         configure_portal(app, auth=auth, company=company, origin=API,
                          public_key=public_key, token_for=token_for, applications=False, signing=False)
     if lending_staff is not None:
