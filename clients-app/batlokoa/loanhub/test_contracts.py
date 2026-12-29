@@ -58,6 +58,42 @@ class Contracts(unittest.TestCase):
         self.assertNotIn("header_down Location", route)
         self.assertIn("reverse_proxy company:8080", route)
 
+    def test_company_build_retains_released_attendance_features(self):
+        # Preserve the original production UI switches without activating any
+        # server feature or introducing location monitoring into the review.
+        upstream = source(".github/workflows/publish-production-attendance.yml")
+        step = upstream.split("name: Compile production attendance web", 1)[1].split("- name:", 1)[0]
+        released = set(re.findall(r"--dart-define=([A-Z_]+)=true", step))
+        self.assertEqual(len(released), 6)
+        build = source("loanhub/build.sh")
+        company = build.split("flutter build web", 2)[1]
+        borrower = build.split("flutter build web", 2)[2]
+        self.assertEqual(set(re.findall(r"--dart-define=([A-Z_]+)=true", company)),
+                         released | {"STAFF_LENDING_ENABLED"})
+        self.assertNotIn("--dart-define=", borrower)
+        self.assertNotIn("STAFF_MONITORING_ENABLED=true", build)
+        self.assertNotIn("STAFF_LOGIN_LOCATION_ENABLED=true", build)
+
+    def test_packaging_preserves_portal_specific_permissions(self):
+        import tempfile
+        from loanhub.stage import stage
+        with tempfile.TemporaryDirectory() as work:
+            stage(Path(work))
+            # Use the reviewed upstream attendance policy for staff only.
+            config = Path(work) / "review-nginx"
+            company = (config / "company.conf").read_text()
+            borrower = (config / "borrower.conf").read_text()
+            self.assertEqual(company, source("deploy/nginx.attendance-staging.conf"))
+            self.assertEqual(borrower, source("deploy/nginx.conf"))
+            for app, text in (("company", company), ("borrower", borrower)):
+                flags = re.findall(r'Permissions-Policy "([^"]+)"', text)
+                self.assertEqual(len(flags), 5)
+                self.assertEqual(set(flags), {"camera=(), microphone=(), geolocation=" +
+                                                    ("(self)" if app == "company" else "()")})
+                self.assertEqual(text.count('X-Frame-Options "DENY"'), 5)
+            self.assertIn('cp "$work/review-nginx/$app.conf" "$work/$app/deploy/nginx.conf"',
+                          source("loanhub/build.sh"))
+
     def test_portal_pages_resolve_their_own_bootstrap(self):
         from loanhub.web_build import check_entry, portal_page
         template = source("web/index.html")

@@ -12,9 +12,15 @@ def stage(work):
     if not work.is_dir() or any(work.iterdir()):
         raise ValueError("An empty build directory is required")
     gateway = work / "gateway"
+    # The upstream attendance template permits same-origin location access
+    # on explicit staff actions. Keep the borrower template restrictive.
+    web_configs = {"deploy/nginx.attendance-staging.conf": "company.conf",
+                   "deploy/nginx.conf": "borrower.conf"}
     for name in verify():
-        if name.startswith(("lib/", "test/", "assets/", "web/")) or name in {
-                "analysis_options.yaml", "pubspec.yaml", "Dockerfile.web", "deploy/nginx.conf"}:
+        if name in web_configs:
+            dest = work / "review-nginx" / web_configs[name]
+        elif name.startswith(("lib/", "test/", "assets/", "web/")) or name in {
+                "analysis_options.yaml", "pubspec.yaml", "Dockerfile.web"}:
             dest = work / name
         elif name.startswith("backend/app/") or name == "backend/requirements.txt":
             dest = gateway / name
