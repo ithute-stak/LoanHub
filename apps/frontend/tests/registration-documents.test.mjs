@@ -267,3 +267,29 @@ test("editing a restored budget removes the prior estimate and recalculates with
   assert.equal(request.payroll,matched);
   assert.equal("payroll" in state.draft.inputs,false);
 });
+
+const validateBudget=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+  incomeSource.indexOf("function budgetErrors("),incomeSource.indexOf("function reviewSummary(")))+"\nbudgetErrors");
+
+test("invalid amounts and dependant counts identify the field before sending an estimate",()=>{
+  for (const [key,value] of [["living","-1"],["debt","0.001"],["dependants","1.5"],["dependants","1000"],
+    ["dependants","-1"],["loanhub","0"],["payroll_debt","1e2"],["living","1000000000000"],["net","0"],["net",""]]) {
+    const args=[{...amounts,[key]:value},false,null,600,true,false];
+    assert.ok(validateBudget(...args)[key],key);
+    assert.equal(requestBudget(...args),null);
+  }
+  assert.ok(requestBudget({...amounts,dependants:"999",living:"999999999999.99"},false,null,600,true,false));
+  assert.equal(requestBudget(amounts,true,{...matched,net:"0"},600,true,false),null);
+  assert.equal(requestBudget(amounts,true,matched,NaN,true,false),null);
+});
+
+test("simulated payroll compares payments in cents and distinguishes the two limits",()=>{
+  const tiny={...amounts,net:"-20",debt:"0.10",loanhub:"-1",payroll_debt:"0.30"};
+  const slip={...matched,gross:"4000.30",deductions:"0.30"};
+  assert.ok(requestBudget(tiny,true,slip,0.20,false,false));
+  const excess={...tiny,payroll_debt:"0.31"};
+  assert.match(validateBudget(excess,true,slip,0.21,false,false).payroll_debt,/payslip deductions/);
+  assert.match(validateBudget(excess,true,matched,0.20,false,false).payroll_debt,/listed monthly/);
+  assert.equal(requestBudget(excess,true,matched,0.20,false,false),null);
+  assert.ok(requestBudget({...excess,net:"4000"},false,slip,0.21,false,false));
+});
