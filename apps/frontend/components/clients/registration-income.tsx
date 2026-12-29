@@ -9,9 +9,30 @@ type Payroll = {
   staff?: string | null; reference?: string | null; period?: string | null;
   gross?: string; deductions?: string; net?: string;
 };
-type Budget = { disposable: string; estimate: string };
+export type MatchedIncome = {
+  gross: string; deductions: string; net: string; receipt: string; signature: string;
+};
+type Budget = {
+  disposable: string; estimate: string; monthly_commitments: string; outside_payroll: string;
+  allowances: string; minimum_remaining: string; remaining: string; source: "manual" | "matched_payslip";
+};
+type Inputs = Record<"net" | "living" | "debt" | "dependants" | "loanhub" | "payroll_debt", string>;
 
-export function RegistrationIncome({ file, government, verified, checking, commitment, employee, verify, applyGross }: {
+function budgetRequest(inputs: Inputs, government: boolean, matched: MatchedIncome | null | undefined,
+                       commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
+  if (government && !matched) return null;
+  const { net, living, debt, dependants, loanhub, payroll_debt } = inputs;
+  if (!living || !debt || !dependants || !payroll_debt || (!government && !net)) return null;
+  if (hasLoanHubPayments && !(Number(loanhub) > 0)) return null;
+  if (missingInstalments && !(Number(debt) > 0)) return null;
+  return {
+    ...(government ? {payroll: matched} : {net}),
+    living, debt, dependants, payroll_debt, tracked: commitment.toFixed(2),
+    loanhub: hasLoanHubPayments ? loanhub : "0",
+  };
+}
+
+export function RegistrationIncome({ file, government, verified, checking, commitment, employee, verify, applyGross, matched, hasLoanHubPayments, missingInstalments }: {
   file?: File;
   government: boolean;
   verified: boolean;
@@ -19,19 +40,26 @@ export function RegistrationIncome({ file, government, verified, checking, commi
   commitment: number;
   employee: string;
   verify: (number: string) => void;
-  applyGross: (amount: number) => void;
+  matched?: MatchedIncome | null;
+  hasLoanHubPayments: boolean;
+  missingInstalments: boolean;
+  applyGross?: (amount: number) => void;
 }) {
   const pending = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
   const [budget, setBudget] = useState<Budget>();
-  const [inputs, setInputs] = useState({ net: "", living: "", debt: "", dependants: "" });
+  const [inputs, setInputs] = useState<Inputs>({ net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" });
+  const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
+  const overlap = Number(inputs.payroll_debt);
+  const total = commitment + Number(inputs.debt) + (hasLoanHubPayments ? Number(inputs.loanhub) : 0);
+  const invalidOverlap = Math.round(overlap * 100) > Math.round(total * 100) || (matched && overlap > Number(matched.deductions));
 
   useEffect(() => () => pending.current?.abort(), []);
 
   async function preview(scan: boolean) {
-    if (pending.current) return;
+    if (pending.current || (!scan && (!requestBody || invalidOverlap))) return;
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
@@ -45,7 +73,7 @@ export function RegistrationIncome({ file, government, verified, checking, commi
         const { data } = await api.post<Payroll>("/company-clients/registration-payslip-preview", body, config);
         if (!request.signal.aborted) setPay(data);
       } else {
-        const { data } = await api.post<Budget>("/company-clients/registration-budget", inputs, config);
+        const { data } = await api.post<Budget>("/company-clients/registration-budget", requestBody, config);
         if (!request.signal.aborted) setBudget(data);
       }
     } catch {
@@ -70,31 +98,53 @@ export function RegistrationIncome({ file, government, verified, checking, commi
           </div>)}
         {employee && (pay.staff || pay.reference) && employee !== pay.staff && employee !== pay.reference &&
           <p role="alert">The entered employee number differs from the numbers read. Check the original before continuing.</p>}
-        {pay.gross && pay.net ? <>
-          <p>Gross M{pay.gross} · Deductions M{pay.deductions} · Take-home M{pay.net}</p>
-          <Button type="button" variant="outline" disabled={!verified} onClick={() => {
-            applyGross(Number(pay.gross));
-            setInputs({ ...inputs, net: pay.net || "" });
-            setBudget(undefined);
-          }}>Use gross income and take-home pay</Button>
-        </> : <p>Totals could not be reconciled. Check the original and enter income manually.</p>}
+        {!matched && pay.gross && pay.net && <p>Preview only · Gross M{pay.gross} · Deductions M{pay.deductions} · Take-home M{pay.net}</p>}
       </div>}
     </>}
     <h4 className="font-semibold">Monthly affordability estimate</h4>
-    <p>Tracked external instalments · M{commitment.toFixed(2)}. Include all loan instalments paid outside payroll.
-      Exclude deductions already reflected in take-home pay. Enter zero where applicable.</p>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {([["net", "Take-home pay (M)"], ["living", "Living expenses (M)"], ["debt", "Non-payroll instalments (M)"],
-        ["dependants", "Dependants"]] as const).map(([key, label]) => <label key={key}>{label}
-        <Input type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
-          onChange={event => { setInputs({ ...inputs, [key]: event.target.value }); setBudget(undefined); setError(""); }} />
-      </label>)}
-    </div>
-    <Button type="button" variant="outline" disabled={Object.values(inputs).some(v => !v)}
-      onClick={() => void preview(false)}>Estimate monthly capacity</Button>
+    {government && !matched && <p role="status">{verified
+      ? "The payslip totals did not balance or could not be read. Attach a clearer copy to estimate affordability."
+      : "Check the payslip against the ID and CDAS to use its income."}</p>}
+    {matched && <>
+      <dl className="grid gap-2 sm:grid-cols-3">
+        {([["Gross pay", matched.gross], ["Payroll deductions", matched.deductions], ["Take-home pay", matched.net]] as const)
+          .map(([label, amount]) => <div key={label} className="rounded-lg border p-3">
+            <dt className="text-muted-foreground">{label}</dt><dd className="font-semibold tabular-nums">M{amount}</dd>
+          </div>)}
+      </dl>
+      <p>Check these amounts against the original payslip. CDAS matched the employee’s identity. The estimate uses take-home pay.</p>
+      {applyGross && <Button type="button" variant="outline" onClick={() => applyGross(Number(matched.gross))}>
+        Use gross pay as monthly income</Button>}
+      {Number(matched.net) <= 0 && <p role="alert">No positive take-home pay available.</p>}
+    </>}
+    {(!government || matched) && <>
+      <p>Tracked external instalments of <strong>M{commitment.toFixed(2)}</strong> are included automatically.
+        Enter only additional payments below. Enter zero where none apply.</p>
+      {missingInstalments && <p role="alert">Some balances have no monthly payment. Include their instalments under additional loans.</p>}
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        {([["net", "Take-home pay (M)"], ["living", "Living expenses (M)"], ["dependants", "Dependants"],
+          ["loanhub", "Open LoanHub loans per month (M)"], ["debt", "Additional monthly loan payments (M)"],
+          ["payroll_debt", "Of all loan payments, already deducted from pay (M)"]] as const).map(([key, label]) =>
+          (key === "net" && government) || (key === "loanhub" && !hasLoanHubPayments) ? null :
+            <label key={key}>{label}
+              <Input type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
+                onChange={event => { setInputs({ ...inputs, [key]: event.target.value }); setBudget(undefined); setError(""); }} />
+            </label>)}
+      </div>
+      <p className="text-xs text-muted-foreground">Include payroll loans in the loan totals. Only enter the loan portion of payroll deductions in the last field. Exclude tax, pension and insurance.</p>
+      {invalidOverlap && <p role="alert">Payroll loan payments cannot exceed total loan payments or payslip deductions.</p>}
+      <Button type="button" variant="outline" disabled={!requestBody || !!invalidOverlap || checking || Number(matched?.net) <= 0}
+        onClick={() => void preview(false)}>Estimate monthly capacity</Button>
+    </>}
     <div role="status">
-      {busy ? "Checking…" : error || (budget && <p>Disposable income M{budget.disposable} · Estimated monthly instalment limit M{budget.estimate}</p>)}
+      {busy ? "Checking…" : error || (budget && <div className="space-y-1 rounded-lg bg-muted/50 p-3 tabular-nums">
+        <p>{budget.source === "matched_payslip" ? "Matched payslip" : "Manually entered income"} · Monthly loan payments M{budget.monthly_commitments}</p>
+        <p>Payments outside payroll M{budget.outside_payroll} · Dependant allowance and policy buffer M{budget.allowances}</p>
+        <p>Disposable income M{budget.disposable} · Required minimum M{budget.minimum_remaining}</p>
+        <p className="font-semibold">Estimated monthly instalment limit M{budget.estimate}</p>
+        <p>Remaining after that instalment M{budget.remaining}</p>
+      </div>)}
     </div>
-    <p className="text-xs text-muted-foreground">Indicative only, based on entered amounts and company policy. No CDAS affordability enquiry or loan approval. Budget inputs clear when you leave this step.</p>
+    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Budget inputs clear when you leave this step.</p>
   </fieldset>;
 }
