@@ -44,6 +44,9 @@ def create_app(*, auth=None, public_key=None, token_for=None):
     check_binding(company, staff, auth)
     if getattr(app.state, "lending_mode", "") not in ("", "read"):
         raise ValueError("Unsafe lending mode")
+    if staff is not None and getattr(app.state, "lending_mode", "") == "read":
+        from .budget import install
+        install(app, staff, company)
     if getattr(app.state, "borrower_portal", None) is not None:
         raise ValueError("Customer portal already bound")
     if auth is not None:

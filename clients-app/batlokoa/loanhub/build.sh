@@ -33,7 +33,7 @@ for app in company borrower; do
   docker build --network=none --pull=false -f "$work/$app/Dockerfile.web" -t "batlokoa-$app:review" "$work/$app"
 done
 mkdir -p "$work/gateway/loanhub"
-cp loanhub/gateway.py "$work/gateway/loanhub/"
+cp loanhub/gateway.py loanhub/budget.py "$work/gateway/loanhub/"
 mkdir -p "$work/gateway/backend/app" "$work/gateway/wheels"
 cp "$BATLOKOA_WHEELS"/*.whl "$work/gateway/wheels/"
 cp backend/requirements.txt "$work/gateway/backend/"
