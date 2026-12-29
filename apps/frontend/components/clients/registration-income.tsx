@@ -18,9 +18,9 @@ export type Budget = {
   disposable: string; estimate: string; monthly_commitments: string; outside_payroll: string;
   allowances: string; minimum_remaining: string; remaining: string; source: "manual" | "matched_payslip";
 };
-type Inputs = Record<"net" | "living" | "debt" | "dependants" | "loanhub" | "payroll_debt", string>;
+export type BudgetInputs = Record<"net" | "living" | "debt" | "dependants" | "loanhub" | "payroll_debt", string>;
 
-function budgetRequest(inputs: Inputs, government: boolean, matched: MatchedIncome | null | undefined,
+function budgetRequest(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
                        commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
   if (government && !matched) return null;
   const { net, living, debt, dependants, loanhub, payroll_debt } = inputs;
@@ -76,9 +76,12 @@ function incomeDiscrepancy(declared: number | null | undefined, matched?: Matche
   return `${reason} Check the gross amount of M${gross.toFixed(2)} against the original payslip in Step 3.`;
 }
 
-export function RegistrationIncome({ budget, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments }: {
+const emptyInputs: BudgetInputs = { net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" };
+
+export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments }: {
   budget?: Budget;
-  setBudget: (value?: Budget) => void;
+  inputs?: BudgetInputs;
+  setBudget: (inputs: BudgetInputs, value?: Budget) => void;
   file?: File;
   government: boolean;
   verified: boolean;
@@ -96,7 +99,6 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
-  const [inputs, setInputs] = useState<Inputs>({ net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" });
   const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
   const overlap = Number(inputs.payroll_debt);
   const total = commitment + Number(inputs.debt) + (hasLoanHubPayments ? Number(inputs.loanhub) : 0);
@@ -109,7 +111,7 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
-    setBudget(undefined);
+    setBudget(inputs);
     setError("");
     try {
       const config = { signal: request.signal, timeout: 45000 };
@@ -120,7 +122,7 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
         if (!request.signal.aborted) setPay(data);
       } else {
         const { data } = await api.post<Budget>("/company-clients/registration-budget", requestBody, config);
-        if (!request.signal.aborted) setBudget(reviewSummary(data));
+        if (!request.signal.aborted) setBudget(inputs, reviewSummary(data));
       }
     } catch {
       if (!request.signal.aborted) setError(scan
@@ -175,7 +177,7 @@ export function RegistrationIncome({ budget, setBudget, file, government, verifi
           (key === "net" && government) || (key === "loanhub" && !hasLoanHubPayments) ? null :
             <label key={key}>{label}
               <Input type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
-                onChange={event => { setInputs({ ...inputs, [key]: event.target.value }); setBudget(undefined); setError(""); }} />
+                onChange={event => { setBudget({ ...inputs, [key]: event.target.value }); setError(""); }} />
             </label>)}
       </div>
       <p className="text-xs text-muted-foreground">Include payroll loans in the loan totals. Only enter the loan portion of payroll deductions in the last field. Exclude tax, pension and insurance.</p>
