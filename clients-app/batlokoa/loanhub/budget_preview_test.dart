@@ -16,6 +16,26 @@ void main() {
     }
   });
 
+  testWidgets('retained but undeclared debts block the estimate', (tester) async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      throw StateError('A conflicting debt declaration must not send a request');
+    });
+    addTearDown(client.close);
+    final gateway = SameOriginStaffGateway(client: client,
+      origin: Uri.parse('https://example.invalid'),
+      csrfToken: () => 'synthetic', browserManagedOrigin: true);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: BudgetPreview(
+      gateway: gateway, branch: '00000000-0000-4000-8000-000000000001',
+      instalments: const ['0.30'], hasLoans: false,
+    ))));
+    expect(find.textContaining('Re-enable existing loans'), findsOneWidget);
+    expect(find.text('Estimate'), findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+    expect(calls, 0);
+  });
+
   testWidgets('manual estimate uses same-origin gateway and clears on edit', (tester) async {
     final calls = <http.Request>[];
     var session = 'synthetic';

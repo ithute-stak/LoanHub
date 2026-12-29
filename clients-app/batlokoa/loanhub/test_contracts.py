@@ -124,6 +124,21 @@ class Contracts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Missing or linked company"):
                 verify_bundles(build)
 
+    def test_retained_debts_are_not_dropped_from_preview(self):
+        import tempfile
+        from loanhub.stage import stage
+        with tempfile.TemporaryDirectory() as work:
+            stage(Path(work))
+            page = (Path(work) / "lib/staff_client_registration_screen.dart").read_text()
+            dialog = (Path(work) / "lib/budget_preview.dart").read_text()
+            # Registration's capture contract rejects hidden retained debt rows.
+            payload = (Path(work) / "lib/staff_client_registration_payload.dart").read_text()
+            self.assertIn("!hasExistingLoans && externalDebts.isNotEmpty", payload)
+            self.assertRegex(page, r"instalments: _externalDebt\.map")
+            self.assertIn("!widget.hasLoans && widget.instalments.isNotEmpty", dialog)
+            self.assertIn("if (tracked != null) FilledButton", dialog)
+            self.assertIn("Re-enable existing loans or remove the retained debt entries", dialog)
+
     def test_review_stack_is_private(self):
         spec = yaml.safe_load(source("loanhub/compose.review.yaml"))
         self.assertEqual(spec["networks"], {"isolated": {"internal": True}})

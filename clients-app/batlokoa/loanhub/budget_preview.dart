@@ -111,12 +111,17 @@ class _BudgetPreviewState extends State<BudgetPreview> {
 
   @override
   Widget build(BuildContext context) {
-    final tracked = trackedAmount(widget.instalments);
+    // Registration rejects retained debt rows after the loan declaration is
+    // cleared. Do not let the affordability preview silently omit them.
+    final debtConflict = !widget.hasLoans && widget.instalments.isNotEmpty;
+    final tracked = debtConflict ? null : trackedAmount(widget.instalments);
     return AlertDialog(
       title: const Text('Monthly affordability'),
       scrollable: true,
       content: tracked == null
-          ? const Text('Complete the monthly instalment for each external loan first.')
+          ? Text(debtConflict
+              ? 'Re-enable existing loans or remove the retained debt entries before estimating.'
+              : 'Complete the monthly instalment for each external loan first.')
           : Form(key: form, child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text('External instalments of M$tracked are included. Enter zero where none apply.'),
               for (final entry in labels.entries)

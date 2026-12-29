@@ -8,7 +8,7 @@
  import 'staff_client_registration_payload.dart';
  import 'batlokoa_design.dart';
  import 'bfs_responsive.dart';
-@@ -896,6 +897,26 @@
+@@ -896,6 +897,24 @@
            _field('Monthly income', _income, validate: _validateIncome,
                type: const TextInputType.numberWithOptions(decimal: true)),
            _extraField('salary_date', 'Salary date'),
@@ -26,9 +26,7 @@
 +                  gateway: widget.gateway as SameOriginStaffGateway,
 +                  branch: _branch!,
 +                  hasLoans: _hasExistingLoans,
-+                  instalments: _hasExistingLoans
-+                      ? _externalDebt.map((row) => row['installment_amount']!.text).toList()
-+                      : const <String>[],
++                  instalments: _externalDebt.map((row) => row['installment_amount']!.text).toList(),
 +                ),
 +              ),
 +            ),
