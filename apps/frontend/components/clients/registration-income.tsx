@@ -21,17 +21,48 @@ export type Budget = {
 export type BudgetInputs = Record<"net" | "living" | "debt" | "dependants" | "loanhub" | "payroll_debt", string>;
 
 function budgetRequest(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
-                       commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
-  if (government && !matched) return null;
+                       commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean,
+                       errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments)) {
+  if (Object.keys(errors).length || (government && (!matched || !(Number(matched.net) > 0)))) return null;
   const { net, living, debt, dependants, loanhub, payroll_debt } = inputs;
-  if (!living || !debt || !dependants || !payroll_debt || (!government && !net)) return null;
-  if (hasLoanHubPayments && !(Number(loanhub) > 0)) return null;
-  if (missingInstalments && !(Number(debt) > 0)) return null;
   return {
     ...(government ? {payroll: matched} : {net}),
     living, debt, dependants, payroll_debt, tracked: commitment.toFixed(2),
     loanhub: hasLoanHubPayments ? loanhub : "0",
   };
+}
+
+function budgetErrors(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
+                      commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
+  const errors: Partial<Record<keyof BudgetInputs | "tracked", string>> = {};
+  // The API accepts twelve whole digits and two decimal places. Compare totals in cents.
+  function cents(key: Exclude<keyof BudgetInputs, "dependants">) {
+    const value = inputs[key];
+    if (!value) errors[key] = "Enter an amount.";
+    else if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value) || Number(value) >= 1e12)
+      errors[key] = "Use a non-negative amount with up to 12 whole digits and 2 decimal places.";
+    return Math.round(Number(value) * 100);
+  }
+
+  if (!government && cents("net") === 0 && !errors.net) errors.net = "Enter positive take-home pay.";
+  cents("living");
+  if (!/^\d+$/.test(inputs.dependants) || Number(inputs.dependants) > 999)
+    errors.dependants = "Enter a whole number from 0 to 999.";
+  const additional = cents("debt");
+  const internal = hasLoanHubPayments ? cents("loanhub") : 0;
+  if (missingInstalments && !errors.debt && !additional) errors.debt = "Include the missing monthly instalments.";
+  if (hasLoanHubPayments && !errors.loanhub && !internal) errors.loanhub = "Enter the monthly payment for open LoanHub loans.";
+  const deducted = cents("payroll_debt");
+  const tracked = Math.round(commitment * 100);
+  if (!Number.isSafeInteger(tracked) || tracked < 0 || tracked >= 1e14)
+    errors.tracked = "Check the tracked instalments in the external loan tracker.";
+  if (!errors.payroll_debt) {
+    if (government && matched && deducted > Math.round(Number(matched.deductions) * 100))
+      errors.payroll_debt = "Payroll loan payments exceed total payslip deductions.";
+    else if (!errors.debt && !errors.loanhub && !errors.tracked && deducted > tracked + additional + internal)
+      errors.payroll_debt = "Payroll loan payments exceed all listed monthly loan payments.";
+  }
+  return errors;
 }
 
 // Retain only the calculated amounts and source for the current registration.
@@ -99,15 +130,14 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
-  const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
-  const overlap = Number(inputs.payroll_debt);
-  const total = commitment + Number(inputs.debt) + (hasLoanHubPayments ? Number(inputs.loanhub) : 0);
-  const invalidOverlap = Math.round(overlap * 100) > Math.round(total * 100) || (matched && overlap > Number(matched.deductions));
+  const errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
+  const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments, errors);
+  const [visited, setVisited] = useState<Partial<Record<keyof BudgetInputs, boolean>>>({});
 
   useEffect(() => () => pending.current?.abort(), []);
 
   async function preview(scan: boolean) {
-    if (pending.current || (!scan && (!requestBody || invalidOverlap))) return;
+    if (pending.current || (!scan && !requestBody)) return;
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
@@ -176,13 +206,15 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
           ["payroll_debt", "Of all loan payments, already deducted from pay (M)"]] as const).map(([key, label]) =>
           (key === "net" && government) || (key === "loanhub" && !hasLoanHubPayments) ? null :
             <label key={key}>{label}
-              <Input type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
+              <Input aria-invalid={Boolean((visited[key] || inputs[key]) && errors[key])} type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
+                onBlur={() => setVisited(current => ({...current, [key]: true}))}
                 onChange={event => { setBudget({ ...inputs, [key]: event.target.value }); setError(""); }} />
+              {(visited[key] || inputs[key]) && errors[key] && <span role="status" className="block text-sm text-destructive">{errors[key]}</span>}
             </label>)}
       </div>
       <p className="text-xs text-muted-foreground">Include payroll loans in the loan totals. Only enter the loan portion of payroll deductions in the last field. Exclude tax, pension and insurance.</p>
-      {invalidOverlap && <p role="alert">Payroll loan payments cannot exceed total loan payments or payslip deductions.</p>}
-      <Button type="button" variant="outline" disabled={!requestBody || !!invalidOverlap || checking || Number(matched?.net) <= 0}
+      {errors.tracked && <p role="alert">{errors.tracked}</p>}
+      <Button type="button" variant="outline" disabled={!requestBody || checking}
         onClick={() => void preview(false)}>Estimate monthly capacity</Button>
     </>}
     <div role="status">
