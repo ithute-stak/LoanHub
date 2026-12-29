@@ -5,6 +5,7 @@ import json
 import re
 import time
 import unicodedata
+from datetime import date, datetime, timedelta, timezone
 
 from fastapi import HTTPException
 
@@ -35,6 +36,44 @@ def names(given, surname):
     if not all(result):
         raise HTTPException(422, "Full given names and surname needed. Check the ID and payroll details.")
     return result
+
+
+def _cdas_calendar_date(text):
+    # A birthday is a calendar date. Keep the written day even with a UTC offset.
+    if re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+        r"(?::[0-9]{2}(?:\.[0-9]{1,9})?)?(?:Z|[+-](?:0[0-9]|1[0-3]):[0-5][0-9]|[+-]14:00)?",
+        text,
+    ):
+        return datetime.fromisoformat(text).date()
+    year_first = re.fullmatch(r"([0-9]{4})([-/])([0-9]{1,2})\2([0-9]{1,2})", text)
+    if year_first:
+        return date(*(int(value) for value in year_first.group(1, 3, 4)))
+    year_last = re.fullmatch(r"([0-9]{1,2})([-/])([0-9]{1,2})\2([0-9]{4})", text)
+    if year_last:
+        first, second, year = map(int, year_last.group(1, 3, 4))
+        # Never use the applicant's date to choose between two interpretations.
+        if first > 12 or first == second:
+            return date(year, second, first)
+        if second > 12:
+            return date(year, first, second)
+    raise ValueError("Unrecognized or ambiguous CDAS date")
+
+
+def birth_date(value, source):
+    text = value.strip() if isinstance(value, str) else ""
+    try:
+        if source == "CDAS":
+            parsed = _cdas_calendar_date(text)
+        elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+            parsed = date.fromisoformat(text)
+        else:
+            raise ValueError
+        if date(1900, 1, 1) <= parsed < datetime.now(timezone(timedelta(hours=2))).date():
+            return parsed.isoformat()
+    except ValueError:
+        pass
+    raise HTTPException(422, f"{source} date of birth missing, invalid or ambiguous. Payslip not verified.")
 
 
 def inspect_documents(identity, payslip, national_id, employee_no):
@@ -69,14 +108,18 @@ def inspect_documents(identity, payslip, national_id, employee_no):
             raise HTTPException(422, "Cannot read this payslip. Attach one clear payslip page.") from None
         if employee_no not in (slip.get("staff"), slip.get("reference")):
             raise HTTPException(422, "The employee number was not found on this payslip. Check the original.")
-        return names(scanned.get("first_name"), scanned.get("last_name"))
+        return (names(scanned.get("first_name"), scanned.get("last_name")),
+                birth_date(scanned.get("date_of_birth"), "Scanned ID"))
     finally:
         registration_id_scan.slots.release()
 
 
-def check_employee(employee, employee_no, scanned_names):
+def check_employee(employee, employee_no, scanned_names, scanned_dob):
     if str(employee.get("EmployeeNo") or "").strip() != employee_no:
         raise HTTPException(422, "CDAS returned a different employee number. Verification failed.")
+    if birth_date(employee.get("DOB"), "CDAS") != scanned_dob:
+        raise HTTPException(422, {"code": "PAYSLIP_DOB_MISMATCH",
+                                  "message": "Payslip rejected. The CDAS date of birth differs from the scanned ID."})
     payroll_names = names(employee.get("Name"), employee.get("Surname"))
     if payroll_names != scanned_names:
         if payroll_names[1] == scanned_names[1] and payroll_names[0].split()[0] == scanned_names[0].split()[0]:
@@ -96,9 +139,9 @@ def _digest(upload):
     return digest.hexdigest()
 
 
-def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry, verified_names):
+def proof(context, branch, environment, national_id, employee_no, identity, payslip, expiry, verified_names, verified_dob):
     # The receipt exposes only its expiry and a MAC, never a payroll or national ID.
-    body = json.dumps(["registration-payroll-names-v2", verified_names, str(context.company_id), str(context.user.id),
+    body = json.dumps(["registration-payroll-dob-v3", verified_names, verified_dob, str(context.company_id), str(context.user.id),
                        str(branch or context.branch_id), environment, national_id, employee_no,
                        _digest(identity), _digest(payslip), expiry], separators=(",", ":")).encode()
     return f"{expiry}." + hmac.digest(settings.SECRET_KEY.encode(), body, "sha256").hex()
@@ -112,6 +155,7 @@ def require_proof(context, environment, payload, identity_type, identity, paysli
             context, payload.branch_id, environment, (payload.national_id or "").strip(),
             (payload.cdas_employee_number or "").strip(), identity, payslip, expiry,
             names(f"{payload.first_name} {payload.middle_name or ''}", payload.last_name),
+            payload.date_of_birth.isoformat(),
         )):
             return
-    raise HTTPException(422, "Verify this payslip against the names on the scanned ID with CDAS in Step 3.")
+    raise HTTPException(422, "Verify this payslip against the names and date of birth on the scanned ID with CDAS in Step 3.")

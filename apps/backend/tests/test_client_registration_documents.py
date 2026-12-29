@@ -391,6 +391,13 @@ def test_uncertain_commit_never_deletes_evidence(registration, code, disconnecte
 
 @pytest.mark.parametrize("extra, outcome", [
     ({}, "match"), ({"Name": "  SAMPLE ", "Surname": "borrower", "NID": "012345678900"}, "match"),
+    ({"DOB": " 1990-01-01 "}, "match"), ({"DOB": "1990-01-02"}, "dob_mismatch"),
+    ({"DOB": "1990-01-01T00:00:00+02:00"}, "match"),
+    ({"DOB": "1990/1/1"}, "match"), ({"DOB": "01-01-1990"}, "match"),
+    ({"DOB": "13/01/1990"}, "dob_mismatch"), ({"DOB": "01/13/1990"}, "dob_mismatch"),
+    ({"DOB": None}, "unverified"), ({"DOB": ""}, "unverified"),
+    ({"DOB": "01/02/1990"}, "unverified"), ({"DOB": "1990-02-29"}, "unverified"),
+    ({"DOB": "2990-01-01"}, "unverified"), ({}, "missing_scan_dob"), ({}, "edit_dob"),
     ({"Name": "Sam"}, "mismatch"), ({"Surname": "Other"}, "mismatch"),
     ({"Name": "Borrower", "Surname": "Sample"}, "mismatch"),
     ({"Name": None}, "unverified"), ({"Surname": ""}, "unverified"),
@@ -406,7 +413,7 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
     submit, create, _, ctx, db, storage = registration
     client = object.__new__(CdasClient)
     employee, nid = "0000001", "012345678901"
-    post = AsyncMock(return_value={"EmployeeNo": employee, "Name": "Sample", "Surname": "Borrower", **extra})
+    post = AsyncMock(return_value={"EmployeeNo": employee, "Name": "Sample", "Surname": "Borrower", "DOB": BASE["date_of_birth"], **extra})
     monkeypatch.setattr(client, "_post_authenticated", post)
     record = MagicMock()
     monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
@@ -415,14 +422,17 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
     monkeypatch.setattr(cdas, "get_company_cdas_client", lambda *a, **kw: client)
     monkeypatch.setattr(payroll, "_scan_content", lambda data: "clean")
     monkeypatch.setattr(payroll.registration_id_scan, "scan",
-                        lambda raw: {"first_name": "Sample", "last_name": "Borrower", "national_id": "012345678900" if outcome == "scan" else nid})
+                        lambda raw: {"first_name": "Sample", "last_name": "Borrower",
+                                     "date_of_birth": None if outcome == "missing_scan_dob" else BASE["date_of_birth"],
+                                     "national_id": "012345678900" if outcome == "scan" else nid})
     monkeypatch.setattr(payroll.registration_payslip, "preview",
                         lambda raw: {"staff": "0000003" if outcome == "slip" else employee})
     monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
 
     def verify():
         return asyncio.run(route.registration_payroll_check(route.Response(), "Other" if outcome == "edit" else "Sample",
-                                                            "Borrower", nid, employee,
+                                                            "Borrower", "1990-01-02" if outcome == "edit_dob" else BASE["date_of_birth"],
+                                                            nid, employee,
                                                             pdf(), pdf(), None, db, ctx))
 
     if outcome != "match":
@@ -430,13 +440,16 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
             verify()
         assert error.value.status_code == 422
         assert ("PAYSLIP_NAME_MISMATCH" in str(error.value.detail)) == (outcome == "mismatch")
+        assert ("PAYSLIP_DOB_MISMATCH" in str(error.value.detail)) == (outcome == "dob_mismatch")
+        assert BASE["date_of_birth"] not in str(error.value.detail)
         assert nid not in str(error.value.detail)
-        assert post.await_count == record.call_count == int(outcome not in ("scan", "slip", "edit"))
+        assert post.await_count == record.call_count == int(outcome not in ("scan", "slip", "edit", "missing_scan_dob", "edit_dob"))
         create.assert_not_called()
         storage.put.assert_not_called()
         return
 
     result = verify()
+    assert BASE["date_of_birth"] not in str(result)
     assert nid not in str(result)
     record.assert_called_once()
     assert "NID" not in asyncio.run(client.get_employee_details(employee))
@@ -444,7 +457,7 @@ def test_payroll_identity(registration, monkeypatch, extra, outcome):
                    cdas_employee_number=employee, payroll_proof=result["proof"])
     changed = b"%PDF-1.4\nother\n%%EOF"
     for fields, files in [
-        ({"first_name": "Other"}, {}), ({"middle_name": "Another"}, {}), ({"last_name": "Different"}, {}),
+        ({"date_of_birth": "1990-01-02"}, {}), ({"first_name": "Other"}, {}), ({"middle_name": "Another"}, {}), ({"last_name": "Different"}, {}),
         ({"payroll_proof": None}, {}), ({"national_id": "012345678900"}, {}),
         ({"cdas_employee_number": "0000002"}, {}), ({"branch_id": str(uuid4())}, {}),
         ({}, {"identity": None}), ({}, {"identity": pdf(changed)}), ({}, {"payslip": pdf(changed)}),
@@ -474,7 +487,8 @@ def test_other_verifications_cannot_authorize_link(registration, monkeypatch, ch
     monkeypatch.setattr(cdas, "_company_cdas_environment", lambda *_: "test")
     monkeypatch.setattr(payroll.registration_payslip, "single_page", lambda raw: True)
     receipt = payroll.proof(ctx, None, "other" if change == "environment" else "test",
-                            BASE["national_id"], "0000001", pdf(), pdf(), int(payroll.time.time()) + 60, payroll.names("Sample", "Borrower"))
+                            BASE["national_id"], "0000001", pdf(), pdf(), int(payroll.time.time()) + 60, payroll.names("Sample", "Borrower"),
+                            BASE["date_of_birth"])
     if change == "company":
         ctx.company_id = uuid4()
     elif change == "user":
@@ -494,3 +508,82 @@ def test_payroll_names_preserve_order_and_normalize_typography():
     from services.registration_payroll import names
     assert names(" Sample   Extra ", "Ma’Test") == names("SAMPLE EXTRA", "Ma'Test")
     assert names("Extra Sample", "Ma'Test") != names("Sample Extra", "Ma'Test")
+
+
+def test_payroll_birth_date_multipart_and_rejection(registration, monkeypatch):
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routers import cdas_api as cdas
+    from services import registration_payroll as payroll
+
+    _, create, _, ctx, db, storage = registration
+    app = FastAPI()
+    app.include_router(route.router)
+    app.dependency_overrides[route.get_db] = lambda: db
+    app.dependency_overrides[route.get_tenant_context] = lambda: ctx
+    dob = "1992-02-29"
+    employee = {"Name": "Sample", "Surname": "Borrower", "EmployeeNo": "0000001"}
+    provider = SimpleNamespace(get_employee_details=AsyncMock(return_value=employee))
+    monkeypatch.setattr(cdas, "_prepare_cdas_business_operation", lambda *a, **kw: "test")
+    monkeypatch.setattr(cdas, "_record_cdas_business_operation", MagicMock())
+    monkeypatch.setattr(cdas, "get_company_cdas_client", lambda *a, **kw: provider)
+    monkeypatch.setattr(payroll, "_scan_content", lambda data: "clean")
+    monkeypatch.setattr(payroll.registration_id_scan, "scan", lambda raw: {**BASE, "date_of_birth": dob})
+    monkeypatch.setattr(payroll.registration_payslip, "preview", lambda raw: {"staff": employee["EmployeeNo"]})
+    endpoint = "/company-clients/registration-payroll-check"
+    fields = dict(national_id=BASE["national_id"], employee_no=employee["EmployeeNo"],
+                  given_names="Sample", surname="Borrower")
+    files = {key: ("synthetic.pdf", b"%PDF-1.4\n%%EOF", "application/pdf") for key in ("identity", "payslip")}
+    with TestClient(app) as client:
+        for dates in ({}, {"date_of_birth": [dob, dob]}, {"date_of_birth": "1992-03-01"}):
+            response = client.post(endpoint, data={**fields, **dates}, files=files)
+            assert response.status_code == 422
+            assert dob not in response.text
+        provider.get_employee_details.assert_not_awaited()
+        fields["date_of_birth"] = dob
+        missing = client.post(endpoint, data=fields, files=files)
+        assert missing.status_code == 422 and "not verified" in missing.text
+        employee["DOB"] = "1992-02-28"
+        rejected = client.post(endpoint, data=fields, files=files)
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "PAYSLIP_DOB_MISMATCH"
+        assert employee["DOB"] not in rejected.text
+        employee["DOB"] = dob
+        verified = client.post(endpoint, data=fields, files=files)
+        assert verified.status_code == 200 and verified.json()["proof"]
+        assert "no-store" in verified.headers["cache-control"]
+        assert all(dob not in r.text for r in (missing, rejected, verified))
+    assert provider.get_employee_details.await_count == 3
+    create.assert_not_called()
+    storage.put.assert_not_called()
+    db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("raw", [
+    "29/02/1992", "2-29-1992", "1992/2/29", "1992-02-29T00:00:00.0000000+02:00",
+    "1992-02-29 23:59:59-04:00", "1992-02-29T00:00Z",
+])
+def test_cdas_calendar_day_is_preserved(raw):
+    from services.registration_payroll import birth_date
+
+    assert birth_date(raw, "CDAS") == "1992-02-29"
+    for source in ("Scanned ID", "Registration"):
+        with pytest.raises(HTTPException):
+            birth_date(raw, source)
+
+
+@pytest.mark.parametrize("raw", [
+    "03/04/1990", "4-3-1990", "29-02-1991", "1990/02-10", "1990-01-01T25:00",
+    "1990-01-01T00:00+02:60", "1990-01-01 extra", "01/01/90", "0001-01-01",
+    "19900101", 19900101, False, "0/0/1990", "1990-00-00",
+])
+def test_uncertain_cdas_dates_never_become_mismatches(raw):
+    from services.registration_payroll import check_employee
+
+    record = dict(EmployeeNo="0000001", Name="Sample", Surname="Borrower", DOB=raw)
+    with pytest.raises(HTTPException) as error:
+        check_employee(record, "0000001", ("sample", "borrower"), "1990-04-03")
+    assert error.value.status_code == 422
+    assert "not verified" in error.value.detail
+    assert str(raw) not in error.value.detail

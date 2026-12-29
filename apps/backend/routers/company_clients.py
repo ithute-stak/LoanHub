@@ -2385,7 +2385,7 @@ class RegistrationRoute(APIRoute):
 async def _check_registration_parts(request: Request) -> None:
     # FastAPI binds one value per field. Do not silently keep the last copy.
     form = await request.form()
-    for key in ("given_names", "surname", "employee_no", "national_id", "branch_id", "registration", "identity_type", "identity", "payslip", "bank_statement"):
+    for key in ("date_of_birth", "given_names", "surname", "employee_no", "national_id", "branch_id", "registration", "identity_type", "identity", "payslip", "bank_statement"):
         if len(form.getlist(key)) > 1:
             raise HTTPException(422, "Submit only one value for each registration field.")
 
@@ -2525,7 +2525,7 @@ def _discard_registration_uploads(staged_keys: list[str]) -> None:
 
 async def registration_payroll_check(
     response: Response, given_names: str = Form(...), surname: str = Form(...),
-    national_id: str = Form(...), employee_no: str = Form(...),
+    date_of_birth: str = Form(...), national_id: str = Form(...), employee_no: str = Form(...),
     identity: UploadFile = File(...), payslip: UploadFile = File(...),
     branch_id: UUID | None = Form(None), db: Session = Depends(get_db),
     context: TenantContext = Depends(get_tenant_context),
@@ -2540,7 +2540,11 @@ async def registration_payroll_check(
     national_id, employee_no = national_id.strip(), employee_no.strip()
     await _preflight_registration_file("national_id", identity)
     await _preflight_registration_file("payslip", payslip)
-    scanned_names = await run_in_threadpool(payroll.inspect_documents, identity, payslip, national_id, employee_no)
+    scanned_names, scanned_dob = await run_in_threadpool(
+        payroll.inspect_documents, identity, payslip, national_id, employee_no,
+    )
+    if scanned_dob != payroll.birth_date(date_of_birth, "Registration"):
+        raise HTTPException(422, "Check the registration date of birth against the scanned ID before using CDAS.")
     if scanned_names != payroll.names(given_names, surname):
         raise HTTPException(422, "Check the registration names against the scanned ID before using CDAS.")
     operation = "employee_verification"
@@ -2552,10 +2556,10 @@ async def registration_payroll_check(
         raise HTTPException(502, "CDAS could not confirm this employee. Check the number and try again.") from None
     cdas._record_cdas_business_operation(db, context=context, environment=environment,
                                          operation_type=operation, source_reference=employee_no)
-    payroll.check_employee(employee, employee_no, scanned_names)
+    payroll.check_employee(employee, employee_no, scanned_names, scanned_dob)
     expiry = int(time()) + 900
     receipt = await run_in_threadpool(payroll.proof, context, branch_id, environment, national_id,
-                                      employee_no, identity, payslip, expiry, scanned_names)
+                                      employee_no, identity, payslip, expiry, scanned_names, scanned_dob)
     return {"ok": True, "proof": receipt, "expires_at": expiry}
 
 
