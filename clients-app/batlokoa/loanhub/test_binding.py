@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from backend.app.loanhub_identity_verifier import LoanHubIdentityVerifier
 from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
-from loanhub.gateway import API, PUBLIC, tenant, check_binding
+from loanhub.gateway import API, PUBLIC, tenant, check_binding, check_startup
 
 
 class BindingTest(unittest.TestCase):
@@ -28,6 +28,7 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(tenant(self.env), self.company)
         for env in ({}, {"LOANHUB_BATLOKOA_COMPANY_ID": "0"*32},
                     {**self.env, "BATLOKOA_EMPLOYEE_COMPANY_ID": str(self.other)},
+                    {**self.env, "BORROWER_PORTAL_COMPANY_ID": str(self.other)},
                     {**self.env, "BATLOKOA_ATTENDANCE_COMPANY_ID": str(self.other)}):
             with self.assertRaises(ValueError):
                 tenant(env)
@@ -39,11 +40,16 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(tenant({**self.env, "BATLOKOA_LENDING_MODE": "read"}), self.company)
 
     def test_server_configuration(self):
-        auth = SimpleNamespace(login=SimpleNamespace(tenant_id=self.company), public_origin=PUBLIC)
+        sessions = object()
+        login = SimpleNamespace(tenant_id=self.company, sessions=sessions,
+                                redirect_uri=PUBLIC + "/api/v1/auth/callback")
+        auth = SimpleNamespace(login=login, public_origin=PUBLIC, sessions=sessions)
         staff = SimpleNamespace(verifier=SimpleNamespace(_company_id=self.company),
                                 public_origin=PUBLIC, loanhub_origin=API)
         check_binding(self.company, staff, auth)
         for obj, field, value in ((auth.login, "tenant_id", self.other),
+                                  (auth.login, "redirect_uri", PUBLIC + "/other/api/v1/auth/callback"),
+                                  (auth, "sessions", object()),
                                   (staff.verifier, "_company_id", self.other),
                                   (staff, "loanhub_origin", "https://invalid.example")):
             previous = getattr(obj, field)
@@ -51,6 +57,15 @@ class BindingTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_binding(self.company, staff, auth)
             setattr(obj, field, previous)
+
+    def test_startup_rejects_partial_or_reused_bindings(self):
+        self.assertIsNone(check_startup(SimpleNamespace(), self.company, None))
+        for fields in (dict(batlokoa_binding=self.company), dict(batlokoa_binding=self.other),
+                       dict(auth_route_config=object()), dict(borrower_portal=object()),
+                       dict(lending_mode="read"), dict(lending_mode="cash"),
+                       dict(staff_account_creation_enabled=True)):
+            with self.assertRaises(ValueError):
+                check_startup(SimpleNamespace(**fields), self.company, None)
 
     def test_authenticated_staff_context(self):
         def respond(request):
@@ -78,3 +93,101 @@ class BindingTest(unittest.TestCase):
             self.assertIsNotNone(verify(self.token, str(self.company), str(self.borrower)))
             self.assertIsNone(verify(self.token, str(self.other), str(self.borrower)))
             self.assertIsNone(verify(self.token, str(self.company), str(uuid4())))
+
+    def test_staff_directory_is_bound_to_verified_membership(self):
+        from backend.app.loanhub_staff_clients import LoanHubStaffClientDirectory, StaffDirectoryUnavailable
+        from backend.app.staff_authorization import StaffAccessDenied
+
+        branch = uuid4()
+        membership = dict(company_id=str(self.company), role="loan_officer",
+                          is_active=True, branch_id=str(branch))
+        row = dict(id=str(uuid4()), full_name="Synthetic Client", account_reference="TEST-001",
+                   company_id=str(self.company), branch_id=str(branch), status="active")
+        calls = []
+
+        def respond(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.headers["authorization"], "Bearer " + self.token)
+            calls.append(request.url.path)
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json=dict(id=str(self.user), role="loan_officer",
+                    is_active=True, is_verified=True, must_change_password=False, memberships=[membership]))
+            self.assertEqual(request.url.path, "/api/v1/company-clients")
+            self.assertEqual(request.headers["x-company-id"], str(self.company))
+            self.assertEqual(request.headers["x-active-role"], "loan_officer")
+            self.assertEqual(request.url.params["branch_id"], str(branch))
+            return httpx.Response(200, json=[row])
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            verify = LoanHubStaffVerifier(origin=API, public_key=self.key.public_key(),
+                batlokoa_company_id=self.company, client=client, company_lending=True).verify
+            staff = verify(self.token)
+            directory = LoanHubStaffClientDirectory(origin=API, client=client)
+            args = dict(verified_staff=staff, staff_access_token=self.token)
+            self.assertEqual(directory.search(**args)[0].branch_id, branch)
+            with self.assertRaises(StaffAccessDenied):
+                directory.search(**args, branch_id=uuid4())
+            self.assertEqual(len(calls), 2)
+            for key in ("branch_id", "company_id"):
+                previous, row[key] = row[key], str(uuid4())
+                with self.assertRaises(StaffDirectoryUnavailable):
+                    directory.search(**args)
+                row[key] = previous
+            membership["company_id"] = str(self.other)
+            with self.assertRaises(StaffVerificationUnavailable):
+                verify(self.token)
+
+    def test_scoped_loan_read_adapter(self):
+        # This is the upstream read adapter, not the separate OIDC portal route.
+        import asyncio
+        from backend.app.borrower_credential_gate import GuardedBorrowerTokenSource
+        from backend.app.loanhub_adapter import LoanHubBorrowerReadAdapter, LoanHubReadError
+        from backend.app.loanhub_grant_broker import LoanHubBorrowerGrantBroker
+        from backend.app.loanhub_remote_borrower_context import LoanHubRemoteBorrowerContext
+
+        company, borrower = str(self.company), str(self.borrower)
+        context = dict(user_id=str(self.user), role="borrower", company_id=company, borrower_id=borrower,
+                       account_active=True, session_active=True)
+        row = dict(id=str(uuid4()), status="active", balance="234.05", company_id=company, borrower_id=borrower)
+        paths = []
+
+        def respond(request):
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.headers["authorization"], "Bearer " + self.token)
+            paths.append(request.url.path)
+            if request.url.path == "/api/v1/auth/me":
+                return httpx.Response(200, json=dict(id=str(self.user), role="borrower",
+                    is_active=True, is_verified=True, must_change_password=False))
+            if request.url.path == "/api/v1/auth/borrower-context":
+                self.assertEqual(request.url.params["company_id"], company)
+                return httpx.Response(200, json=context)
+            self.assertEqual(request.url.path, "/api/v1/loans/")
+            self.assertNotIn("x-active-role", request.headers)
+            return httpx.Response(200, json=[row])
+
+        async def exercise():
+            transport = httpx.MockTransport(respond)
+            with httpx.Client(transport=transport) as client:
+                verify = LoanHubIdentityVerifier(base_url=API, public_key=self.key.public_key(), client=client,
+                    resolve_remote_borrower_context=LoanHubRemoteBorrowerContext(base_url=API, client=client))
+                broker = LoanHubBorrowerGrantBroker(token_for=lambda *_: self.token, verify_token_for=verify)
+                async with httpx.AsyncClient(transport=transport) as http:
+                    read = LoanHubBorrowerReadAdapter(base_url=API, client=http,
+                        borrower_token_for=GuardedBorrowerTokenSource(broker)).list_customer_loans
+                    args = dict(tenant_id=company, customer_id=borrower)
+                    self.assertEqual((await read(**args))[0].outstanding.minor_units, 23405)
+                    self.assertEqual(paths, ["/api/v1/auth/me", "/api/v1/auth/borrower-context", "/api/v1/loans/"])
+                    for field in ("company_id", "borrower_id", "user_id", "session_active", "account_active"):
+                        previous, context[field] = context[field], False if field.endswith("active") else str(uuid4())
+                        with self.assertRaises(LoanHubReadError):
+                            await read(**args)
+                        context[field] = previous
+                    self.assertEqual(paths.count("/api/v1/loans/"), 1)
+                    for key, value in (("company_id", str(self.other)), ("borrower_id", str(uuid4())),
+                                       ("balance", "234.051")):
+                        previous, row[key] = row[key], value
+                        with self.assertRaises(LoanHubReadError):
+                            await read(**args)
+                        row[key] = previous
+
+        asyncio.run(exercise())

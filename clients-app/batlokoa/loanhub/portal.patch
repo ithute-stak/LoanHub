@@ -1,0 +1,37 @@
+--- a/backend/app/lending_ui/app.js
++++ b/backend/app/lending_ui/app.js
+@@ -296,6 +296,23 @@
+  const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
+  let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
+  if(view==='clients'&&r.status==='active')add('Documents',()=>documents(r));
++ if(hostFrame&&view==='clients'&&a.lender&&r.status==='active')add('KYC status',async()=>{
++   const requested=generation;
++   const current=()=>requested===generation&&a===access&&modal.open&&panel.contains(actions)&&readProof()===initialProof;
++   let review;
++   try{review=await call('kyc',{target})}
++   catch(error){if(current())throw error;return}
++   if(!current())return;
++   const checks=['identity_verified','address_verified','phone_verified'];
++   if(!review||typeof review.status!=='string'||!review.status.trim()||
++       checks.some(key=>typeof review[key]!=='boolean'))throw Error('KYC status unavailable.');
++   const {status,identity_verified,address_verified,phone_verified,reviewed_at,expires_at}=review;
++   const note=status==='verified'&&!verified(review)
++     ? 'Verification details are incomplete. Refer this record to compliance.'
++     : 'Read only. Contact an authorised manager for changes.';
++   show('KYC · '+r.full_name,details({account_reference:r.account_reference,status,
++     identity_verified,address_verified,phone_verified,reviewed_at,expires_at}),el('p',note));
++ });
+  if(!hostFrame&&view==='clients'&&r.status==='active')add('KYC review',async()=>{
+  const review=await call('kyc',{target});
+  const items=[details(r),details(review)];
+--- a/backend/app/auth_routes.py
++++ b/backend/app/auth_routes.py
+@@ -108,7 +108,7 @@
+                 '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
+                 '<p>Use your verified phone number. For first-time access, enter the latest code '
+                 'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
+-                '<a href="/">Return to Batlokoa</a></main></html>',
++                '<a href="/borrower/">Return to borrower sign-in</a></main></html>',
+                 status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
+                                           "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
+     else:

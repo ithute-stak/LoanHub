@@ -18,6 +18,7 @@ def verify():
     if len(paths) != 362:
         raise SystemExit("Incomplete Batlokoa snapshot")
     print(f"Verified {len(paths)} upstream files")
+    return paths
 
 
 if __name__ == "__main__":

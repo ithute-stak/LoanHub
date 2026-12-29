@@ -14,7 +14,8 @@ def tenant(env):
         raise ValueError("Configure the verified existing Batlokoa company UUID") from exc
     if not company.int:
         raise ValueError("Empty tenant")
-    for key in ("BATLOKOA_EMPLOYEE_COMPANY_ID", "BATLOKOA_ATTENDANCE_COMPANY_ID"):
+    for key in ("BATLOKOA_EMPLOYEE_COMPANY_ID", "BATLOKOA_ATTENDANCE_COMPANY_ID",
+                "BORROWER_PORTAL_COMPANY_ID"):
         if key in env and env[key] != str(company):
             raise ValueError("Inconsistent tenant configuration")
     if env.get("BATLOKOA_EMPLOYEE_PILOT_MODE") and env.get("BATLOKOA_EMPLOYEE_COMPANY_ID") != str(company):
@@ -32,23 +33,33 @@ def check_binding(company, staff, auth):
     if staff is not None and (staff.verifier._company_id != company or
                               staff.public_origin != PUBLIC or staff.loanhub_origin != API):
         raise ValueError("Staff configuration mismatch")
-    if auth is not None and (auth.login.tenant_id != company or auth.public_origin != PUBLIC):
+    if auth is not None and (auth.login.tenant_id != company or auth.public_origin != PUBLIC
+                             or auth.login.redirect_uri != PUBLIC + "/api/v1/auth/callback"
+                             or auth.sessions is None or auth.login.sessions is not auth.sessions):
         raise ValueError("Customer configuration mismatch")
+
+
+def check_startup(state, company, auth):
+    # Upstream exports a process-wide application. Never install a second
+    # company's routes, session store or budget handler on a cached instance.
+    if any(getattr(state, key, None) is not None for key in (
+            "batlokoa_binding", "borrower_portal", "auth_route_config")):
+        raise ValueError("Gateway already bound")
+    staff = getattr(state, "staff_login_config", None)
+    check_binding(company, staff, auth)
+    mode = getattr(state, "lending_mode", "")
+    if mode not in ("", "read") or (mode and staff is None):
+        raise ValueError("Unsafe lending configuration")
+    if getattr(state, "staff_account_creation_enabled", False):
+        raise ValueError("Staff creation is disabled")
+    return staff if mode == "read" else None
 
 
 def create_app(*, auth=None, public_key=None, token_for=None):
     """Keep all upstream login gates. Only trusted startup code may inject customer services."""
     company = tenant(os.environ)
     from backend.app.main import app
-    staff = getattr(app.state, "staff_login_config", None)
-    check_binding(company, staff, auth)
-    if getattr(app.state, "lending_mode", "") not in ("", "read"):
-        raise ValueError("Unsafe lending mode")
-    if staff is not None and getattr(app.state, "lending_mode", "") == "read":
-        from .budget import install
-        install(app, staff, company)
-    if getattr(app.state, "borrower_portal", None) is not None:
-        raise ValueError("Customer portal already bound")
+    lending_staff = check_startup(app.state, company, auth)
     if auth is not None:
         from backend.app.auth_routes import AuthRouteConfig
         from backend.app.borrower_portal import configure_portal
@@ -56,4 +67,8 @@ def create_app(*, auth=None, public_key=None, token_for=None):
             raise ValueError("Verified customer login, public key and vault required")
         configure_portal(app, auth=auth, company=company, origin=API,
                          public_key=public_key, token_for=token_for, applications=False, signing=False)
+    if lending_staff is not None:
+        from .budget import install
+        install(app, lending_staff, company)
+    app.state.batlokoa_binding = company
     return app

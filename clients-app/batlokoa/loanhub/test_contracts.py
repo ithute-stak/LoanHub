@@ -44,6 +44,8 @@ class Contracts(unittest.TestCase):
     def test_no_demo_entry(self):
         build = source("loanhub/build.sh")
         self.assertNotIn("lib/main.dart", build)
+        self.assertEqual(build.count("--no-web-resources-cdn"), 2)
+        self.assertIn("python3 -B -m loanhub.stage", build)
         for target in ("company_web", "borrower_web"):
             self.assertIn("--target lib/" + target + ".dart", build)
             self.assertIn("void main()", source("lib/" + target + ".dart"))
@@ -64,15 +66,22 @@ class Contracts(unittest.TestCase):
             self.assertNotIn("volumes", service)
 
     def test_overlay_in_temporary_workspace(self):
-        import shutil
+        from loanhub.stage import stage
         import subprocess
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             copy = Path(work) / "lib"
-            shutil.copytree(ROOT / "lib", copy)
-            shutil.copy(ROOT / "loanhub/budget_preview.dart", copy)
-            subprocess.run(["git", "apply", "-"], cwd=work, check=True, text=True,
-                           input=source("loanhub/registration.patch"))
+            stage(Path(work))
+            gateway = Path(work) / "gateway/backend/app"
+            for path in (Path(work) / "gateway").rglob("*.py"):
+                compile(path.read_bytes(), str(path), "exec")
+            callback = (gateway / "auth_routes.py").read_text()
+            self.assertIn('href="/borrower/"', callback)
+            self.assertIn('href="/"', source("backend/app/auth_routes.py"))
+            self.assertFalse((Path(work) / ".github").exists())
+            self.assertFalse((Path(work) / "gateway/backend/tests").exists())
+            subprocess.run(["node", str(ROOT / "loanhub/portal.test.cjs"),
+                            str(gateway / "lending_ui/app.js")], check=True)
             page = (copy / "staff_client_registration_screen.dart").read_text()
             self.assertIn("!_possibleExistingIdentity", page)
             self.assertIn("_checkedBranch == _branch", page)
