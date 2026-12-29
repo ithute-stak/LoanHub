@@ -9,7 +9,7 @@ import { RegistrationRecoveryNotice } from "@/components/clients/registration-re
 import { maskedIdentifier, RegistrationPrivateValue } from "@/components/clients/registration-private-value";
 import { RegistrationErrors, type RegistrationIssue } from "@/components/clients/registration-errors";
 import { registrationFileError } from "@/lib/registration-documents";
-import { RegistrationIncome } from "@/components/clients/registration-income";
+import { RegistrationIncome, type MatchedIncome } from "@/components/clients/registration-income";
 import { RegistrationIdScan } from "@/components/clients/registration-id-scan";
 import { NewLoanDocumentPanel, type LoanSelection } from "@/components/clients/new-loan-documents";
 
@@ -340,7 +340,7 @@ export default function CompanyClientsPage() {
   const [editingReview, setEditingReview] = useState(false);
   const [clientStep, setClientStep] = useState<ClientStep>(0);
   const [clientStepErrors, setClientStepErrors] = useState<RegistrationIssue[]>([]);
-  const [cdasVerification, setCdasVerification] = useState<{number: string; proof?: string; expiresAt?: number; nationalId?: string; branch?: string | null; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
+  const [cdasVerification, setCdasVerification] = useState<{number: string; proof?: string; income?: MatchedIncome | null; expiresAt?: number; nationalId?: string; branch?: string | null; status: "idle" | "checking" | "verified" | "invalid"; message: string | null}>({number: "", status: "idle", message: null});
   const submissionPending = useRef(false);
   const registrationAttempt = useRef<string | null>(null);
   const [recovery, setRecovery] = useState<"checking" | "pending" | "unknown" | "not_found" | null>(null);
@@ -468,7 +468,7 @@ export default function CompanyClientsPage() {
       body.append("identity", identity);
       body.append("payslip", payslip);
       if (clientForm.branch_id) body.append("branch_id", clientForm.branch_id);
-      const {data} = await api.post<{ok: boolean; proof: string; expires_at: number}>(
+      const {data} = await api.post<{ok: boolean; proof: string; expires_at: number; income?: MatchedIncome | null}>(
         "/company-clients/registration-payroll-check", body, {timeout: 60000});
       if (sequence !== cdasVerificationSequence.current) return;
       if (!data.ok || !data.proof || !(data.expires_at * 1000 > Date.now())) {
@@ -476,7 +476,7 @@ export default function CompanyClientsPage() {
         return;
       }
       setCdasVerification({number, status: "verified", nationalId, branch: clientForm.branch_id,
-        proof: data.proof, expiresAt: data.expires_at * 1000, message: "Employee number, names and date of birth match CDAS. Confirm the borrower’s identity separately."});
+        proof: data.proof, income: data.income, expiresAt: data.expires_at * 1000, message: "Employee number, names and date of birth match CDAS. Confirm the borrower’s identity separately."});
     } catch (error: unknown) {
       if (sequence !== cdasVerificationSequence.current) return;
       const detail = (error as {response?: {data?: {detail?: {code?: string}}}})?.response?.data?.detail;
@@ -887,6 +887,13 @@ export default function CompanyClientsPage() {
     ? Number(existingLoanCheck?.external_debt_monthly_commitment ?? 0)
     : monthlyExternalDebtCommitment(clientForm.external_debts);
   const loanHubOutstandingTotal = Number(existingLoanCheck?.loanhub_outstanding_total || 0);
+  const hasLoanHubPayments = Boolean(existingLoanCheck?.active_loan_count || loanHubOutstandingTotal > 0);
+  const missingInstalments = existingBorrowerFound
+    ? (externalDebtBalanceTotal > 0 && externalDebtMonthlyCommitment <= 0)
+      || Boolean(existingLoanCheck?.external_debts?.some(row => !["settled", "written_off"].includes(row.status)
+        && Number(row.current_balance) > 0 && !(Number(row.monthly_installment) > 0)))
+    : clientForm.external_debts.some(row => !["settled", "written_off"].includes(row.status ?? "active")
+      && Number(row.current_balance) > 0 && !(Number(row.installment_amount) > 0));
   const combinedExistingExposure = externalDebtBalanceTotal + loanHubOutstandingTotal;
   const hideReviewValues = saving || recoveryLocked || Boolean(discardRequest) || !clientDialog;
   const incomeKey = clientStep === 2 ? "payslip" : "bank_statement";
@@ -2143,11 +2150,14 @@ export default function CompanyClientsPage() {
                         </Button>
                         {cdasVerification.message && <p role={cdasVerification.status === "invalid" ? "alert" : "status"}>{cdasVerification.message}</p>}
                       </div>}
-                      {clientStep === 2 && !existingBorrowerFound && <RegistrationIncome
-                        key={payRevision + "-" + clientForm.employment_status + "-" + clientForm.employment_type + "-" + externalDebtMonthlyCommitment}
+                      {clientStep === 2 && <RegistrationIncome
+                        key={[payRevision, clientForm.employment_status, clientForm.employment_type, externalDebtMonthlyCommitment,
+                          cdasVerification.expiresAt, cdasVerificationBlocked, existingBorrowerFound, hasLoanHubPayments, missingInstalments].join("-")}
+                        matched={cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income}
+                        hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
                         verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
-                        employee={governmentEmployeeNumber} applyGross={applyPayslipIncome}
+                        employee={governmentEmployeeNumber} applyGross={existingBorrowerFound ? undefined : applyPayslipIncome}
                         verify={applyPayslipEmployee} />}
                     </fieldset>
                   )}
