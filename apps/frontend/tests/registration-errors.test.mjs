@@ -136,3 +136,55 @@ test("expiry clears only the matching payroll confirmation", () => {
   expire();
   assert.equal(current.status,"verified");
 });
+
+test("Step 3 checks proof expiry even when the browser has delayed the timer",()=>{
+  const src=page.slice(page.indexOf("function validateClientStep("),page.indexOf("function leaveReview()"));
+  let now=999;
+  const state={clientForm:{},existingBorrowerFound:true,payslipRequired:true,registrationFiles:{payslip:{}},
+    cdasVerificationBlocked:false,cdasVerification:{expiresAt:1000},Date:{now:()=>now}};
+  const validate=runInNewContext(stripTypeScriptTypes(src)+"\nvalidateClientStep",state);
+  assert.equal(validate(2).length,0);
+  now=1000;
+  assert.equal(validate(2)[0]?.target,"documents");
+  state.cdasVerification={};
+  assert.equal(validate(2)[0]?.target,"documents");
+  state.payslipRequired=false;
+  assert.equal(validate(2).length,0);
+});
+
+test("Step 6 redirects to Step 3 if payroll expired while completing next of kin",async()=>{
+  const src=page.slice(page.indexOf("function validateClientStep("),page.indexOf("function nextClientStep()"));
+  const state={...validation,clientForm:{phone:"50000000",next_of_kin:{name:"Sample",relationship:"Sibling",phone:"50000001"}},
+    existingBorrowerFound:true,registrationFiles:{payslip:{}},payslipRequired:true,
+    cdasVerificationBlocked:true,cdasVerification:{status:"invalid"},clientStep:4,LAST_CLIENT_STEP:5,
+    editingReview:false,recoveryLocked:false,submissionPending:{current:false},documentRequest:{current:null},
+    contactRequest:{current:null},setClientStep:value=>state.clientStep=value,
+    setClientStepErrors:errors=>state.errors=errors,toast:{warning(){}}};
+  const move=runInNewContext(stripTypeScriptTypes(src)+"\nmoveToClientStep",state);
+  await move(5);
+  assert.equal(state.clientStep,2);
+  assert.equal(state.errors[0].target,"documents");
+  state.clientStep=4;
+  state.cdasVerificationBlocked=false;
+  state.cdasVerification={expiresAt:Date.now()+60000};
+  await move(5);
+  assert.equal(state.clientStep,5);
+});
+
+test("expiry during document checks clears approval before any request ID is created",()=>{
+  const src=page.slice(page.indexOf("function validateClientStep("),page.indexOf("async function moveToClientStep("));
+  // Run only the gate between file validation and request creation.
+  const gate=page.slice(page.indexOf("if (loadedScopeRef.current !== scopeKey) return;",page.indexOf("const normalizedBankAccount =")),
+                        page.indexOf("requestId = registrationAttempt.current ??"));
+  const state={clientForm:{temporary_password:"synthetic",consent_to_share_profile:true,consent_to_credit_checks:true},
+    existingBorrowerFound:true,payslipRequired:true,registrationFiles:{payslip:{}},clientStep:5,LAST_CLIENT_STEP:5,
+    cdasVerificationBlocked:false,cdasVerification:{expiresAt:1000},Date:{now:()=>1001},
+    loadedScopeRef:{current:"test"},scopeKey:"test",setClientStep:n=>state.clientStep=n,
+    setClientForm:fn=>state.clientForm=fn(state.clientForm),setEditingReview(){},setClientStepErrors(){}};
+  const allowed=runInNewContext(stripTypeScriptTypes(src)+"\n()=>{"+gate+"return true}",state);
+  assert.equal(allowed(),undefined);
+  assert.equal(state.clientStep,2);
+  assert.equal(state.clientForm.temporary_password,"");
+  assert.equal(state.clientForm.consent_to_share_profile,false);
+  assert.equal(state.clientForm.consent_to_credit_checks,false);
+});

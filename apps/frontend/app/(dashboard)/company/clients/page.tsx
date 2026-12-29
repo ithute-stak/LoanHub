@@ -1046,7 +1046,8 @@ export default function CompanyClientsPage() {
 
     if (step === 2 && payslipRequired && !registrationFiles.payslip) {
       report("documents", "Attach the government employee’s payslip.");
-    } else if (step === 2 && payslipRequired && cdasVerificationBlocked) {
+    } else if (step === 2 && payslipRequired && (cdasVerificationBlocked ||
+        !cdasVerification.expiresAt || cdasVerification.expiresAt <= Date.now())) {
       report("documents", "Check the employee number, names and date of birth with CDAS in Step 3 before continuing.");
     }
     if (step === 3 && !existingBorrowerFound) {
@@ -1092,6 +1093,16 @@ export default function CompanyClientsPage() {
     }
 
     return errors;
+  }
+
+  // Browser timers can be delayed while a tab sleeps or a preflight is pending.
+  function recheckPayroll() {
+    const errors = validateClientStep(2);
+    if (!errors.length) return true;
+    if (clientStep === LAST_CLIENT_STEP) leaveReview();
+    setClientStep(2);
+    setClientStepErrors(errors);
+    return false;
   }
 
   function leaveReview() {
@@ -1165,6 +1176,7 @@ export default function CompanyClientsPage() {
       }
     }
 
+    if (target === LAST_CLIENT_STEP && payslipRequired && !recheckPayroll()) return;
     if (returning) setEditingReview(false);
     setClientStepErrors([]);
     setClientStep(target);
@@ -1314,6 +1326,7 @@ export default function CompanyClientsPage() {
           }
         : null;
       if (loadedScopeRef.current !== scopeKey) return;
+      if (payslipRequired && !recheckPayroll()) return;
       requestId = registrationAttempt.current ?? crypto.randomUUID();
       registrationAttempt.current = requestId;
       setRecovery(null);
