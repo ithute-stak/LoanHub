@@ -392,6 +392,9 @@ def test_uncertain_commit_never_deletes_evidence(registration, code, disconnecte
 @pytest.mark.parametrize("extra, outcome", [
     ({}, "match"), ({"Name": "  SAMPLE ", "Surname": "borrower", "NID": "012345678900"}, "match"),
     ({"DOB": " 1990-01-01 "}, "match"), ({"DOB": "1990-01-02"}, "dob_mismatch"),
+    ({"DOB": "1990-01-01T00:00:00+02:00"}, "match"),
+    ({"DOB": "1990/1/1"}, "match"), ({"DOB": "01-01-1990"}, "match"),
+    ({"DOB": "13/01/1990"}, "dob_mismatch"), ({"DOB": "01/13/1990"}, "dob_mismatch"),
     ({"DOB": None}, "unverified"), ({"DOB": ""}, "unverified"),
     ({"DOB": "01/02/1990"}, "unverified"), ({"DOB": "1990-02-29"}, "unverified"),
     ({"DOB": "2990-01-01"}, "unverified"), ({}, "missing_scan_dob"), ({}, "edit_dob"),
@@ -555,3 +558,32 @@ def test_payroll_birth_date_multipart_and_rejection(registration, monkeypatch):
     create.assert_not_called()
     storage.put.assert_not_called()
     db.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("raw", [
+    "29/02/1992", "2-29-1992", "1992/2/29", "1992-02-29T00:00:00.0000000+02:00",
+    "1992-02-29 23:59:59-04:00", "1992-02-29T00:00Z",
+])
+def test_cdas_calendar_day_is_preserved(raw):
+    from services.registration_payroll import birth_date
+
+    assert birth_date(raw, "CDAS") == "1992-02-29"
+    for source in ("Scanned ID", "Registration"):
+        with pytest.raises(HTTPException):
+            birth_date(raw, source)
+
+
+@pytest.mark.parametrize("raw", [
+    "03/04/1990", "4-3-1990", "29-02-1991", "1990/02-10", "1990-01-01T25:00",
+    "1990-01-01T00:00+02:60", "1990-01-01 extra", "01/01/90", "0001-01-01",
+    "19900101", 19900101, False, "0/0/1990", "1990-00-00",
+])
+def test_uncertain_cdas_dates_never_become_mismatches(raw):
+    from services.registration_payroll import check_employee
+
+    record = dict(EmployeeNo="0000001", Name="Sample", Surname="Borrower", DOB=raw)
+    with pytest.raises(HTTPException) as error:
+        check_employee(record, "0000001", ("sample", "borrower"), "1990-04-03")
+    assert error.value.status_code == 422
+    assert "not verified" in error.value.detail
+    assert str(raw) not in error.value.detail
