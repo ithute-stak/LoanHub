@@ -216,11 +216,16 @@ test("Step 6 keeps the estimate across navigation but rejects stale and late res
   const state={scopeKey:"staff",scanGeneration:1,payRevision:1,debtRevision:1,clientForm:{branch_id:"A",monthly_income:6000,
     employment_status:"employed",employment_type:"government"},existingBorrowerFound:false,externalDebtMonthlyCommitment:400,
     externalDebtBalanceTotal:4000,loanHubOutstandingTotal:0,hasLoanHubPayments:false,missingInstalments:false,payslipRequired:true,
-    cdasVerificationBlocked:false,cdasVerification:{expiresAt:123},existingLoanCheck:{checked_at:"now"},budgetReview:null,
+    cdasVerificationBlocked:false,cdasVerification:{expiresAt:123,proof:"synthetic-proof-a",income:{signature:"synthetic-income-a"}},existingLoanCheck:{checked_at:"now"},budgetReview:null,
     useMemo:(fn,deps)=>{if(!prev || deps.some((v,i)=>v!==prev[i])) memo=fn();prev=deps;return memo;}};
   for(const changed of [{scopeKey:"other"},{scanGeneration:2},{payRevision:2},{debtRevision:2},
     {clientForm:{...state.clientForm,monthly_income:4200}},{clientForm:{...state.clientForm,branch_id:"B"}},
     {externalDebtMonthlyCommitment:800},{loanHubOutstandingTotal:200},{cdasVerificationBlocked:true},
+    // A new match within the same second can have the same expiry. Replaced
+    // evidence, changed totals or a missing signed income must discard the old estimate.
+    {cdasVerification:{...state.cdasVerification,proof:"synthetic-proof-b"}},
+    {cdasVerification:{...state.cdasVerification,income:{signature:"synthetic-income-b"}}},
+    {cdasVerification:{...state.cdasVerification,income:null}},
     {cdasVerification:{}},{existingLoanCheck:{checked_at:"later"}}]){
     const context=render(state).budgetContext;
     const inputs={net:"",living:"800.50",debt:"0",dependants:"2",loanhub:"",payroll_debt:"0"};

@@ -911,6 +911,7 @@ export default function CompanyClientsPage() {
   const matchedIncome = cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income;
   const incomeWarning = existingBorrowerFound ? null : incomeDiscrepancy(clientForm.monthly_income, matchedIncome);
   // A new context makes late results and reverted edits ineligible for review.
+  // A refreshed CDAS response can have the same expiry but different evidence.
   const budgetContext = useMemo(() => ({
     scopeKey, scanGeneration, payRevision, debtRevision, branch: clientForm.branch_id, income: clientForm.monthly_income,
     status: clientForm.employment_status, sector: clientForm.employment_type, existingBorrowerFound,
@@ -921,7 +922,7 @@ export default function CompanyClientsPage() {
     clientForm.employment_status, clientForm.employment_type, existingBorrowerFound,
     externalDebtMonthlyCommitment, externalDebtBalanceTotal, loanHubOutstandingTotal,
     hasLoanHubPayments, missingInstalments, payslipRequired, cdasVerificationBlocked,
-    cdasVerification.expiresAt, existingLoanCheck?.checked_at]);
+    cdasVerification, existingLoanCheck?.checked_at]);
   // Keep amounts in this draft only. A field edit replaces the estimate until recalculated.
   const activeBudget = budgetReview?.context === budgetContext ? budgetReview : undefined;
   const reviewedBudget = activeBudget?.summary;
