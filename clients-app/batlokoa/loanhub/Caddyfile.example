@@ -1,0 +1,21 @@
+# Inactive routing reference. Upstream names are local to the isolated review network.
+batlokoa.co.ls {
+    header Referrer-Policy no-referrer
+    header X-Content-Type-Options nosniff
+    handle /api/v1/auth/callback {
+        reverse_proxy gateway:8000 {
+            header_down Location "^https://batlokoa[.]co[.]ls/$" "/borrower/"
+        }
+    }
+    @api path /api/* /healthz
+    handle @api {
+        reverse_proxy gateway:8000
+    }
+    redir /borrower /borrower/ 308
+    handle_path /borrower/* {
+        reverse_proxy borrower:8080
+    }
+    handle {
+        reverse_proxy company:8080
+    }
+}

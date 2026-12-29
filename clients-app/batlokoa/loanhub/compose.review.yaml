@@ -1,0 +1,25 @@
+name: batlokoa-integration-review
+services:
+  company:
+    profiles: [review]
+    image: batlokoa-company:review
+    pull_policy: never
+    networks: [isolated]
+  borrower:
+    profiles: [review]
+    image: batlokoa-borrower:review
+    pull_policy: never
+    networks: [isolated]
+  gateway:
+    profiles: [review]
+    image: batlokoa-gateway:review
+    pull_policy: never
+    networks: [isolated]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOANHUB_BATLOKOA_COMPANY_ID: "${REVIEW_SYNTHETIC_COMPANY_ID:?Synthetic review UUID required}"
+networks:
+  isolated:
+    internal: true
