@@ -6,6 +6,7 @@ import re
 import time
 import unicodedata
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 from fastapi import HTTPException
 
@@ -109,7 +110,7 @@ def inspect_documents(identity, payslip, national_id, employee_no):
         if employee_no not in (slip.get("staff"), slip.get("reference")):
             raise HTTPException(422, "The employee number was not found on this payslip. Check the original.")
         return (names(scanned.get("first_name"), scanned.get("last_name")),
-                birth_date(scanned.get("date_of_birth"), "Scanned ID"))
+                birth_date(scanned.get("date_of_birth"), "Scanned ID"), reconciled_totals(slip))
     finally:
         registration_id_scan.slots.release()
 
@@ -159,3 +160,29 @@ def require_proof(context, environment, payload, identity_type, identity, paysli
         )):
             return
     raise HTTPException(422, "Verify this payslip against the names and date of birth on the scanned ID with CDAS in Step 3.")
+
+
+def reconciled_totals(slip):
+    """Only use complete, balanced totals from the same single-page OCR pass."""
+    values = [str(slip.get(key, "")) for key in ("gross", "deductions", "net")]
+    if any(not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,2})?", value) for value in values):
+        return None
+    gross, deductions, net = map(Decimal, values)
+    if gross <= 0 or gross != deductions + net:
+        return None
+    return {"gross": f"{gross:.2f}", "deductions": f"{deductions:.2f}", "net": f"{net:.2f}"}
+
+
+def sign_income(context, environment, receipt, totals):
+    # The registration receipt already binds the borrower, branch and both files.
+    data = json.dumps(["registration-income-v1", str(context.company_id), str(context.user.id),
+                       environment, receipt, totals["gross"], totals["deductions"], totals["net"]]).encode()
+    return hmac.digest(settings.SECRET_KEY.encode(), data, "sha256").hex()
+
+
+def checked_income(context, environment, evidence):
+    totals = reconciled_totals(evidence.model_dump())
+    if (totals and int(evidence.receipt.split(".")[0]) > time.time()
+            and hmac.compare_digest(evidence.signature, sign_income(context, environment, evidence.receipt, totals))):
+        return Decimal(totals["net"]), Decimal(totals["deductions"])
+    raise HTTPException(422, "Verify the current payslip again before estimating affordability.")

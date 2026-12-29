@@ -151,3 +151,33 @@ test("invalid replacement and unrelated document edits retain payroll values",as
   assert.equal(w.verified,"0000123");
   assert.equal(w.revision,0);
 });
+
+const incomeSource=readFileSync(new URL("../components/clients/registration-income.tsx",import.meta.url),"utf8");
+const requestBudget=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+  incomeSource.indexOf("function budgetRequest("),incomeSource.indexOf("export function RegistrationIncome(")))+"\nbudgetRequest");
+const amounts={living:"1500",debt:"200",dependants:"0",loanhub:"400",payroll_debt:"100",net:"9900"};
+const matched={gross:"5000",deductions:"1000",net:"4000",receipt:"proof",signature:"signed"};
+
+test("government estimates require matched income and ignore a manual override",()=>{
+  assert.equal(requestBudget(amounts,true,null,600,true,false),null);
+  const request=requestBudget(amounts,true,matched,600,true,false);
+  assert.equal(request.payroll,matched);
+  assert.equal(request.net,undefined);
+  assert.equal(request.tracked,"600.00");
+  assert.equal(request.loanhub,"400");
+  assert.equal(request.debt,"200");
+  assert.equal(request.payroll_debt,"100");
+});
+
+test("a known loan without a monthly payment cannot silently become zero",()=>{
+  assert.equal(requestBudget({...amounts,loanhub:"0"},true,matched,600,true,false),null);
+  assert.equal(requestBudget({...amounts,debt:"0"},false,null,600,false,true),null);
+  assert.equal(requestBudget({...amounts,payroll_debt:""},true,matched,600,false,false),null);
+});
+
+test("manual estimates stay separate from matched income and omit stale LoanHub payments",()=>{
+  const request=requestBudget({...amounts,debt:"0",payroll_debt:"0"},false,matched,0,false,false);
+  assert.equal(request.net,"9900");
+  assert.equal(request.payroll,undefined);
+  assert.equal(request.loanhub,"0");
+});
