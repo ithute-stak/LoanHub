@@ -59,6 +59,11 @@ def create_app(*, auth=None, public_key=None, token_for=None):
     """Keep all upstream login gates. Only trusted startup code may inject customer services."""
     company = tenant(os.environ)
     from backend.app.main import app
+    return _bind(app, company, auth=auth, public_key=public_key, token_for=token_for)
+
+
+def _bind(app, company, *, auth=None, public_key=None, token_for=None):
+    """Attach the reviewed adapters before the first request."""
     lending_staff = check_startup(app.state, company, auth)
     if auth is not None:
         from backend.app.auth_routes import AuthRouteConfig

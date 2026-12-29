@@ -52,7 +52,8 @@ class Contracts(unittest.TestCase):
         self.assertIn('<base href="/borrower/">', build)
         route = source("loanhub/Caddyfile.example")
         self.assertIn("handle_path /borrower/*", route)
-        self.assertIn("header_down Location", route)
+        self.assertIn("@api path /api/* /healthz", route)
+        self.assertNotIn("header_down Location", route)
         self.assertIn("reverse_proxy company:8080", route)
 
     def test_review_stack_is_private(self):
@@ -80,6 +81,9 @@ class Contracts(unittest.TestCase):
             self.assertIn('href="/"', source("backend/app/auth_routes.py"))
             self.assertFalse((Path(work) / ".github").exists())
             self.assertFalse((Path(work) / "gateway/backend/tests").exists())
+            import sys
+            subprocess.run([sys.executable, "-B", "-"], input=source("loanhub/customer_flow.py"),
+                           text=True, cwd=Path(work) / "gateway", check=True)
             subprocess.run(["node", str(ROOT / "loanhub/portal.test.cjs"),
                             str(gateway / "lending_ui/app.js")], check=True)
             page = (copy / "staff_client_registration_screen.dart").read_text()

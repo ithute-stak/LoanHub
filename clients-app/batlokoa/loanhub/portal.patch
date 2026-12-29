@@ -26,7 +26,7 @@
   const items=[details(r),details(review)];
 --- a/backend/app/auth_routes.py
 +++ b/backend/app/auth_routes.py
-@@ -108,7 +108,7 @@
+@@ -108,11 +108,11 @@
                  '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
                  '<p>Use your verified phone number. For first-time access, enter the latest code '
                  'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
@@ -35,3 +35,22 @@
                  status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
                                            "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
      else:
+-        response = RedirectResponse(config.public_origin.rstrip("/") + "/",
++        response = RedirectResponse(config.public_origin.rstrip("/") + "/borrower/",
+                                     status_code=303,
+                                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+         max_age = max(0, int((grant.expires_at - datetime.now(timezone.utc)).total_seconds()))
+--- a/backend/app/sessions.py
++++ b/backend/app/sessions.py
+@@ -17,7 +17,10 @@
+ from datetime import datetime, timedelta, timezone
+ from uuid import UUID, uuid4
+
+-import asyncpg
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    import asyncpg
+
+ from .auth_verification import CentralAccessClaims
+ from .identity import CustomerContext
