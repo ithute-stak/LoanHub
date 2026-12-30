@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import 'staff_gateway.dart';
@@ -24,15 +26,65 @@ String? trackedAmount(List<String> instalments) {
   return '${cents ~/ 100}.${(cents % 100).toString().padLeft(2, '0')}';
 }
 
+/// A matched payroll envelope from the verification response, never from
+/// a manually entered amount. The server still authenticates the receipt/MAC.
+/// This value is held only for the current registration dialog.
+class MatchedPayroll {
+  MatchedPayroll._(this.gross, this.net, this.deductions, this._receipt,
+      this._signature, this.expiresAt);
+  final String gross, net, deductions;
+  final String _receipt, _signature;
+  final int expiresAt;
+
+  factory MatchedPayroll.fromVerification(Map<String, dynamic> response) {
+    const fields = {'gross', 'net', 'deductions', 'receipt', 'signature'};
+    final value = response['income'];
+    if (response['ok'] != true || value is! Map<String, dynamic> ||
+        value.length != 5 ||
+        !fields.containsAll(value.keys) ||
+        response['expires_at'] is! int ||
+        value.values.any((item) => item is! String)) {
+      throw const FormatException('Payroll verification is incomplete');
+    }
+    final gross = value['gross'] as String;
+    final net = value['net'] as String;
+    final deductions = value['deductions'] as String;
+    final receipt = value['receipt'] as String;
+    final signature = value['signature'] as String;
+    final expiry = response['expires_at'] as int;
+    final g = _cents(gross), n = _cents(net), d = _cents(deductions);
+    if (g == null || n == null || d == null || n == 0 || g != n + d ||
+        !RegExp(r'^[0-9]{10}[.][a-f0-9]{64}$').hasMatch(receipt) ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(signature) ||
+        response['proof'] != receipt ||
+        int.parse(receipt.split('.').first) != expiry) {
+      throw const FormatException('Payroll verification is incomplete');
+    }
+    return MatchedPayroll._(gross, net, deductions, receipt, signature, expiry);
+  }
+
+  bool currentAt(DateTime time) =>
+      expiresAt * 1000 > time.millisecondsSinceEpoch;
+
+  Map<String, String> toRequest() => {
+    'gross': gross, 'net': net, 'deductions': deductions,
+    'receipt': _receipt, 'signature': _signature,
+  };
+}
+
 /// This dialog never modifies the registration form or submits a client.
 class BudgetPreview extends StatefulWidget {
   const BudgetPreview({super.key, required this.gateway, required this.branch,
-      required this.instalments, required this.hasLoans});
+      required this.instalments, required this.hasLoans,
+      this.payroll, this.requiresMatchedPayroll = false, this.clock});
 
   final SameOriginStaffGateway gateway;
   final String branch;
   final List<String> instalments;
   final bool hasLoans;
+  final MatchedPayroll? payroll;
+  final bool requiresMatchedPayroll;
+  final DateTime Function()? clock;
 
   @override
   State<BudgetPreview> createState() => _BudgetPreviewState();
@@ -47,23 +99,70 @@ class _BudgetPreviewState extends State<BudgetPreview> {
     'debt': 'Other payments outside the tracker (M)',
     'payroll_debt': 'Loan payments already taken from pay (M)',
   };
-  final form = GlobalKey<FormState>();
+  GlobalKey<FormState> form = GlobalKey<FormState>();
   final values = <String, String>{};
   bool busy = false;
   String? message;
   String? _sessionProof;
+  Timer? _expiryTimer;
+
+  DateTime get _now => widget.clock?.call() ?? DateTime.now();
+  bool get _payrollAvailable => widget.payroll?.currentAt(_now) ??
+      !widget.requiresMatchedPayroll;
+
+  void _watchExpiry() {
+    _expiryTimer?.cancel();
+    final payroll = widget.payroll;
+    if (payroll == null || !payroll.currentAt(_now)) return;
+    // Do not leave a stale estimate visible after its receipt expires.
+    _expiryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!payroll.currentAt(_now)) {
+        timer.cancel();
+        if (mounted) setState(() => message = null);
+      }
+    });
+  }
 
   @override
   void initState() {
     super.initState();
     _sessionProof = widget.gateway.csrfToken?.call();
+    _watchExpiry();
+  }
+
+  @override
+  void didUpdateWidget(covariant BudgetPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.payroll, widget.payroll) ||
+        oldWidget.branch != widget.branch ||
+        oldWidget.gateway != widget.gateway ||
+        oldWidget.hasLoans != widget.hasLoans ||
+        !listEquals(oldWidget.instalments, widget.instalments) ||
+        oldWidget.requiresMatchedPayroll != widget.requiresMatchedPayroll) {
+      message = null;
+      values.clear();
+      form = GlobalKey<FormState>();
+      _watchExpiry();
+    }
+  }
+
+  @override
+  void dispose() {
+    _expiryTimer?.cancel();
+    super.dispose();
   }
 
   Future<void> calculate(String tracked) async {
-    if (busy || form.currentState?.validate() != true) return;
+    if (busy || !_payrollAvailable || form.currentState?.validate() != true) return;
+    final payroll = widget.payroll;
+    final branch = widget.branch;
+    final hasLoans = widget.hasLoans;
+    final instalments = List<String>.of(widget.instalments);
     final total = _cents(tracked)! + _cents(values['loanhub']!)! +
         _cents(values['debt']!)!;
-    if (_cents(values['payroll_debt']!)! > total || (widget.hasLoans && total == 0)) {
+    if (_cents(values['payroll_debt']!)! > total || (widget.hasLoans && total == 0) ||
+        (payroll != null &&
+            _cents(values['payroll_debt']!)! > _cents(payroll.deductions)!)) {
       setState(() => message = 'Check monthly payments and the amount already deducted.');
       return;
     }
@@ -83,20 +182,27 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           'Cache-Control': 'no-store',
         },
         body: jsonEncode({
-          ...values,
-          'branch_id': widget.branch,
+          for (final entry in values.entries)
+            if (payroll == null || entry.key != 'net') entry.key: entry.value,
+          if (payroll != null) 'payroll': payroll.toRequest(),
+          'branch_id': branch,
           'dependants': int.parse(values['dependants']!),
           'tracked': tracked,
         }),
       ).timeout(const Duration(seconds: 25));
       if (!mounted) return;
-      if (csrf != gateway.csrfToken?.call()) throw StateError('Staff session changed');
+      if (csrf != gateway.csrfToken?.call() ||
+          !identical(widget.gateway, gateway) || branch != widget.branch ||
+          !identical(widget.payroll, payroll) || !_payrollAvailable ||
+          hasLoans != widget.hasLoans || !listEquals(instalments, widget.instalments)) {
+        throw StateError('Staff session or payroll changed');
+      }
       if (response.statusCode != 200 || response.bodyBytes.length > 4096 ||
           response.headers['content-type']?.split(';').first != 'application/json') {
         throw const FormatException();
       }
       final data = jsonDecode(response.body);
-      if (data is! Map<String, dynamic> || data['source'] != 'manual' ||
+      if (data is! Map<String, dynamic> || data['source'] != (payroll == null ? 'manual' : 'matched_payslip') ||
           data['estimate'] is! String || _cents(data['estimate'] as String) == null) {
         throw const FormatException();
       }
@@ -115,16 +221,22 @@ class _BudgetPreviewState extends State<BudgetPreview> {
     // cleared. Do not let the affordability preview silently omit them.
     final debtConflict = !widget.hasLoans && widget.instalments.isNotEmpty;
     final tracked = debtConflict ? null : trackedAmount(widget.instalments);
+    final payroll = widget.payroll;
     return AlertDialog(
       title: const Text('Monthly affordability'),
       scrollable: true,
-      content: tracked == null
+      content: !_payrollAvailable
+          ? const Text('Verify the current ID and government payslip with CDAS before estimating. A missing or expired payroll proof cannot be replaced with manual income.')
+          : tracked == null
           ? Text(debtConflict
               ? 'Re-enable existing loans or remove the retained debt entries before estimating.'
               : 'Complete the monthly instalment for each external loan first.')
           : Form(key: form, child: Column(mainAxisSize: MainAxisSize.min, children: [
               Text('External instalments of M$tracked are included. Enter zero where none apply.'),
-              for (final entry in labels.entries)
+              if (payroll != null)
+                Text('Verified take-home pay M${payroll.net} • deductions M${payroll.deductions}'),
+              for (final entry in labels.entries.where((entry) =>
+                  payroll == null || entry.key != 'net'))
                 TextFormField(
                   enabled: !busy,
                   decoration: InputDecoration(labelText: entry.value),
@@ -144,7 +256,7 @@ class _BudgetPreviewState extends State<BudgetPreview> {
             ])),
       actions: [
         TextButton(onPressed: () => Navigator.pop(context), child: const Text('Close')),
-        if (tracked != null) FilledButton(
+        if (_payrollAvailable && tracked != null) FilledButton(
           onPressed: busy ? null : () => calculate(tracked),
           child: Text(busy ? 'Checking…' : 'Estimate'),
         ),

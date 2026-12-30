@@ -18,7 +18,7 @@ The staff client directory, registration branch and employer lookups, national I
 
 1. In a clean checkout with reviewed dependencies available, run `python -B loanhub/verify_import.py`, `python -B -m unittest discover -s loanhub -p 'test_*.py'` and `sh -n loanhub/build.sh`. The tests use Git, Node.js 22 or newer, FastAPI, Pydantic 2, PyYAML, HTTPX, PyJWT and cryptography. The temporary build test runs the staged lending script against a synthetic DOM with intercepted requests. The adapter tests verify staff directory and scoped loan reads. The staged customer route tests use Python 3.11 or newer, synthetic signed tokens, in-memory login transactions and mock HTTP transports. They cover callback routing, rejected credentials, tenant isolation, loan schedules, activation and write denial, and logout. Customer portfolio reads revalidate the same authenticated session after remote credential checks (before making the LoanHub portfolio request) and again after the upstream response. The tests cover expiry, revocation and changed borrower, tenant or central session at both boundaries, and verify that disabled agreement delivery sends no upstream request while agreement metadata remains visible. The staff client directory and read-mode lending workspace also re-resolve the authenticated login after upstream results, including KYC and attachment downloads. The staged staff read tests use signed synthetic employee credentials and a mock session configuration, and check expiry, revocation, replaced credentials, changed login event and temporary storage failure. A storage outage returns unavailable without revoking the session. These tests do not certify the real persistent staff store. The session module imports the pool type only for type checking. The gateway image still requires both PostgreSQL drivers. These tests do not exercise the persistent store, full staff startup or a real identity provider. Test keys and identities exist in memory only.
 2. In an isolated runner with the gateway development dependencies, run the upstream gateway tests against synthetic fixtures. Keep external network access disabled. Verify signed staff membership, branch constraints, borrower account linkage, expired sessions, denied writes and cross-company denials before enabling any service.
-3. The optional `sh loanhub/build.sh` requires a pre-cached Flutter toolchain, a local Docker engine with Python 3.12 slim and Nginx stable Alpine images, and an absolute `BATLOKOA_WHEELS` path containing reviewed Python wheels for the target platform. It stages only manifest-listed upstream inputs and explicit overlays, and bundles Flutter web resources locally. Before packaging either image, the build checks that each portal has the correct base path, its own JavaScript bundle, a same-origin bootstrap and the original logo. It rejects missing files and symbolic links. The temporary pages describe staff and borrower services separately and omit the demo wallet text. To repeat the checks against real outputs, run `python3 -B -m loanhub.web_build /path/to/build` from the app directory with both the `company` and `borrower` outputs present. Source checks alone cannot certify compiled bundles. The build creates local review images only. It never pushes or launches them. Use an isolated runner with outbound access blocked. Validate both Flutter bundles, borrower asset paths, CSP and unauthenticated redirects.
+3. The optional `sh loanhub/build.sh` requires a pre-cached Flutter toolchain, a local Docker engine with Python 3.12 slim and Nginx stable Alpine images, and an absolute `BATLOKOA_WHEELS` path containing reviewed Python wheels for the target platform. It stages only manifest-listed upstream inputs and explicit overlays, and bundles Flutter web resources locally. Before packaging either image, the build checks that each portal has the correct base path, its own JavaScript bundle, a same-origin bootstrap and the original logo. It rejects missing files and symbolic links. The temporary pages describe staff and borrower services separately and omit the demo wallet text. To repeat the checks against real outputs, run `python3 -B -m loanhub.web_build /path/to/build` from the app directory with both the `company` and `borrower` outputs present. Source checks alone cannot certify compiled bundles. The build uses `loanhub/package_review.sh` for the same independent local review images as the branch-only CI. It creates local review images only. It never pushes or launches them. Use an isolated runner with outbound access blocked. Validate both Flutter bundles, borrower asset paths, CSP and unauthenticated redirects.
 4. Validate `loanhub/compose.review.yaml` with a synthetic `REVIEW_SYNTHETIC_COMPANY_ID`. Its profile is opt-in with no host ports or external network. Syntax-check the Caddy example in isolation without starting Caddy or requesting certificates. Do not attach the stack to a shared network or install this example.
 5. Before any separately approved cutover, record the currently active upstreams, immutable image digests and previous route configuration. Verify staff login, customer callback, logout, tenant rejection, unavailable payments and loan totals against a synthetic staging baseline. On failure keep traffic on the existing service. If a later approved cutover needs rollback, restore the saved route and image versions and verify the same checks. No database restore or DNS change is part of this draft.
 
@@ -28,7 +28,7 @@ Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/s
 
 Run `python -B -m unittest discover -s loanhub -p 'test_*.py'` with FastAPI, Pydantic 2 and the packages listed above. These synthetic tests verify the request and response contract with an in-memory upstream. They do not certify credentials, actual payroll, registration approval or deployment readiness.
 
-The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. The integrated SDK-equipped runner passed these checks on commit `309b3d91495352d654f3707873acfb76dfa92910`; rerun for later revisions.
+The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. The integrated SDK-equipped runner passed these checks on commit `5989624dce1de2a4cf80710dd91a9e83c5acbf4b`; rerun for later revisions.
 
 ## Integrated compile evidence
 
@@ -61,3 +61,48 @@ and staff cookies across different gateway instances, tenant denial and revocati
 No live connection URL is accepted by the runner. The test suite is not a deployed
 staging app or actual customer login; production IdP, keys, vault and tenant
 provisioning are still deliberately unconfigured.
+
+## Government payroll contract review
+
+The test-only `loanhub/payroll_contract_review.py` loads the actual checked-out
+LoanHub payroll and affordability pure service modules, and compiles just the
+selected payroll-verification and read-only budget handler definitions with
+their Pydantic input models. This is intentionally not a full LoanHub server.
+It injects synthetic OCR, CDAS responses, an in-memory audit recorder, a
+synthetic policy query and no compute-worker or external service access.
+The actual Batlokoa budget ASGI adapter sends the matched income evidence to
+those handler definitions, not to a duplicate policy calculator. Tests verify
+name, employee number and calendar DOB match, mismatch, uncertain dates,
+changed document/identity/branch rejection, exact signed gross/net/deductions,
+payroll commitments counted once, expiry and tampering. No CDAS NID is needed
+or compared. No submission handler is loaded; database mutation calls fail
+test assertions. These six cases passed locally against source fetched at
+the draft head before this change.
+
+The reviewed Flutter budget dialog can now consume a verified income envelope,
+display non-editable verified net and deductions, require the matched source,
+and invalidate a pending or displayed estimate when the proof expires. The
+server remains the authority for signature and policy. The government
+registration screen still deliberately blocks manual affordability and explains
+the need for document verification. It does not yet collect/upload the
+government documents or invoke the verification route: LoanHub's CDAS
+verification records a business-operation audit entry, which is outside the
+draft's read-only release guard. Connecting it needs a separately approved,
+isolated staging flow. No synthetic proof is generated in the production UI.
+
+## Private routing and rollback review
+
+After the compiler/asset gate, the branch CI acquires only the public base
+images already used by the independent Dockerfiles, a review-only Caddy image
+and Python wheels. The shared packaging script builds the two distinct web
+images and staged gateway with local bases, no registry push and networking
+disabled for image build steps. The CI routing rehearsal validates the exact
+inactive Caddy reference using a no-network container, then substitutes only
+an explicit HTTP site scheme for an internal test (no certificate request).
+Container ports are not published. The temporary internal network serves
+the Host header locally, verifies the exact compiled script/branding hashes,
+base paths, security headers and unauthenticated/disabled API responses.
+It deliberately sends the borrower path to the wrong local portal, checks
+that the mismatch is detected, restores the saved config and repeats the
+same checks. All temporary routes and containers are removed. This is not a
+live TLS/DNS or cutover test, and it never reads an existing deployment.

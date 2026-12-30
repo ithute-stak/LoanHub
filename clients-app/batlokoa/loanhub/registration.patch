@@ -8,7 +8,17 @@
  import 'staff_client_registration_payload.dart';
  import 'batlokoa_design.dart';
  import 'bfs_responsive.dart';
-@@ -896,6 +897,24 @@
+@@ -887,7 +888,8 @@
+             _loanHubEmployerPicker(),
+             if (_choice['employment_type'] == 'government')
+               const BfsPanel(child: Text(
+-                'CDAS payroll details are deferred to a separate approved workflow.')),
++                'Government affordability requires a matched ID and payslip: employee number, full names and date of birth. '
++                'Payroll verification is not enabled in this review. Manual income cannot be used for a government estimate.')),
+           ] else if (_choice['employment_status'] == 'self_employed')
+             _extraField('employment_type', 'Work type / business activity'),
+           _extraField('job_title', 'Job title'),
+@@ -896,6 +898,24 @@
            _field('Monthly income', _income, validate: _validateIncome,
                type: const TextInputType.numberWithOptions(decimal: true)),
            _extraField('salary_date', 'Salary date'),

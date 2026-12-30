@@ -43,6 +43,7 @@ class Contracts(unittest.TestCase):
 
     def test_no_demo_entry(self):
         package = source("loanhub/build.sh")
+        image = source("loanhub/package_review.sh")
         build = source("loanhub/compile_web.sh")
         self.assertNotIn("lib/main.dart", build)
         self.assertEqual(build.count("--no-web-resources-cdn"), 2)
@@ -56,12 +57,32 @@ class Contracts(unittest.TestCase):
             self.assertIn("void main()", source("lib/" + target + ".dart"))
         self.assertIn("cp borrower-index.html web/index.html", build)
         self.assertLess(package.index("sh loanhub/compile_web.sh"), package.index("-m loanhub.web_build"))
-        self.assertLess(package.index("-m loanhub.web_build"), package.index("docker build"))
+        self.assertIn('sh loanhub/package_review.sh "$work" "$BATLOKOA_WHEELS"', package)
+        self.assertLess(image.index("-m loanhub.web_build"), image.index("docker build"))
         route = source("loanhub/Caddyfile.example")
         self.assertIn("handle_path /borrower/*", route)
         self.assertIn("@api path /api/* /healthz", route)
         self.assertNotIn("header_down Location", route)
         self.assertIn("reverse_proxy company:8080", route)
+
+    def test_private_routing_rehearsal_has_no_activation(self):
+        package = source("loanhub/package_review.sh")
+        route = source("loanhub/routing_review.sh")
+        probe = source("loanhub/routing_probe.py")
+        self.assertIn("docker build --network=none --pull=false", package)
+        self.assertNotIn("docker push", package)
+        self.assertNotIn("docker run", package)
+        self.assertIn("docker network create --internal", route)
+        self.assertIn("{{.Internal}}", route)
+        self.assertIn("{{len .HostConfig.PortBindings}}", route)
+        self.assertIn("--network none", route)
+        self.assertIn("http:\\/\\/batlokoa.co.ls", route)
+        self.assertIn("probe rollback-check", route)
+        self.assertIn("cmp", route)
+        self.assertNotIn("--publish", route)
+        self.assertIn('ROUTER = "http://router"', probe)
+        self.assertIn("NoRedirect", probe)
+        self.assertNotIn("/clients/register", probe)
 
     def test_company_build_retains_released_attendance_features(self):
         # Preserve the original production UI switches without activating any
@@ -97,7 +118,7 @@ class Contracts(unittest.TestCase):
                                                     ("(self)" if app == "company" else "()")})
                 self.assertEqual(text.count('X-Frame-Options "DENY"'), 5)
             self.assertIn('cp "$work/review-nginx/$app.conf" "$work/$app/deploy/nginx.conf"',
-                          source("loanhub/build.sh"))
+                          source("loanhub/package_review.sh"))
 
     def test_portal_pages_resolve_their_own_bootstrap(self):
         from loanhub.web_build import check_entry, portal_page
@@ -141,7 +162,7 @@ class Contracts(unittest.TestCase):
             self.assertIn("!hasExistingLoans && externalDebts.isNotEmpty", payload)
             self.assertRegex(page, r"instalments: _externalDebt\.map")
             self.assertIn("!widget.hasLoans && widget.instalments.isNotEmpty", dialog)
-            self.assertIn("if (tracked != null) FilledButton", dialog)
+            self.assertIn("if (_payrollAvailable && tracked != null) FilledButton", dialog)
             self.assertIn("Re-enable existing loans or remove the retained debt entries", dialog)
 
     def test_review_stack_is_private(self):

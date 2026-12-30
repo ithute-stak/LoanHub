@@ -65,6 +65,28 @@ jobs:
           set -euo pipefail
           python3 -B -m loanhub.web_build "$REVIEW_WORK/build"
           python3 -B loanhub/verify_import.py
+      - name: Prepare independent review-image dependencies
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          # Acquisition only; no image publication, credential or service call.
+          for image in nginx:stable-alpine python:3.12-slim caddy:2-alpine; do
+            docker pull "$image"
+            docker image inspect --format '{{json .RepoDigests}}' "$image"
+          done
+          mkdir "$REVIEW_WORK/wheel-cache"
+          python3 -m pip download --disable-pip-version-check --only-binary=:all: \
+            -r backend/requirements.txt --dest "$REVIEW_WORK/wheel-cache"
+      - name: Package independent images and rehearse private routing rollback
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          sh loanhub/package_review.sh "$REVIEW_WORK" "$REVIEW_WORK/wheel-cache"
+          sh loanhub/routing_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Remove temporary review outputs
         if: always()
         shell: bash
@@ -95,10 +117,23 @@ jobs:
           printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
           python3 -B -m loanhub.persistence_stage "$work"
           python3 -m venv "$work/venv"
-          "$work/venv/bin/python" -m pip install --disable-pip-version-check -r backend/requirements-dev.txt
+          "$work/venv/bin/python" -m pip install --disable-pip-version-check -r backend/requirements-dev.txt "python-multipart>=0.0.20,<1"
           pgbin="$(pg_config --bindir)"
           for name in initdb pg_ctl createdb; do test -x "$pgbin/$name"; done
           printf 'pgbin=%s\n' "$pgbin" >> "$GITHUB_OUTPUT"
+      - name: Verify simulated CDAS and signed payroll through the budget adapter without network
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.payroll_contract_review "$3"
+          ' _ "$(id -un)" "$REVIEW_WORK" "$GITHUB_WORKSPACE/apps/backend"
       - name: Certify persistent customer and staff sessions in a disposable PostgreSQL cluster
         shell: bash
         env:
