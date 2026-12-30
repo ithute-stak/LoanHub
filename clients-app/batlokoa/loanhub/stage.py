@@ -34,8 +34,18 @@ def stage(work):
     (work / "borrower-index.html").write_text(portal_page(template, "borrower"), encoding="utf-8")
     overlay = ROOT / "loanhub"
     (gateway / "loanhub").mkdir()
-    for name in ("gateway.py", "budget.py", "borrower_vault.py", "linked_grant.py"):
+    for name in ("gateway.py", "budget.py", "borrower_vault.py", "linked_grant.py", "payroll_review.py"):
         shutil.copyfile(overlay / name, gateway / "loanhub" / name)
+    # Multipart parsing is required only by the staged overlay, not by the
+    # original pinned app. Acquire the same reviewed package in the offline build.
+    requirements = gateway / "backend/requirements.txt"
+    with requirements.open("a", encoding="utf-8") as out:
+        out.write("\npython-multipart>=0.0.20,<1\n")
+    pubspec = work / "pubspec.yaml"
+    spec = pubspec.read_text(encoding="utf-8")
+    if spec.count("  http: ^1.5.0\n") != 1:
+        raise ValueError("Unexpected upstream HTTP dependency")
+    pubspec.write_text(spec.replace("  http: ^1.5.0\n", "  http: ^1.5.0\n  http_parser: ^4.0.2\n"), encoding="utf-8")
     for name in ("budget_preview.dart", "government_payroll_review.dart", "payroll_document.dart",
                  "payroll_file_picker.dart", "payroll_file_picker_stub.dart", "payroll_file_picker_web.dart"):
         shutil.copyfile(overlay / name, work / "lib" / name)

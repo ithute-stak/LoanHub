@@ -31,7 +31,8 @@ from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.staff_authorization import VerifiedStaffIdentity
-from loanhub.budget import PATH, install
+from loanhub.budget import PATH, Payroll, install
+from loanhub.payroll_review import CAPABILITY, PATH as PAYROLL_PATH, PayrollReviewService, install as install_payroll
 from loanhub.gateway import API, PUBLIC
 
 SOURCE = Path(sys.argv.pop(1)).resolve()
@@ -170,10 +171,27 @@ class Review(unittest.TestCase):
         # to LoanHub's exact registration_budget implementation, not a fake formula.
         staff = VerifiedStaffIdentity(self.ctx.user.id,self.ctx.company_id,"LOAN_OFFICER",True,
                                       frozenset({self.ctx.branch_id}))
+        self.staff = staff
+        self.record = SimpleNamespace(access_token="synthetic",csrf_token="proof",logout_event_id=self.ctx.user.id)
         cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie:
-            SimpleNamespace(access_token="synthetic",csrf_token="proof",logout_event_id=self.ctx.user.id)
-            if cookie=="review" else None),
-            verifier=SimpleNamespace(verify=lambda _:staff,_use_staff_context=False))
+            self.record if cookie=="review" else None),
+            verifier=SimpleNamespace(verify=lambda _:self.staff,_use_staff_context=False))
+        self.bridge_calls = 0
+        def payroll_transport(request):
+            assert str(request.url)==API+"/api/v1/company-clients/registration-payroll-check"
+            assert request.method=="POST"
+            assert request.headers["authorization"]=="Bearer synthetic"
+            assert request.headers["x-company-id"]==str(self.ctx.company_id)
+            assert request.headers["x-active-role"]=="loan_officer"
+            assert "cookie" not in request.headers
+            assert b"fixture-id.pdf" not in request.content and b"fixture-pay.pdf" not in request.content
+            self.bridge_calls += 1
+            result=self.payroll_http.post("/registration-payroll-check", content=request.content,
+                        headers={"content-type":request.headers["content-type"]})
+            return httpx.Response(result.status_code, content=result.content,
+                                  headers={"content-type":result.headers["content-type"]})
+        self.review = PayrollReviewService(company=self.ctx.company_id, key=b"s"*32,
+                                           transport=httpx.MockTransport(payroll_transport))
         self.budget_calls = []
         def budget(request):
             assert str(request.url)==API+"/api/v1/company-clients/registration-budget"
@@ -188,7 +206,8 @@ class Review(unittest.TestCase):
                 return httpx.Response(getattr(error,"status_code",422),json={"code":"DENIED"})
             return httpx.Response(200,json=result)
         gateway=FastAPI()
-        install(gateway,cfg,self.ctx.company_id,transport=httpx.MockTransport(budget))
+        install(gateway,cfg,self.ctx.company_id,transport=httpx.MockTransport(budget),review=self.review)
+        install_payroll(gateway,cfg,self.ctx.company_id,self.review)
         self.browser=self.enterContext(TestClient(gateway,base_url=PUBLIC,
             headers={"origin":PUBLIC,"sec-fetch-site":"same-origin","x-csrf-token":"proof"},
             cookies={"__Host-batlokoa_staff_session":"review","__Host-batlokoa_staff_csrf":"proof"}))
@@ -202,6 +221,11 @@ class Review(unittest.TestCase):
                     national_id=NID,employee_no=EMPLOYEE,branch_id=str(self.ctx.branch_id))
         return self.payroll_http.post("/registration-payroll-check",data={**fields,**changes},files=FILES)
 
+    def bridge_verify(self, **changes):
+        fields=dict(given_names="Sample Middle",surname="Borrower",date_of_birth=DOB,
+                    national_id=NID,employee_no=EMPLOYEE,branch_id=str(self.ctx.branch_id))
+        return self.browser.post(PAYROLL_PATH,data={**fields,**changes},files=FILES)
+
     def estimate(self, income, **changes):
         fields=dict(branch_id=str(self.ctx.branch_id),payroll=income,tracked="600.00",loanhub="300.00",
                     debt="100.00",payroll_debt="400.00",living="500.00",dependants=2)
@@ -210,7 +234,10 @@ class Review(unittest.TestCase):
     def test_match_and_cents_via_real_budget(self):
         # Absence of NID in the simulated CDAS payload is intentional.
         self.assertNotIn("NID",self.employee)
-        matched=self.verify()
+        capability=self.browser.post(CAPABILITY,json={"branch_id":str(self.ctx.branch_id)})
+        self.assertEqual(capability.json(),{"available":True,"synthetic_only":True,"can_submit":False})
+        self.assertEqual(self.bridge_calls,0)
+        matched=self.bridge_verify()
         self.assertEqual(matched.status_code,200,matched.text)
         result=matched.json()
         self.assertEqual(self.cdas_calls,[EMPLOYEE])
@@ -219,7 +246,7 @@ class Review(unittest.TestCase):
         self.assertNotIn(DOB,matched.text)
         self.assertIn("no-store",matched.headers["cache-control"])
         self.assertEqual(result["income"]["net"],"2999.90")
-        estimate=self.estimate(result["income"])
+        estimate=self.estimate(result["income"],review_scope=result["review_scope"])
         self.assertEqual(estimate.status_code,200,estimate.text)
         self.assertEqual(estimate.json(),dict(source="matched_payslip",disposable="1599.90",
             estimate="499.95",monthly_commitments="1000.00",outside_payroll="600.00",
@@ -229,6 +256,8 @@ class Review(unittest.TestCase):
         self.assertIn("no-store",estimate.headers["cache-control"])
         self.assertNotIn("net",self.budget_calls[0])
         self.assertNotIn("branch_id",self.budget_calls[0])
+        self.assertNotIn("review_scope",self.budget_calls[0])
+        self.assertNotIn(result["review_scope"],estimate.text)
 
     def test_name_dob_employee_and_uncertain_date_denials(self):
         for changed, expected in (({"Name":"Other"},"PAYSLIP_NAME_MISMATCH"),
@@ -267,13 +296,15 @@ class Review(unittest.TestCase):
         self.assertEqual(self.estimate(None).status_code,422)
 
     def test_expiry_and_tampering_rejected_without_estimate(self):
-        result=self.verify().json()
+        result=self.bridge_verify().json()
         income=result["income"]
         for changed in ({"net":"3000.90","gross":"4501.01"},{"signature":"0"*64}):
-            response=self.estimate({**income,**changed})
-            self.assertEqual(response.status_code,422)
+            response=self.estimate({**income,**changed},review_scope=result["review_scope"])
+            self.assertEqual(response.status_code,403)
+            with self.assertRaises(HTTPException):
+                self.payroll.checked_income(self.ctx,"test",self.route.PayslipIncome(**{**income,**changed}))
             self.assertNotIn("estimate",response.json())
-        self.assertEqual(self.estimate(income,payroll_debt="1500.12").status_code,422)
+        self.assertEqual(self.estimate(income,review_scope=result["review_scope"],payroll_debt="1500.12").status_code,422)
         wrong_company=SimpleNamespace(company_id=uuid4(),user=self.ctx.user)
         with self.assertRaises(HTTPException):
             self.payroll.checked_income(wrong_company,"test",self.route.PayslipIncome(**income))
@@ -281,10 +312,26 @@ class Review(unittest.TestCase):
         # The gateway's clock is independently checked before and after upstream.
         with patch("loanhub.budget.time",return_value=self.now):
             old_calls=len(self.budget_calls)
-            self.assertEqual(self.estimate(income).status_code,422)
+            self.assertEqual(self.estimate(income,review_scope=result["review_scope"]).status_code,422)
             self.assertEqual(len(self.budget_calls),old_calls)
         with self.assertRaises(HTTPException):
             self.payroll.checked_income(self.ctx,"test",self.route.PayslipIncome(**income))
+
+    def test_bridge_name_dob_and_scope_denials(self):
+        for updates in ({"Name":"Other"},{"DOB":"1992-02-28"},{"DOB":None}):
+            original=self.employee.copy()
+            self.employee.update(updates)
+            denied=self.bridge_verify()
+            self.assertEqual(denied.status_code,422)
+            self.assertEqual(denied.json(),{"code":"PAYROLL_REVIEW_UNAVAILABLE"})
+            self.employee=original
+        calls=self.bridge_calls
+        self.assertEqual(self.bridge_verify(branch_id=str(uuid4())).status_code,403)
+        self.assertEqual(self.bridge_calls,calls)
+        result=self.bridge_verify().json()
+        self.record=SimpleNamespace(**{**vars(self.record),"logout_event_id":uuid4()})
+        self.assertEqual(self.estimate(result["income"],review_scope=result["review_scope"]).status_code,403)
+        self.assertFalse(self.budget_calls)
 
     def test_proof_requires_same_names_dob_branch_and_documents(self):
         matched=self.verify().json()

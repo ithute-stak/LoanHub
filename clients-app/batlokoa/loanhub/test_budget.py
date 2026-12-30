@@ -10,7 +10,8 @@ from fastapi import FastAPI
 
 from backend.app.staff_authorization import VerifiedStaffIdentity
 from backend.app.loanhub_staff_verifier import StaffVerificationTemporary
-from loanhub.budget import PATH, install
+from loanhub.budget import PATH, Payroll, install
+from loanhub.payroll_review import PayrollReviewService
 from loanhub.gateway import PUBLIC, API
 
 
@@ -31,7 +32,9 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.body = dict(net="2500.00", living="500.00", loanhub="0.10", tracked="0.20",
                          debt="0", payroll_debt="0.30", dependants=0, branch_id=str(self.branch))
         app = FastAPI()
-        install(app, cfg, self.company, transport=httpx.MockTransport(self.respond))
+        self.review = PayrollReviewService(company=self.company, key=b"r"*32,
+            transport=httpx.MockTransport(lambda _: self.fail("No verification call expected")))
+        install(app, cfg, self.company, transport=httpx.MockTransport(self.respond), review=self.review)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=PUBLIC,
             headers={"origin": PUBLIC, "sec-fetch-site": "same-origin", "x-csrf-token": "check"},
             cookies={"__Host-batlokoa_staff_session": "fixture", "__Host-batlokoa_staff_csrf": "check"})
@@ -52,6 +55,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cookie", request.headers)
         payload = json.loads(request.content)
         self.assertNotIn("branch_id", payload)
+        self.assertNotIn("review_scope", payload)
         self.requests.append(payload)
         if hasattr(self, "replacement"):
             self.record = self.replacement
@@ -82,6 +86,11 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.body["payroll"] = dict(gross="3000", net="2500", deductions="500",
                                     signature="a"*64, receipt="2000000000."+"b"*64)
         self.result["source"] = "matched_payslip"
+        self.seal_payroll()
+
+    def seal_payroll(self):
+        self.body["review_scope"] = self.review.scope(self.staff, self.record, self.branch,
+            Payroll.model_validate(self.body["payroll"]))
 
     async def test_synthetic_payroll(self):
         self.synthetic_payroll()
@@ -97,9 +106,31 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post(PATH, json=self.body)
             self.assertEqual(response.status_code, 422)
         self.body["payroll"]["gross"] = "3000.01"
+        self.seal_payroll()
         with patch("loanhub.budget.time", return_value=1999999999):
             response = await self.client.post(PATH, json=self.body)
             self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.requests)
+
+    async def test_unsealed_or_changed_payroll_is_denied(self):
+        self.synthetic_payroll()
+        original = self.body["review_scope"]
+        for body in ({**self.body, "review_scope": None},
+                     {**self.body, "review_scope": "a"*64},
+                     {**self.body, "payroll": {**self.body["payroll"], "net": "2499.99"}}):
+            response = await self.client.post(PATH, json=body)
+            self.assertEqual(response.status_code, 403)
+        self.record = SimpleNamespace(**{**vars(self.record), "logout_event_id": uuid4()})
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.body["review_scope"], original)
+        self.assertFalse(self.requests)
+        self.seal_payroll()
+        app = FastAPI()
+        install(app, self.cfg, self.company, transport=httpx.MockTransport(self.respond))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=PUBLIC,
+                headers=self.client.headers, cookies=self.client.cookies) as client:
+            self.assertEqual((await client.post(PATH, json=self.body)).status_code, 403)
         self.assertFalse(self.requests)
 
     async def test_payroll_expiring_during_estimate_is_not_forwarded(self):

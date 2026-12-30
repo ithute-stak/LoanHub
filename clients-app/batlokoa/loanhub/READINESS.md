@@ -70,3 +70,25 @@ even for a longer opaque credential, hides the unavailable activation
 entry point from the integrated borrower home and runs the same real
 compiled-browser assertions against an actual synthetic opaque callback
 grant. Fresh exact-head CI required for those changes.
+
+
+## Current scoped payroll transport candidate
+
+The previously green exact baseline `b57d7559bb1597d6ab5f5009e7a4c77e6336dd75`
+passed [Flutter/persistence CI](https://github.com/ithute-stak/LoanHub/actions/runs/52778699764)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52778711822).
+It certified 207 Flutter tests, both compiled app bundles, persistent opaque and
+JWT browser review, 30 disposable PostgreSQL tests, six actual-handler synthetic
+payroll cases, five existing-linked opaque grant cases, native file picker and
+private routing/rollback.
+
+This candidate adds an explicitly injected synthetic-only authenticated multipart
+transport and a per-session/branch payroll scope MAC, with the normal portal
+entry point and real payroll route still disabled. The actual LoanHub handler
+runs against only simulated OCR, name/DOB/employee CDAS, policy/DB and audit I/O.
+Local synthetic results: 47 discovered Python cases (23 focused gateway/budget cases),
+seven actual-handler compatibility cases and all 362 pinned import hashes passed. The new Flutter transport/widget and integrated
+build require CI at the new exact commit. The branch-only CI now runs focused
+gateway/budget checks inside the network-isolated job. Readiness is not 99%:
+operational payroll review, regulated evidence retention, real IdP and tenant
+provisioning, approved release controls, and staging sign-off remain unverified.

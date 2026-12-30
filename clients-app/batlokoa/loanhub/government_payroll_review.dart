@@ -1,7 +1,11 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show mapEquals, listEquals;
+import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import 'budget_preview.dart';
 import 'payroll_document.dart';
@@ -18,13 +22,102 @@ class PayrollVerificationRequest {
       : fields = Map.unmodifiable({...registration, 'employee_no': employeeNo});
 }
 
-/// No default verifier and no verification URL. The normal company app
-/// cannot construct an active workflow. A separately reviewed, authorized
-/// adapter must supply the verification function. Tests inject synthetic I/O.
+/// No default verifier. Only an explicitly injected review capability can
+/// select documents. The normal company entry point stays closed.
 class PayrollReviewAccess {
   final Future<PayrollDocument?> Function(PayrollDocumentKind) pick;
   final Future<Map<String, dynamic>> Function(PayrollVerificationRequest) verify;
   const PayrollReviewAccess({this.pick = choosePayrollDocument, required this.verify});
+
+  /// Review-only adapter: negotiate the synthetic branch capability before
+  /// accepting any documents. Never send a bearer token or a tenant selector.
+  /// This is not installed by the normal company entry point.
+  static Future<PayrollReviewAccess?> discoverSynthetic(
+      SameOriginStaffGateway gateway, String branch,
+      {Future<PayrollDocument?> Function(PayrollDocumentKind) pick = choosePayrollDocument}) async {
+    if (!gateway.browserManagedOrigin ||
+        gateway.origin.toString() != 'https://batlokoa.co.ls' ||
+        !_branchPattern.hasMatch(branch)) return null;
+    try {
+      final session = gateway.csrfToken?.call();
+      if (session == null || session.isEmpty) return null;
+      bool current() => session == gateway.csrfToken?.call();
+      final request = http.Request('POST', gateway.origin.resolve(
+          '/api/v1/staff/clients/registration-payroll-capability'))
+        ..followRedirects = false
+        ..headers.addAll(_headers(session))
+        ..headers['Content-Type'] = 'application/json'
+        ..body = jsonEncode({'branch_id': branch});
+      final capability = await _reviewJson(gateway, request, const Duration(seconds: 15));
+      if (!current() || capability.length != 3 || capability['available'] != true ||
+          capability['synthetic_only'] != true || capability['can_submit'] != false) return null;
+      return PayrollReviewAccess(pick: pick, verify: (verification) async {
+        final fields = Map<String, String>.of(verification.fields);
+        final employee = fields.remove('employee_no');
+        if (!current() || fields['branch_id'] != branch ||
+            employee == null || !RegExp(r'^[0-9]{1,100}$').hasMatch(employee) ||
+            !validPayrollRegistration(fields)) {
+          throw const FormatException('Invalid payroll review scope');
+        }
+        final owned = <Uint8List>[];
+        try {
+          final upload = http.MultipartRequest('POST', gateway.origin.resolve(
+              '/api/v1/staff/clients/registration-payroll-check'))
+            ..followRedirects = false
+            ..headers.addAll(_headers(session))
+            ..fields.addAll(verification.fields);
+          for (final entry in {
+            'identity': verification.identity, 'payslip': verification.payslip,
+          }.entries) {
+            final bytes = entry.value.copyBytes();
+            owned.add(bytes);
+            upload.files.add(http.MultipartFile.fromBytes(entry.key, bytes,
+                filename: entry.value.filename, contentType: MediaType.parse(entry.value.mime)));
+          }
+          if (!current()) throw StateError('Staff session changed');
+          final result = await _reviewJson(gateway, upload, const Duration(seconds: 55));
+          if (!current() || result.length != 5 ||
+              MatchedPayroll.fromVerification(result).reviewScope == null) {
+            throw const FormatException('Untrusted payroll response');
+          }
+          return result;
+        } finally {
+          for (final bytes in owned) {
+            bytes.fillRange(0, bytes.length, 0);
+          }
+        }
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static final _branchPattern = RegExp(r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$');
+  static Map<String, String> _headers(String csrf) => {
+    'X-CSRF-Token': csrf, 'Accept': 'application/json', 'Cache-Control': 'no-store',
+  };
+
+  static Future<Map<String, dynamic>> _reviewJson(SameOriginStaffGateway gateway,
+      http.BaseRequest request, Duration timeout) async {
+    Future<Map<String, dynamic>> read() async {
+      final response = await gateway.client.send(request);
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in response.stream) {
+        if (bytes.length + chunk.length > 4096) {
+          throw const FormatException('Oversized review response');
+        }
+        bytes.add(chunk);
+      }
+      if (response.statusCode != 200 ||
+          response.headers['content-type']?.split(';').first != 'application/json') {
+        throw const FormatException('Review unavailable');
+      }
+      final data = jsonDecode(utf8.decode(bytes.takeBytes()));
+      if (data is! Map<String, dynamic>) throw const FormatException('Invalid review response');
+      return data;
+    }
+    return read().timeout(timeout);
+  }
 }
 
 bool validPayrollRegistration(Map<String, String> fields) {

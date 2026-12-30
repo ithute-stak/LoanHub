@@ -24,7 +24,7 @@ The staff client directory, registration branch and employer lookups, national I
 
 ## Affordability contract
 
-Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/staff/clients/registration-budget`. The browser must use the existing same-origin session, double-submit CSRF protection, an assigned branch UUID, whole dependants and decimal strings for all amounts. Provide either net income or a matched payroll envelope. The adapter rejects unbalanced gross, deductions and take-home totals and checks the receipt's public expiry before and after the estimate. LoanHub remains responsible for authenticating the receipt, signature and policy. The adapter forwards no browser-selected company, staff role or bearer token. It calls only `/api/v1/company-clients/registration-budget`, checks the reported payments, disposable income and remaining amount to the cent, and returns a restricted no-store summary. A zero limit can accompany a negative remaining amount. LoanHub alone determines the limit. The gateway checks the same staff login, including its session event ID, before sending financial inputs and again before releasing the result. Session replacement returns unauthenticated; a temporary verification or session-store outage returns unavailable without exposing any estimate. The Flutter dialog checks for a changed session before sending amounts and before displaying an estimate. The preview cannot issue loans or save a registration.
+Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/staff/clients/registration-budget`. The browser must use the existing same-origin session, double-submit CSRF protection, an assigned branch UUID, whole dependants and decimal strings for all amounts. Provide either net income or a matched payroll envelope with a short-lived gateway scope seal. The latter is denied unless the synthetic payroll review service is explicitly installed. The adapter rejects unbalanced gross, deductions and take-home totals and checks the receipt's public expiry before and after the estimate. LoanHub remains responsible for authenticating the receipt, signature and policy. The adapter forwards no browser-selected company, staff role or bearer token. It calls only `/api/v1/company-clients/registration-budget`, checks the reported payments, disposable income and remaining amount to the cent, and returns a restricted no-store summary. A zero limit can accompany a negative remaining amount. LoanHub alone determines the limit. The gateway checks the same staff login, including its session event ID, before sending financial inputs and again before releasing the result. Session replacement returns unauthenticated; a temporary verification or session-store outage returns unavailable without exposing any estimate. The Flutter dialog checks for a changed session before sending amounts and before displaying an estimate. The preview cannot issue loans or save a registration.
 
 Run `python -B -m unittest discover -s loanhub -p 'test_*.py'` with FastAPI, Pydantic 2 and the packages listed above. These synthetic tests verify the request and response contract with an in-memory upstream. They do not certify credentials, actual payroll, registration approval or deployment readiness.
 
@@ -255,3 +255,40 @@ preserved and its direct tests still run. The compiled browser gate now
 also exercises a separate callback-issued opaque grant against the real
 persistent ASGI gateway and disposable database, in addition to the
 existing local-JWT credential path.
+
+### Synthetic-only government verification transport
+
+The optional overlay now provides a precise multipart transport to the existing
+LoanHub verification contract, not a second CDAS implementation. A trusted
+review harness must explicitly inject `PayrollReviewService` with the configured
+company UUID, a synthetic 32-byte MAC key and an exact HTTPX MockTransport.
+A network transport is rejected; there is no environment switch or default
+bootstrap. The normal Flutter entry point still does not inject a review adapter.
+The separate test adapter negotiates a same-origin, authenticated, branch-scoped
+synthetic capability before permitting document selection, and never accepts
+a bearer token, custom host or client-selected company.
+
+The review gateway bounds both documents and aggregate multipart data, validates
+allowed form keys, MIME and magic bytes, rejects duplicate parts, uses generic
+outbound filenames, and clears owned byte buffers on exit. Transport/library
+copies may remain in memory until collected; this is not forensic erasure.
+LoanHub still owns content validation, scanning, names and date-of-birth comparison,
+employee lookup and receipt signing. CDAS NID is not required and is not
+compared. A mismatch, incomplete/expired payroll, unbalanced amounts or a stale
+staff session cannot produce a matched estimate. Only a valid response is
+released, with a MAC tied to exact income, company, branch, role and staff
+login event, token and CSRF. The budget route strips the seal before forwarding
+the existing signed income to LoanHub, which verifies its own proof.
+The dialog does not save documents or register clients; closing or changing
+identity/branch/staff clears its local scope. A permitted staff session can still
+replay the same scoped read-only estimate until expiry; this is not a server-side
+borrower draft or an authorization to create a client.
+
+The actual handler compatibility suite forwards synthetic multipart through
+the new gateway to the selected LoanHub verification definition, with simulated
+OCR, CDAS, policy, DB and audit I/O. The verification handler normally records
+a CDAS business-operation audit; the draft never calls that operational endpoint.
+A separately approved operational integration, real tenant/IdP provisioning,
+document retention and lifecycle approval, independent release and staging
+validation remain required. No registration submission, evidence storage,
+real CDAS access, bank statement parsing or financial mutation is enabled.

@@ -34,6 +34,7 @@ class Budget(BaseModel, extra="forbid"):
     branch_id: UUID
     net: Money | None = None
     payroll: Payroll | None = None
+    review_scope: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$", repr=False)
     living: Money
     debt: Money
     loanhub: Money
@@ -62,7 +63,7 @@ def reply(status, data=None):
                                                      "Referrer-Policy": "no-referrer"})
 
 
-def estimate(cfg, company, cookie, csrf, body, transport):
+def authorize_staff(cfg, company, cookie, csrf, branch=None):
     try:
         record = cfg.store.resolve(cookie)
     except StaffVerificationTemporary:
@@ -80,14 +81,29 @@ def estimate(cfg, company, cookie, csrf, body, transport):
             if (verified.user_id, verified.company_id, verified.role, verified.branch_ids) != (
                     staff.user_id, staff.company_id, staff.role, staff.branch_ids):
                 return reply(403)
-        require_staff_permission(staff, expected_company_id=company, branch_id=body.branch_id,
+        require_staff_permission(staff, expected_company_id=company, branch_id=branch if branch is not None else next(iter(staff.branch_ids), UUID(int=0)),
                                  permission=StaffPermission.REGISTER_CLIENT)
     except StaffVerificationTemporary:
         return reply(503)
     except (StaffAccessDenied, StaffVerificationUnavailable):
         return reply(403)
 
+    return record, staff
+
+
+def estimate(cfg, company, cookie, csrf, body, transport, review=None):
+    authorized = authorize_staff(cfg, company, cookie, csrf, body.branch_id)
+    if not isinstance(authorized, tuple):
+        return authorized
+    record, staff = authorized
+
     if (body.payroll is None) == (body.net is None):
+        return reply(422)
+    if body.payroll is not None:
+        if (review is None or not body.review_scope or not review.accepts(
+                staff, record, body.branch_id, body.payroll, body.review_scope)):
+            return reply(403)
+    elif body.review_scope is not None:
         return reply(422)
     net = body.payroll.net if body.payroll else body.net
     # Check the public receipt deadline and exact reconciliation locally.
@@ -111,7 +127,7 @@ def estimate(cfg, company, cookie, csrf, body, transport):
             return reply(422)
         with httpx.Client(transport=transport, trust_env=False, follow_redirects=False, timeout=8) as client:
             result = client.post(API + "/api/v1/company-clients/registration-budget",
-                                 headers=headers, json=body.model_dump(exclude={"branch_id"}, exclude_none=True))
+                                 headers=headers, json=body.model_dump(exclude={"branch_id", "review_scope"}, exclude_none=True))
         if result.status_code in (401, 403, 409, 422, 429):
             return reply(result.status_code)
         if (result.status_code != 200 or len(result.content) > 4096 or
@@ -147,7 +163,7 @@ def estimate(cfg, company, cookie, csrf, body, transport):
         return reply(502)
 
 
-def install(app, cfg, company, *, transport=None):
+def install(app, cfg, company, *, transport=None, review=None):
     @app.post(PATH, include_in_schema=False)
     async def registration_budget(request: Request):
         headers = request.headers
@@ -170,4 +186,4 @@ def install(app, cfg, company, *, transport=None):
             body = Budget.model_validate_json(raw)
         except ValidationError:
             return reply(422)
-        return await run_in_threadpool(estimate, cfg, company, cookie, csrf, body, transport)
+        return await run_in_threadpool(estimate, cfg, company, cookie, csrf, body, transport, review)

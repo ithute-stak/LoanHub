@@ -135,6 +135,35 @@ void main() {
     expect(validPayrollRegistration({...details, 'company_id': 'untrusted'}), isFalse);
   });
 
+  test('synthetic adapter refuses arbitrary host, unsafe capability and stale session', () async {
+    var calls = 0;
+    var csrf = 'synthetic-session';
+    var capability = {'available': true, 'synthetic_only': false, 'can_submit': false};
+    final client = MockClient((request) async {
+      calls++;
+      if (request.url.path.endsWith('-capability')) return response(capability);
+      return response(matchedResponse(DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600));
+    });
+    addTearDown(client.close);
+    final bad = gateway(client, () => csrf);
+    expect(await PayrollReviewAccess.discoverSynthetic(bad, branch), isNull);
+    expect(calls, 0);
+    final service = SameOriginStaffGateway(client: client, origin: Uri.parse('https://batlokoa.co.ls'),
+      csrfToken: () => csrf, browserManagedOrigin: true);
+    expect(await PayrollReviewAccess.discoverSynthetic(service, branch), isNull);
+    capability = {'available': true, 'synthetic_only': true, 'can_submit': false};
+    final access = (await PayrollReviewAccess.discoverSynthetic(service, branch))!;
+    final identity = fixture(PayrollDocumentKind.identity), payslip = fixture(PayrollDocumentKind.payslip);
+    final request = PayrollVerificationRequest(details, '0000421', identity, payslip);
+    await expectLater(access.verify(request), throwsFormatException); // Missing scope seal
+    expect(calls, 3);
+    csrf = 'replacement';
+    await expectLater(access.verify(request), throwsFormatException);
+    expect(calls, 3);
+    identity.clear();
+    payslip.clear();
+  });
+
   testWidgets('normal government form exposes no document selection or verifier', (tester) async {
     final client = MockClient((request) async => registrationReply(request));
     addTearDown(client.close);
@@ -150,8 +179,28 @@ void main() {
     final budgetCalls = <http.Request>[];
     var verifies = 0;
     final expiry = DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600;
-    final matched = matchedResponse(expiry);
+    final matched = {...matchedResponse(expiry), 'review_scope': List.filled(64, 'c').join()};
     final client = MockClient((request) async {
+      if (request.url.path == '/api/v1/staff/clients/registration-payroll-capability') {
+        expect(jsonDecode(request.body), {'branch_id': branch});
+        expect(request.headers['x-csrf-token'], 'synthetic-session');
+        return response({'available': true, 'synthetic_only': true, 'can_submit': false});
+      }
+      if (request.url.path == '/api/v1/staff/clients/registration-payroll-check') {
+        verifies++;
+        expect(request.headers['content-type'], startsWith('multipart/form-data; boundary='));
+        expect(request.headers['x-csrf-token'], 'synthetic-session');
+        expect(request.headers.containsKey('authorization'), isFalse);
+        expect(request.headers.containsKey('x-company-id'), isFalse);
+        for (final field in {...details, 'employee_no': '0000421'}.entries) {
+          expect(request.body, contains('name="${field.key}"\r\n\r\n${field.value}'));
+        }
+        expect(request.body, contains('name="identity"; filename="document.pdf"'));
+        expect(request.body, contains('name="payslip"; filename="document.pdf"'));
+        expect(request.body, contains('SYNTHETIC-identity'));
+        expect(request.body, contains('SYNTHETIC-payslip'));
+        return response(matched);
+      }
       if (request.url.path == '/api/v1/staff/clients/registration-budget') {
         budgetCalls.add(request);
         return response({'source': 'matched_payslip', 'estimate': '499.95'});
@@ -159,19 +208,16 @@ void main() {
       return registrationReply(request);
     });
     addTearDown(client.close);
-    final access = PayrollReviewAccess(pick: (kind) async {
+    final service = SameOriginStaffGateway(client: client,
+      origin: Uri.parse('https://batlokoa.co.ls'), csrfToken: () => 'synthetic-session',
+      browserManagedOrigin: true);
+    final access = await PayrollReviewAccess.discoverSynthetic(service, branch, pick: (kind) async {
       final doc = fixture(kind);
       selections.add(doc);
       return doc;
-    }, verify: (request) async {
-      verifies++;
-      expect(request.fields, {...details, 'employee_no': '0000421'});
-      expect(utf8.decode(request.identity.copyBytes()), contains('SYNTHETIC-identity'));
-      expect(utf8.decode(request.payslip.copyBytes()), contains('SYNTHETIC-payslip'));
-      // No CDAS NID; the simulated service response is the signed envelope.
-      return matched;
     });
-    await reachGovernment(tester, gateway(client, () => 'synthetic-session'), access: access);
+    expect(access, isNotNull);
+    await reachGovernment(tester, service, access: access);
     final open = find.byKey(const Key('register-government-payroll'));
     await tester.ensureVisible(open);
     await tester.tap(open);
@@ -209,6 +255,7 @@ void main() {
     expect(budgetCalls, hasLength(1));
     final payload = jsonDecode(budgetCalls.single.body) as Map<String, dynamic>;
     expect(payload['payroll'], matched['income']);
+    expect(payload['review_scope'], matched['review_scope']);
     expect(payload['branch_id'], branch);
     for (final private in ['net', 'national_id', 'employee_no', 'company_id', 'identity', 'payslip']) {
       expect(payload.containsKey(private), isFalse);

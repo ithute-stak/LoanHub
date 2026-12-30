@@ -65,16 +65,22 @@ def check_startup(state, company, auth):
     return staff if mode == "read" else None
 
 
-def create_app(*, auth=None, public_key=None, session_token_for=None):
+def create_app(*, auth=None, public_key=None, session_token_for=None, payroll_review=None):
     """Keep all upstream login gates. Only trusted startup code may inject customer services."""
     company = tenant(os.environ)
     from backend.app.main import app
-    return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for)
+    return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for,
+                 payroll_review=payroll_review)
 
 
-def _bind(app, company, *, auth=None, public_key=None, session_token_for=None):
+def _bind(app, company, *, auth=None, public_key=None, session_token_for=None, payroll_review=None):
     """Attach the reviewed adapters before the first request."""
     lending_staff = check_startup(app.state, company, auth)
+    if payroll_review is not None:
+        from .payroll_review import PayrollReviewService
+        if (type(payroll_review) is not PayrollReviewService or payroll_review.company != company
+                or lending_staff is None):
+            raise ValueError("Synthetic payroll review requires verified read-only staff mode")
     if auth is not None:
         from backend.app.auth_routes import AuthRouteConfig
         from backend.app.borrower_portal import configure_portal
@@ -99,6 +105,9 @@ def _bind(app, company, *, auth=None, public_key=None, session_token_for=None):
                          document_review=False, linked_grants=linked)
     if lending_staff is not None:
         from .budget import install
-        install(app, lending_staff, company)
+        install(app, lending_staff, company, review=payroll_review)
+        if payroll_review is not None:
+            from .payroll_review import install as install_payroll
+            install_payroll(app, lending_staff, company, payroll_review)
     app.state.batlokoa_binding = company
     return app

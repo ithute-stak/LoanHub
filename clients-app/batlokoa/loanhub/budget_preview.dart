@@ -31,10 +31,11 @@ String? trackedAmount(List<String> instalments) {
 /// This value is held only for the current registration dialog.
 class MatchedPayroll {
   MatchedPayroll._(this.gross, this.net, this.deductions, this._receipt,
-      this._signature, this.expiresAt);
+      this._signature, this.expiresAt, this.reviewScope);
   final String gross, net, deductions;
   final String _receipt, _signature;
   final int expiresAt;
+  final String? reviewScope;
 
   factory MatchedPayroll.fromVerification(Map<String, dynamic> response) {
     const fields = {'gross', 'net', 'deductions', 'receipt', 'signature'};
@@ -52,6 +53,11 @@ class MatchedPayroll {
     final receipt = value['receipt'] as String;
     final signature = value['signature'] as String;
     final expiry = response['expires_at'] as int;
+    final scope = response['review_scope'];
+    if (response.containsKey('review_scope') &&
+        (scope is! String || !RegExp(r'^[a-f0-9]{64}$').hasMatch(scope))) {
+      throw const FormatException('Invalid payroll review scope');
+    }
     final g = _cents(gross), n = _cents(net), d = _cents(deductions);
     if (g == null || n == null || d == null || n == 0 || g != n + d ||
         !RegExp(r'^[0-9]{10}[.][a-f0-9]{64}$').hasMatch(receipt) ||
@@ -60,7 +66,7 @@ class MatchedPayroll {
         int.parse(receipt.split('.').first) != expiry) {
       throw const FormatException('Payroll verification is incomplete');
     }
-    return MatchedPayroll._(gross, net, deductions, receipt, signature, expiry);
+    return MatchedPayroll._(gross, net, deductions, receipt, signature, expiry, scope as String?);
   }
 
   bool currentAt(DateTime time) =>
@@ -187,6 +193,7 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           for (final entry in values.entries)
             if (payroll == null || entry.key != 'net') entry.key: entry.value,
           if (payroll != null) 'payroll': payroll.toRequest(),
+          if (payroll?.reviewScope != null) 'review_scope': payroll!.reviewScope,
           'branch_id': branch,
           'dependants': int.parse(values['dependants']!),
           'tracked': tracked,

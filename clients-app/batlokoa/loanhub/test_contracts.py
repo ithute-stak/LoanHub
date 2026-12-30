@@ -196,11 +196,22 @@ class Contracts(unittest.TestCase):
             # activate a live verification route.
             for path in lib.rglob("*.dart"):
                 self.assertNotIn("payrollReview:", path.read_text(), str(path))
-                self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
+                if path.name != "government_payroll_review.dart":
+                    self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
+                    self.assertNotIn("discoverSynthetic(", path.read_text(), str(path))
             for path in (Path(work) / "gateway").rglob("*.py"):
-                self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
+                if path.name != "payroll_review.py":
+                    self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
             review = (lib / "government_payroll_review.dart").read_text()
             self.assertIn("required this.verify", review)
+            self.assertIn("capability['synthetic_only'] != true", review)
+            self.assertIn("capability['can_submit'] != false", review)
+            self.assertIn("gateway.origin.toString() != 'https://batlokoa.co.ls'", review)
+            self.assertIn("..followRedirects = false", review)
+            server = (Path(work) / "gateway/loanhub/payroll_review.py").read_text()
+            self.assertIn("type(transport) is not httpx.MockTransport", server)
+            self.assertIn("if payroll_review is not None:", (Path(work) / "gateway/loanhub/gateway.py").read_text())
+            self.assertIn("review_scope", (lib / "budget_preview.dart").read_text())
             self.assertIn("scopeCurrent: () => current", review)
             self.assertIn("requiresMatchedPayroll: true", review)
             self.assertNotIn("localStorage", review)
