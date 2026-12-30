@@ -175,10 +175,30 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 502)
                 self.assertNotIn("estimate", response.json())
 
+    async def test_invalid_policy_amounts_are_not_forwarded(self):
+        original = self.result.copy()
+        for fields in (
+            {"allowances": "-0.01", "disposable": "2000.01", "remaining": "1700.01"},
+            {"minimum_remaining": "-0.01"},
+            {"minimum_remaining": "1700.01"},
+        ):
+            with self.subTest(fields=fields):
+                self.result = {**original, **fields}
+                response = await self.client.post(PATH, json=self.body)
+                self.assertEqual(response.status_code, 502)
+                self.assertNotIn("estimate", response.json())
+
+    async def test_positive_estimate_at_reported_minimum_is_valid(self):
+        self.result["minimum_remaining"] = "1700.00"
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), self.result)
+
     async def test_zero_limit_and_negative_remaining_are_valid(self):
         self.body.update(living="2500.01", payroll_debt="0.10")
         self.result.update(disposable="-0.31", allowances="0.10", estimate="0.00",
-                           payroll_debt="0.10", outside_payroll="0.20", remaining="-0.31")
+                           payroll_debt="0.10", outside_payroll="0.20", remaining="-0.31",
+                           minimum_remaining="100.00")
         response = await self.client.post(PATH, json=self.body)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), self.result)

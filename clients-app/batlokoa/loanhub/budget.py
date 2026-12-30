@@ -118,12 +118,18 @@ def estimate(cfg, company, cookie, csrf, body, transport):
         # Reconcile the API's reported totals only. LoanHub owns all policy calculations.
         outside = payments - deducted
         disposable = Decimal(net) - Decimal(body.living) - outside - Decimal(summary.allowances)
+        estimated_instalment = Decimal(summary.estimate)
+        minimum_remaining = Decimal(summary.minimum_remaining)
+        remaining = Decimal(summary.remaining)
         if (summary.source != ("matched_payslip" if body.payroll else "manual")
-                or Decimal(summary.estimate) < 0 or Decimal(summary.payroll_debt) != deducted
+                or estimated_instalment < 0 or Decimal(summary.payroll_debt) != deducted
                 or Decimal(summary.monthly_commitments) != payments
                 or Decimal(summary.outside_payroll) != outside
+                or Decimal(summary.allowances) < 0 or minimum_remaining < 0
                 or Decimal(summary.disposable) != disposable
-                or Decimal(summary.remaining) != disposable - Decimal(summary.estimate)):
+                or remaining != disposable - estimated_instalment
+                # A zero estimate is valid even if income is already below the minimum.
+                or (estimated_instalment > 0 and remaining < minimum_remaining)):
             return reply(502)
         # Staff may sign out or change sessions while the upstream call is pending.
         if not staff_session_current(cfg, cookie, record):
