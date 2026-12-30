@@ -62,7 +62,10 @@ cases = ET.parse(sys.argv[1]).findall(".//testcase")
 if sys.argv[2] == "6":
     assert len(cases) == 1 and cases[0].get("name") == "test_customer_callback_restart_tenant_denial_and_revocation", "Incomplete browser/persistence case"
 else:
-    assert len(cases) >= 28, "Incomplete persistent-session and borrower-vault test suite"
+    assert len(cases) >= 30
+    assert {"test_existing_linked_grant_callback_restart_and_isolation",
+            "test_linked_grant_concurrent_callbacks_share_authenticated_slot"} <= {
+                case.get("name") for case in cases}, "Incomplete linked-grant regression cases"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")
 PYTEST_RESULT

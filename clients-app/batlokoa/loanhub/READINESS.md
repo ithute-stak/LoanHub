@@ -33,3 +33,27 @@ private read checks as the existing PostgreSQL suite; all provider responses are
 mocked. The branch-only workflow only changes the unprivileged-port threshold
 inside the disposable network namespace. No host DNS or public TLS changes,
 no real user, grant, or transaction, and no control-plane provisioning.
+
+## Existing linked login follow-up (draft only)
+
+The actual LoanHub source accepts an opaque `bp1_` existing-link grant
+at `/api/v1/borrower-portal/context` and portfolio, while the original
+integrated review path used a local access JWT. Added an explicitly
+injected existing-link callback adapter, strict signed ID/central SID/phone
+proof, encrypted V2 grant lifecycle, serialized issuance, same-SID reuse,
+expired-envelope renewal and pre/post-read remote revocation checks.
+No activation header or link creation; no runtime default, no finance
+commands. Local actual-handler compatibility suite: five synthetic cases
+passed (exchange/context/rotation, wrong verified claims, wrong phone or
+missing/ineligible/foreign link, and invalid grant response scope/TTL).
+The local toolchain lacks PostgreSQL drivers/server; the branch-only CI
+must verify the two additional actual persistent-session cases (callback,
+restart, wrong tenant/SID, revocation, renewal, replay and concurrent
+issuance). Operational issuer registration, keys, grant lifecycle and
+upstream authentication-grant write authorization remain unresolved.
+The previous integrated CI at `a45d43b5844b9d3d41c5580a0a21db68acf2e880`
+([52772138596](https://github.com/ithute-stak/LoanHub/actions/runs/52772138596))
+passed both jobs, 206 Flutter tests, 28 PostgreSQL cases, six payroll
+compatibility cases, compiled browser picker and private routing/rollback.
+[LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52772146920)
+also passed that head. The linked-grant change needs its own fresh review.

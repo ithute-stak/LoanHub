@@ -111,7 +111,7 @@
  from urllib.parse import urlsplit
  from uuid import UUID
  
-@@ -14,19 +14,36 @@
+@@ -14,19 +14,37 @@
  
  from .auth_routes import SESSION_COOKIE, AuthRouteConfig
  from .borrower_credential_gate import GuardedBorrowerTokenSource
@@ -146,10 +146,11 @@
 +    document_review: bool = True
 +    session_credential: Callable[[ActiveSession], SessionCredential | None] | None = None
 +    session_tokens: Callable[[ActiveSession, str], str | None] | None = None
++    recheck_remote_grant: bool = False
  
      def __post_init__(self):
          parts = urlsplit(self.origin)
-@@ -146,7 +163,8 @@
+@@ -146,7 +164,8 @@
      agreement = action in ("review", "sign")
      if (not isinstance(config, Portal) or not isinstance(auth, AuthRouteConfig)
              or (action == "applications" and config.applications is not True)
@@ -159,7 +160,7 @@
          return reply(503, {"code": "DISABLED"})
      origin = auth.public_origin.rstrip("/")
      csrf = request.cookies.get("__Host-batlokoa_csrf", "")
-@@ -189,9 +207,34 @@
+@@ -189,9 +208,34 @@
              body = proposal.model_dump(mode="json")
              body.update(company_id=str(config.company), borrower_id=str(borrower))
          source = getattr(auth.login, "provisioner", None)
@@ -196,7 +197,7 @@
              return reply(403, {"code": "FORBIDDEN"})
          url = config.origin + "/api/v1/borrower-portal" + suffix
          async with httpx.AsyncClient(transport=config.transport, trust_env=False, timeout=10,
-@@ -205,6 +248,19 @@
+@@ -205,6 +249,33 @@
          data = model.model_validate_json(result.content)
          if data.company_id != config.company or data.borrower_id != borrower:
              raise ValueError
@@ -213,10 +214,24 @@
 +                (await run_in_threadpool(config.session_credential, session) != credential
 +                 or not credential.current())):
 +            return reply(403, {"code": "FORBIDDEN"})
++        if config.recheck_remote_grant:
++            # Opaque grants may be revoked by a separate LoanHub login while
++            # this portfolio read is in flight. Recheck their live context.
++            if (credential is None or await run_in_threadpool(
++                    config.session_tokens, session, credential.token) != credential.token):
++                return reply(403, {"code": "FORBIDDEN"})
++            current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                                  csrf_token=csrf, require_csrf=write)
++            if current is None or current.context != context or current.central_sid != session.central_sid:
++                return reply(401, {"code": "SIGN_IN"})
++            session = current
++            if (await run_in_threadpool(config.session_credential, session) != credential
++                    or not credential.current()):
++                return reply(403, {"code": "FORBIDDEN"})
          public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
          if agreement:
              if data.agreement.id != item.id:
-@@ -214,14 +270,24 @@
+@@ -214,14 +285,24 @@
              if config.signing is not True:
                  public["agreement"]["can_sign"] = False
          if not write:
@@ -243,27 +258,36 @@
              public["csrf"] = csrf
          return reply(200, public)
      except Exception:
-@@ -229,7 +295,8 @@
+@@ -229,7 +310,8 @@
  
  
  def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
 -                     public_key, token_for, applications: bool = False, signing: bool = False):
 +                     public_key, token_for=None, applications: bool = False, signing: bool = False,
-+                     document_review: bool = True, session_token_for=None):
++                     document_review: bool = True, session_token_for=None, linked_grants=None):
      """Install at startup with an existing OIDC session store and borrower token vault."""
      from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
      from .loanhub_identity_verifier import LoanHubIdentityVerifier
-@@ -249,6 +316,24 @@
+@@ -249,6 +331,33 @@
  
      verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
                                        resolve_remote_borrower_context=account_context)
 -    broker = LoanHubBorrowerGrantBroker(token_for=token_for, verify_token_for=verifier)
 -    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications, signing=signing)
++    if linked_grants is not None:
++        from loanhub.linked_grant import ExistingLinkedGrantService, API
++        if (origin != API or type(linked_grants) is not ExistingLinkedGrantService
++                or auth.login.linked_grants is not linked_grants
++                or linked_grants.company != company or linked_grants.vault is not session_token_for
++                or token_for is not None or applications or signing or document_review):
++            raise ValueError("Opaque grants require existing-link-only read-only mode")
 +    if callable(token_for) == callable(session_token_for):
 +        raise ValueError("Exactly one trusted credential source is required")
 +    tokens = None
 +    session_tokens = None
-+    if session_token_for is not None:
++    if linked_grants is not None:
++        session_tokens = linked_grants.verify
++    elif session_token_for is not None:
 +        def verify_session(session, credential):
 +            context = session.context
 +            if UUID(context.tenant_id) != company or not context.auth_subject:
@@ -278,7 +302,7 @@
 +        tokens = GuardedBorrowerTokenSource(broker)
 +    app.state.borrower_portal = Portal(company, origin, tokens, applications,
 +        signing=signing, document_review=document_review, session_credential=session_token_for,
-+        session_tokens=session_tokens)
++        session_tokens=session_tokens, recheck_remote_grant=linked_grants is not None)
      app.state.auth_route_config = auth
 --- a/backend/app/staff_clients_routes.py
 +++ b/backend/app/staff_clients_routes.py
@@ -555,3 +579,65 @@
          _record_logout_event(request, cfg, record)
      response = JSONResponse({"logged_out": True}, headers=NO_STORE)
      response.delete_cookie(COOKIE, secure=True, httponly=True,
+--- a/backend/app/oidc_login.py
++++ b/backend/app/oidc_login.py
+@@ -90,6 +90,7 @@
+     id_token_verifier: IdTokenVerifier
+     sessions: SessionIssuer
+     provisioner: object | None = None
++    linked_grants: object | None = None
+ 
+     def __post_init__(self) -> None:
+         issuer = self.issuer.rstrip("/")
+@@ -102,10 +103,14 @@
+                 self.verifier.issuer.rstrip("/") != issuer or
+                 self.verifier.audience != self.client_id):
+             raise ValueError("OIDC endpoints, client ID or verifier are not trusted")
++        if self.linked_grants is not None and self.provisioner is not None:
++            raise ValueError("Existing-only linked login cannot enable activation")
+         if not self.redirect_uri.endswith("/api/v1/auth/callback"):
+             raise ValueError("Callback URI must be the pre-registered BFF endpoint")
+ 
+     async def begin(self, *, activation: str = "") -> tuple[str, str]:
++        if activation and self.linked_grants is not None:
++            raise LoginDenied("Activation is unavailable")
+         state = secrets.token_urlsafe(32)
+         nonce = secrets.token_urlsafe(32)
+         verifier = secrets.token_urlsafe(48)
+@@ -139,6 +144,8 @@
+         pending = await self.transactions.consume(state=state)
+         if pending is None or not hmac.compare_digest(pending.state, state):
+             raise LoginDenied("Expired or already used login transaction")
++        if self.linked_grants is not None and pending.activation:
++            raise LoginDenied("Activation is unavailable")
+         try:
+             tokens = await self.exchanger.exchange(
+                 code=code, code_verifier=pending.code_verifier,
+@@ -154,5 +161,26 @@
+                 return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id, ttl_seconds=ttl)
+         except Exception as exc:
+             raise LoginUnavailable("Authentication exchange failed") from exc
+-        return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        if self.linked_grants is None:
++            return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        # This is an opt-in existing-link-only login. Issue a private session
++        # first; its persistent store must independently resolve an active link.
++        # Never return a cookie or attempt an activation if provisioning fails.
++        from starlette.concurrency import run_in_threadpool
++        grant = await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        try:
++            session = await self.sessions.resolve(grant.session_token)
++            if (session is None or not await run_in_threadpool(
++                    self.linked_grants.provision, session, claims, tokens.id_token, pending.nonce)):
++                raise LoginDenied("Existing account unavailable")
++            current = await self.sessions.resolve(grant.session_token)
++            if current is None or current != session:
++                raise LoginDenied("Existing account unavailable")
++            return grant
++        except Exception:
++            try:
++                await self.sessions.revoke(grant.session_token)
++            except Exception:
++                pass  # The unreturned random session cookie remains secret.
++            raise LoginUnavailable("Existing account unavailable") from None
+ 

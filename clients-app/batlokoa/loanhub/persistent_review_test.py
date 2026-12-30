@@ -558,3 +558,220 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
                     assert (await online.get("/api/v1/staff/session")).status_code == 401
         finally:
             admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+@pytest.mark.asyncio
+async def test_existing_linked_grant_callback_restart_and_isolation(local_database):
+    """Real persistent callback and vault with the actual opaque API contract."""
+    from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE
+    schema, make_pool, admin = local_database
+    pool_a, pool_b = await make_pool(), await make_pool()
+    company, borrower, subject, sid, user = (uuid4() for _ in range(5))
+    foreign, foreign_subject = uuid4(), uuid4()
+    links = PostgresCustomerLinkStore(pool_a, schema=schema)
+    await links.bind_once(issuer=issuer, subject=str(subject), tenant_id=company, borrower_id=borrower,
+                          proof_id="synthetic-proof", consent_reference="synthetic-consent")
+    await links.bind_once(issuer=issuer, subject=str(foreign_subject), tenant_id=foreign, borrower_id=uuid4(),
+                          proof_id="synthetic-foreign", consent_reference="synthetic-foreign")
+    oidc, hub = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2))
+    keys = SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=oidc.public_key()))
+    vault_keys, encryption, exchange_key = {"review": secrets.token_bytes(32)}, Fernet.generate_key(), secrets.token_urlsafe(48)
+    remote_token, nonce, challenge = "", "", ""
+    request_log, upstream_writes = [], []
+    invalid_sid, bad_result, revoke_during_read = False, False, False
+    presented_subject = subject
+
+    async def provider(request):
+        assert str(request.url) == issuer + "/token"
+        fields = parse_qs(request.content.decode())
+        assert base64.urlsafe_b64encode(hashlib.sha256(fields["code_verifier"][0].encode()).digest()
+            ).rstrip(b"=").decode() == challenge
+        now = int(time.time())
+        claims = dict(iss=issuer, aud=AUDIENCE, sub=str(presented_subject), sid=str(sid), iat=now, nbf=now, exp=now+600)
+        return httpx.Response(200, json=dict(token_type="Bearer",
+            access_token=jwt.encode(dict(claims, token_use="access"), oidc, algorithm="RS256"),
+            id_token=jwt.encode(dict(claims, sid=str(uuid4()) if invalid_sid else str(sid), nonce=nonce,
+                token_use="id", phone_number_verified=True, phone_number="50000000"), oidc, algorithm="RS256")))
+
+    def upstream(request):
+        nonlocal remote_token
+        request_log.append((request.method, request.url.path))
+        assert str(request.url).startswith(API + "/") and "cookie" not in request.headers
+        if request.url.path == "/api/v1/borrower-portal/exchange":
+            assert request.method == "POST" and "x-activation" not in request.headers
+            assert request.headers["x-portal-key"] == exchange_key and not request.content
+            identity = jwt.decode(request.headers["x-identity"], oidc.public_key(), algorithms=["RS256"],
+                                  audience=AUDIENCE, issuer=issuer)
+            assert identity["sid"] == str(sid) and identity["sub"] == str(subject)
+            assert identity["phone_number_verified"] is True and identity["nonce"] == nonce
+            remote_token = "bp1_" + secrets.token_urlsafe(32)
+            upstream_writes.append(remote_token)
+            return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
+                subject=str(subject), sid=str(uuid4()) if bad_result else str(sid),
+                token=remote_token, expires_in=240))
+        assert request.method == "GET" and "x-identity" not in request.headers and "x-portal-key" not in request.headers
+        if not remote_token or request.headers.get("authorization") != "Bearer " + remote_token:
+            return httpx.Response(403)
+        if request.url.path == "/api/v1/borrower-portal/context":
+            return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower), user_id=str(user)))
+        assert request.url.path == "/api/v1/borrower-portal"
+        if revoke_during_read:
+            remote_token = ""
+        return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
+            product=None, applications=[], loans=[dict(reference="SYNTHETIC-LINKED-GRANT", balance_minor=12001,
+                status="active", schedule=[])]))
+
+    def vault():
+        return PersistentBorrowerVault(lambda: psycopg.connect(URL), company=company, issuer=issuer,
+            keys=vault_keys, active_key_id="review", verify_token_for=lambda *args: None, schema=schema)
+
+    def worker(pool):
+        storage = vault()
+        linked = ExistingLinkedGrantService(company=company, vault=storage, keys=keys,
+            exchange_key=exchange_key, transport_factory=lambda: httpx.MockTransport(upstream))
+        sessions = PostgresSessionStore(pool, schema=schema)
+        login = OidcLoginService(issuer, issuer+"/authorize", issuer+"/token", AUDIENCE, CALLBACK,
+            company, CentralAuthVerifier(issuer, AUDIENCE, keys),
+            PostgresOidcTransactionStore(pool, encryption_key=encryption, schema=schema),
+            BackchannelCodeExchanger(issuer+"/token", AUDIENCE, CALLBACK, httpx.MockTransport(provider)),
+            OidcIdTokenVerifier(issuer, AUDIENCE, keys), sessions, linked_grants=linked)
+        app = FastAPI()
+        app.include_router(auth_routes.router)
+        app.include_router(borrower_portal.router)
+        _bind(app, company, auth=auth_routes.AuthRouteConfig(login, sessions, PUBLIC),
+              public_key=hub.public_key(), session_token_for=storage)
+        app.state.borrower_portal = replace(app.state.borrower_portal, transport=httpx.MockTransport(upstream))
+        return app
+
+    async def callback(app, *, expected=303):
+        nonlocal nonce, challenge
+        async with browser(app) as client:
+            start = await client.get("/api/v1/auth/login")
+            assert start.status_code == 303
+            params = httpx.URL(start.headers["location"]).params
+            challenge, nonce = params["code_challenge"], params["nonce"]
+            state = dict(client.cookies)
+            response = await client.get(CALLBACK, params={"state":params["state"], "code":"synthetic-linked"})
+            assert response.status_code == expected, response.text
+            if expected == 303:
+                assert response.headers["location"] == PUBLIC + "/borrower/"
+                assert remote_token and remote_token not in str(response.headers) and remote_token not in response.text
+            else:
+                assert auth_routes.SESSION_COOKIE not in client.cookies
+            saved = dict(client.cookies)
+        async with browser(app, cookies=state) as replay:
+            assert (await replay.get(CALLBACK, params={"state":params["state"], "code":"replay"})).status_code == 401
+        return saved
+
+    app = worker(pool_a)
+    async with browser(app) as client:
+        assert (await client.post("/api/v1/auth/activate", json={"code":"0"*32, "consent":True})).status_code == 503
+    # Wrong ID/access SID and foreign/unlinked identity fail before any exchange.
+    invalid_sid = True
+    await callback(app, expected=401)
+    invalid_sid, presented_subject = False, foreign_subject
+    await callback(app, expected=401)
+    presented_subject = uuid4()
+    await callback(app, expected=401)
+    assert not upstream_writes and not request_log
+    presented_subject = subject
+    first = await callback(app)
+    assert len(upstream_writes) == 1
+    # Repeating a valid callback on the same central session uses the active
+    # stored grant instead of revoking the prior remote grant.
+    same = await callback(app)
+    assert len(upstream_writes) == 1
+    session = await PostgresSessionStore(pool_b, schema=schema).resolve(first[auth_routes.SESSION_COOKIE])
+    assert vault()(session).token == remote_token
+    row = await admin.fetchrow(f'SELECT encrypted_payload FROM "{schema}".customer_grants WHERE central_sid=$1', sid)
+    assert bytes(row["encrypted_payload"]).startswith(b"BFS2:") and remote_token.encode() not in row["encrypted_payload"]
+    await pool_a.close()
+    app = worker(pool_b)
+    async with browser(app, cookies=first) as client:
+        result = await client.get(PORTAL)
+        assert result.status_code == 200 and result.json()["loans"][0]["balance_minor"] == 12001
+        assert 0 < result.json()["expires_in"] <= 240
+        assert remote_token not in result.text
+        revoke_during_read = True
+        assert (await client.get(PORTAL)).status_code == 403
+        revoke_during_read = False
+    async with browser(app, cookies=same) as client:
+        assert (await client.get(PORTAL)).status_code == 403
+    await callback(app, expected=401)  # remotely revoked, no duplicate issuance
+    assert len(upstream_writes) == 1
+    # An expired and authenticated V2 envelope can renew on fresh signed
+    # OIDC proof; do not revive a revoked row or merely widened expiry.
+    original = await admin.fetchrow(f'SELECT link_id,encrypted_payload,expires_at FROM "{schema}".customer_grants WHERE central_sid=$1', sid)
+    expiry = datetime.now(timezone.utc) - timedelta(seconds=2)
+    expired = vault()._encode(vault()._scope(session), original["link_id"], expiry,
+                               upstream_writes[0], linked=True)
+    await admin.execute(f'UPDATE "{schema}".customer_grants SET encrypted_payload=$1,expires_at=$2 WHERE central_sid=$3',
+                         expired, expiry, sid)
+    assert vault()(session) is None
+    renewed = await callback(app)
+    assert len(upstream_writes) == 2
+    active = await PostgresSessionStore(pool_b, schema=schema).resolve(renewed[auth_routes.SESSION_COOKIE])
+    assert vault()(active).token == remote_token and vault().revoke(active)
+    await callback(app, expected=401)
+    assert len(upstream_writes) == 2
+
+    # Fresh SID with a mismatched exchange response never gets a session cookie
+    # or a stored grant. The remote auth grant itself is synthetic and may have
+    # been issued, which is why the adapter does not retry the exchange.
+    sid = uuid4()
+    bad_result = True
+    await callback(app, expected=401)
+    assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_grants WHERE central_sid=$1', sid) == 0
+    bad_result, sid = False, uuid4()
+    latest = await callback(app)
+    active = await PostgresSessionStore(pool_b, schema=schema).resolve(latest[auth_routes.SESSION_COOKIE])
+    assert active and vault()(active).token == remote_token
+    async with browser(app, cookies=latest) as client:
+        result = await client.get(PORTAL)
+        assert result.status_code == 200
+        assert (await client.post("/api/v1/auth/logout", headers={"x-csrf-token":result.json()["csrf"]})).status_code in (200,204)
+    async with browser(app, cookies=latest) as replay:
+        assert (await replay.get(PORTAL)).status_code == 401
+    assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_links') == 2
+
+
+@pytest.mark.asyncio
+async def test_linked_grant_concurrent_callbacks_share_authenticated_slot(local_database):
+    """Concurrent callbacks cannot issue overlapping grants for one SID."""
+    from backend.app.borrower_portal import SessionCredential
+    from loanhub.linked_grant import ISSUER as issuer, AUDIENCE
+    schema, make_pool, admin = local_database
+    pool = await make_pool()
+    company, borrower, subject, sid = (uuid4() for _ in range(4))
+    await PostgresCustomerLinkStore(pool, schema=schema).bind_once(issuer=issuer, subject=str(subject),
+        tenant_id=company, borrower_id=borrower, proof_id="synthetic-proof", consent_reference="synthetic-consent")
+    sessions = PostgresSessionStore(pool, schema=schema)
+    now = int(time.time())
+    session_grant = await sessions.issue(tenant_id=company, claims=CentralAccessClaims(
+        iss=issuer, aud=AUDIENCE, sub=str(subject), sid=str(sid), iat=now, exp=now+300, token_use="access"))
+    session = await sessions.resolve(session_grant.session_token)
+    keys = {"review": secrets.token_bytes(32)}
+    token = "bp1_" + secrets.token_urlsafe(32)
+    issued = []
+
+    def vault():
+        return PersistentBorrowerVault(lambda: psycopg.connect(URL), company=company, issuer=issuer,
+            keys=keys, active_key_id="review", verify_token_for=lambda *args: None, schema=schema)
+
+    def issue():
+        issued.append(True)
+        time.sleep(0.08)  # A slow synthetic grant exchange.
+        return SessionCredential(token, datetime.now(timezone.utc) + timedelta(seconds=120))
+
+    def verify(active, candidate):
+        return token if active == session and candidate == token else None
+
+    def provision():
+        return vault().provision_linked(session, issue=issue, verify=verify)
+
+    assert await asyncio.gather(asyncio.to_thread(provision), asyncio.to_thread(provision)) == [True, True]
+    assert len(issued) == 1 and vault()(session).token == token
+    assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_grants') == 1
+    assert not vault().provision_linked(replace(session, central_sid=uuid4()), issue=issue, verify=verify)
+    assert await sessions.revoke_central_session(sid) == 1
+    assert vault()(session) is None and not provision() and len(issued) == 1

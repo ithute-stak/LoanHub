@@ -206,3 +206,41 @@ exercised by the PostgreSQL and private Caddy/Nginx gates.
 
 The browser fixture and its temporary trust store are not packaged with the
 app. Its initial CI result must be verified before claiming browser coverage.
+
+## Existing linked borrower login compatibility (opt-in review)
+
+LoanHub's existing borrower sign-in integration exchanges a signed
+`batlokoa-customers` ID token for a short-lived, opaque `bp1_…` grant.
+It is not a LoanHub local access JWT and cannot authenticate general
+LoanHub APIs. The prior integrated vault path supported only signed
+LoanHub local access JWTs. The new optional existing-link-only callback
+adapter follows the original portal contract without offering activation.
+It requires an already linked, active persistent session, validates the
+signed ID token's exact issuer, audience, nonce, subject, SID, verified
+phone and expiry against the independently verified access/session proof,
+and sends **no activation header**. An incorrect account, company, subject
+or SID in the exchange response denies login. Only the scoped, active
+opaque token is retained; neither identity token nor phone is persisted.
+
+The AES-GCM V2 envelope binds the grant to the same immutable link, company,
+borrower, subject, SID, expiry and key ID. Current grants are reused only
+after live context validation; a known, expired, non-revoked V2 envelope
+can renew following fresh signed OIDC proof. Account and SID transaction
+locks serialize overlapping callbacks. Other-format, tampered or revoked
+rows are not overwritten. Each read verifies the exact LoanHub context
+before and after the portfolio request, so remote grant revocation,
+local logout, changed tenant or expiration cannot release returning data.
+
+This adapter has **no default bootstrap or transport**. The branch review
+injects it into disposable PostgreSQL sessions and synthetic signed IdP
+responses. Separately, the actual checked-out LoanHub exchange, signed ID
+parsing, grant-member and account-context functions are exercised against
+an in-memory synthetic authentication database. The upstream exchange
+writes/revokes authentication grants even without activation; these are
+synthetic only in review. No real exchange is authorized. If upstream
+issuance succeeds but the local storage or verification fails, the
+callback returns no browser session token and does not retry a possibly
+committed exchange. Operator review must cover this failure mode,
+least-privilege secrets, lifecycle/retention, operational issuer settings
+and authorization before any activation. Registration, activation,
+agreement delivery/signing and financial write routes remain disabled.

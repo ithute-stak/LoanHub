@@ -84,10 +84,19 @@ def _bind(app, company, *, auth=None, public_key=None, session_token_for=None):
         # which the upstream portal resolves instead of our guarded vault.
         if auth.login.provisioner is not None:
             raise ValueError("Activation is disabled")
+        linked = auth.login.linked_grants
+        if linked is not None:
+            from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER, AUDIENCE
+            if (type(linked) is not ExistingLinkedGrantService or
+                    linked.company != company or linked.vault is not session_token_for
+                    or auth.login.issuer != ISSUER or auth.login.client_id != AUDIENCE
+                    or auth.login.verifier.keys is not linked.keys
+                    or getattr(auth.login.id_token_verifier, "keys", None) is not linked.keys):
+                raise ValueError("Existing-link grant binding mismatch")
         # Agreement delivery writes a LoanHub audit row; leave it disabled too.
         configure_portal(app, auth=auth, company=company, origin=API,
                          public_key=public_key, session_token_for=session_token_for, applications=False, signing=False,
-                         document_review=False)
+                         document_review=False, linked_grants=linked)
     if lending_staff is not None:
         from .budget import install
         install(app, lending_staff, company)
