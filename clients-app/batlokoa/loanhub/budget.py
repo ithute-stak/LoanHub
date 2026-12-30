@@ -106,6 +106,9 @@ def estimate(cfg, company, cookie, csrf, body, transport):
         # Do not send financial inputs after the authenticated login changes.
         if not staff_session_current(cfg, cookie, record):
             return reply(401)
+        # A slow session-store recheck can consume the remaining receipt lifetime.
+        if body.payroll and int(body.payroll.receipt.split(".")[0]) <= time():
+            return reply(422)
         with httpx.Client(transport=transport, trust_env=False, follow_redirects=False, timeout=8) as client:
             result = client.post(API + "/api/v1/company-clients/registration-budget",
                                  headers=headers, json=body.model_dump(exclude={"branch_id"}, exclude_none=True))

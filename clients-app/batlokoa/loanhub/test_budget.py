@@ -104,10 +104,30 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_payroll_expiring_during_estimate_is_not_forwarded(self):
         self.synthetic_payroll()
-        with patch("loanhub.budget.time", side_effect=[1999999999, 2000000000]):
+        with patch("loanhub.budget.time", side_effect=[1999999999, 1999999999, 2000000000]):
             response = await self.client.post(PATH, json=self.body)
         self.assertEqual(len(self.requests), 1)
         self.assertEqual(response.status_code, 422)
+        self.assertNotIn("estimate", response.json())
+
+    async def test_payroll_expiring_during_session_recheck_never_reaches_loanhub(self):
+        self.synthetic_payroll()
+        now = 1999999999
+        resolutions = 0
+
+        def resolve(cookie):
+            nonlocal now, resolutions
+            resolutions += 1
+            if resolutions == 2:
+                now = 2000000000
+            return self.resolve(cookie)
+
+        self.cfg.store.resolve = resolve
+        with patch("loanhub.budget.time", side_effect=lambda: now):
+            response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertFalse(self.requests)
+        self.assertEqual(resolutions, 2)
         self.assertNotIn("estimate", response.json())
 
     async def test_no_unexpected_upstream_fields(self):
