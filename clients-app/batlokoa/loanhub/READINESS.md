@@ -318,3 +318,16 @@ length before streaming; reject unknown-length overflow across chunks
 using a bounded fold. This avoids delaying failure on stream cancellation.
 The unknown-length stream now has a separate asynchronous unit case.
 Both rejection paths still require a fresh Flutter check.
+
+The response-reader correction `ca8e485daedca822ae156b7639be52469d49ee2b`
+passed all **210 Flutter tests**, both normal release builds, the separate
+review build and 33 PostgreSQL cases. In the actual compiled review,
+Chromium selected both PDFs, the simulated employee mismatch returned 409,
+and the corrected employee displayed verified M2999.90 take-home pay.
+The browser then failed form validation before making a budget request:
+the driver checked the native editor but not the target Flutter field's
+semantic value. The next driver candidate waits for each target's actual
+semantic value before moving focus, and records synthetic field values
+only on diagnostic failure. The joined browser estimate remains unverified
+until the new review passes.
+[Evidence](https://github.com/ithute-stak/LoanHub/actions/runs/52835713008/job/163556413454).

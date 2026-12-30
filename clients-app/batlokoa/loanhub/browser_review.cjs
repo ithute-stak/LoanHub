@@ -262,16 +262,25 @@ async function enterField(socket,label,value) {
     n.backendDOMNodeId && ['textbox','spinbutton'].includes(n.role?.value) &&
     [n.name?.value,n.description?.value].some(text=>String(text||'').includes(label))));
   const candidate=await until(field,'editable Flutter field '+label);
+  // Flutter swaps native editing elements when focus changes. Wait for
+  // the field's semantic value to agree with the new editor, not merely
+  // for some previous text editor to remain focused.
   await clickNode(socket,candidate);
-  await until(async()=> (await evaluate(socket,activeEditor))!==null,
-    'focused browser text editor '+label,10);
+  await sleep(250);
+  await until(async()=> {
+    const current=await field(), editor=await evaluate(socket,activeEditor);
+    return editor!==null && editor===String(current?.value?.value??'');
+  },'browser editor for '+label,10);
   await socket.send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
   await socket.send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
   await socket.send('Input.insertText',{text:value});
-  await until(async()=> (await evaluate(socket,activeEditor))===value,
-    'entered synthetic value in '+label,10);
-  // The server additionally checks every submitted field, rather than
-  // silently accepting the intended values from this fixture.
+  await until(async()=> {
+    const current=await field();
+    return (await evaluate(socket,activeEditor))===value &&
+      String(current?.value?.value??'')===value;
+  },'Flutter accepted synthetic value for '+label,10);
+  // Let the framework process the edit before moving to the next field.
+  await sleep(150);
 }
 async function cookie(socket,name,value,httpOnly) {
   const result=await socket.send('Network.setCookie',{name,value,url:origin+'/',path:'/',
@@ -536,7 +545,8 @@ main().catch(async error=>{
   console.error('Browser review Chrome diagnostics:',safeDiagnostic(chromeErrors.join('').slice(-1800)));
   try {
     if(pageSocket) {
-      console.error('Browser review accessible nodes:',safeDiagnostic((await tree(pageSocket)).slice(0,50).map(n=>[n.role?.value,n.name?.value])));
+      console.error('Browser review accessible nodes:',safeDiagnostic((await tree(pageSocket)).slice(0,90).map(n=>[n.role?.value,n.name?.value,
+        ...(payroll && ['textbox','spinbutton'].includes(n.role?.value) ? [n.value?.value] : [])])));
       console.error('Browser review surface:',safeDiagnostic(await evaluate(pageSocket,`(() => {
         const summary={title:document.title,ready:document.readyState,text:document.body?.innerText?.slice(0,400),tags:{}};
         const visit=root=>{for(const e of root.querySelectorAll('*')){if(e.localName.startsWith('flt-')||e.localName==='canvas')summary.tags[e.localName]=(summary.tags[e.localName]||0)+1;if(e.shadowRoot)visit(e.shadowRoot);}};
