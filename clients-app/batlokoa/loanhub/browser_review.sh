@@ -41,6 +41,12 @@ certutil -L -d "sql:$HOME/.pki/nssdb" -n batlokoa-synthetic-review >/dev/null
 rm ca.key ca.srl server.csr
 cd "$HOME"
 script=$(realpath "${3:?Browser review script required}")
+# The real ASGI browser review serves HTTPS itself using the same disposable
+# CA and server certificate. Preparing these files must not launch a browser.
+if test "${4:-}" = --prepare-only; then
+  exit 0
+fi
+test "$#" -eq 3
 if node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)'; then
   node "$script" "$build" "$chrome"
 else

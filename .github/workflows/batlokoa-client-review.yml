@@ -89,6 +89,8 @@ jobs:
           sh loanhub/routing_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Prepare local browser test dependencies
         shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
         run: |
           set -euo pipefail
           # Ephemeral runner toolchain acquisition only. Do not install a
@@ -100,6 +102,15 @@ jobs:
           fi
           google-chrome --version
           node --version
+          # Prepare a second manifest-staged gateway and PostgreSQL test tools
+          # before entering isolation; the actual gateway never calls services.
+          mkdir "$REVIEW_WORK/persistent-browser"
+          python3 -B -m loanhub.persistence_stage "$REVIEW_WORK/persistent-browser"
+          python3 -m venv "$REVIEW_WORK/persistent-browser/venv"
+          "$REVIEW_WORK/persistent-browser/venv/bin/python" -m pip install --disable-pip-version-check \
+            -r backend/requirements-dev.txt "python-multipart>=0.0.20,<1"
+          pgbin="$(pg_config --bindir)"
+          for name in initdb pg_ctl createdb; do test -x "$pgbin/$name"; done
       - name: Exercise compiled portals in isolated Chromium with trusted disposable TLS
         shell: bash
         env:
@@ -116,6 +127,26 @@ jobs:
               sh "$4" "$5" "$6" "$7"
           ' _ "$(id -un)" "$PATH" "$browserhome" "$PWD/loanhub/browser_review.sh" \
               "$REVIEW_WORK/build" "$(command -v google-chrome)" "$PWD/loanhub/browser_review.cjs"
+      - name: Exercise compiled portals against real persistent gateway over private TLS
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          work="$REVIEW_WORK/persistent-browser"
+          # Fresh loopback-only network namespace. Lower the unprivileged port
+          # threshold only in this namespace so the browser uses the exact
+          # canonical HTTPS origin, never a rewritten Origin or TLS bypass.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            test "$(ip -o link show | wc -l)" -eq 1
+            sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C.UTF-8 GITHUB_ACTIONS=true \
+              sh "$4" "$3" "$3/venv/bin/python" "$5" "$6" "$7" "$8"
+          ' _ "$(id -un)" "$PATH" "$work" "$PWD/loanhub/run_persistence_review.sh" \
+              "$(pg_config --bindir)" "$REVIEW_WORK/build" "$(command -v google-chrome)" "$PWD/loanhub"
       - name: Remove temporary review outputs
         if: always()
         shell: bash

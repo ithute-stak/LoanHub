@@ -4,13 +4,19 @@ Only invoked by the isolated runner. Existing source stores, signed mock tokens,
 and staged gateway routes are used, not a fake session resolver.
 """
 import base64
+import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
+import json
 import os
 from pathlib import Path
 import secrets
+import signal
+import socket
+import subprocess
+import tempfile
 from types import SimpleNamespace
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -82,6 +88,74 @@ def browser(app, *, cookies=None):
                              headers=HEADERS, follow_redirects=False, cookies=cookies)
 
 
+async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof):
+    """Connect the real compiled UI to the real persistent routes over TLS.
+
+    The original LoanHub and IdP transports are mocked by the calling test;
+    neither the browser nor ASGI service has external network access. No
+    synthetic credentials are written to a file or included in argv.
+    """
+    import uvicorn
+    from starlette.staticfiles import StaticFiles
+    from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.getuid() != 0
+    for family in ("-4", "-6"):
+        assert not subprocess.check_output(["ip", family, "route", "show", "default"]).strip()
+    assert len(subprocess.check_output(["ip", "-o", "link", "show"]).splitlines()) == 1
+    build = Path(os.environ["REVIEW_BROWSER_BUILD"]).resolve(strict=True)
+    chrome = Path(os.environ["REVIEW_BROWSER_CHROME"]).resolve(strict=True)
+    scripts = Path(os.environ["REVIEW_BROWSER_SCRIPTS"]).resolve(strict=True)
+    # Static mounts are test-only, after the authenticated API routes. The
+    # actual Caddy/Nginx routing is rehearsed separately with packaged images.
+    assert all((build / name / "index.html").is_file() for name in ("company", "borrower"))
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["batlokoa.co.ls"])
+    app.include_router(staff_login_routes.router)  # Staff login is not enabled here.
+    app.mount("/borrower", StaticFiles(directory=build / "borrower", html=True))
+    app.mount("/", StaticFiles(directory=build / "company", html=True))
+
+    with tempfile.TemporaryDirectory(prefix="batlokoa-browser-") as home:
+        env = {"HOME": home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "GITHUB_ACTIONS": "true"}
+        args = [str(scripts / "browser_review.sh"), str(build), str(chrome), str(scripts / "browser_review.cjs")]
+        subprocess.run(["sh", *args, "--prepare-only"], env=env, check=True, timeout=30)
+        # The runner permits port 443 only inside its disposable network
+        # namespace. No alternate origin, host-header spoof or TLS bypass.
+        config = uvicorn.Config(app, host="127.0.0.1", port=443, lifespan="off",
+            ssl_certfile=home + "/tls/server.pem", ssl_keyfile=home + "/tls/server.key",
+            access_log=False, proxy_headers=False, log_level="warning")
+        service = uvicorn.Server(config)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 443))
+            serving = asyncio.create_task(service.serve(sockets=[listener]))
+            process = None
+            try:
+                for _ in range(100):
+                    if serving.done():
+                        await serving
+                        raise AssertionError("Isolated HTTPS gateway stopped before startup")
+                    if service.started:
+                        break
+                    await asyncio.sleep(0.05)
+                assert service.started, "Isolated HTTPS gateway not ready"
+                node_args = ["node"]
+                if subprocess.run(["node", "-e", 'process.exit(typeof WebSocket === "function" ? 0 : 1)'],
+                                  env=env, check=False).returncode:
+                    node_args.append("--experimental-websocket")
+                process = await asyncio.create_subprocess_exec(*node_args, str(scripts / "browser_review.cjs"),
+                    str(build), str(chrome), "--persistent-gateway", env=env, cwd=home,
+                    stdin=asyncio.subprocess.PIPE, start_new_session=True)
+                payload = json.dumps(dict(credential=credential, proof=proof,
+                    foreign=foreign, foreignProof=foreign_proof)).encode()
+                await asyncio.wait_for(process.communicate(payload), timeout=220)
+                assert process.returncode == 0, "Persistent compiled browser review failed"
+            finally:
+                if process is not None and process.returncode is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    await process.wait()
+                service.should_exit = True
+                await asyncio.wait_for(serving, timeout=15)
+
+
 @pytest.mark.asyncio
 async def test_customer_callback_restart_tenant_denial_and_revocation(local_database, monkeypatch):
     schema, make_pool, admin = local_database
@@ -137,8 +211,9 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         if revoke_on_read:
             await PostgresSessionStore(pool_b, schema=schema).revoke(revoke_on_read)
         return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
-            product=None, applications=[], loans=[dict(reference="SYNTHETIC", balance_minor=12001,
-                                                       status="active", schedule=[])]))
+            product=None, applications=[], loans=[dict(reference="SYNTHETIC-PORTFOLIO-REVIEW", balance_minor=12001,
+                status="active", schedule=[dict(number=1, due="2027-01-23", due_minor=12001,
+                                                 paid_minor=0, status="pending")])]))
 
     # Block every unplanned sync request via the same in-memory transport.
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(scope)))
@@ -268,6 +343,33 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
     assert all(row["token_sha256"] != saved[auth_routes.SESSION_COOKIE] and row["csrf_sha256"] != csrf for row in rows)
     grants = await admin.fetch(f'SELECT encrypted_payload FROM "{schema}".customer_grants')
     assert len(grants) == 2 and all(hub_token.encode() not in row["encrypted_payload"] for row in grants)
+
+    if os.environ.get("REVIEW_BROWSER_BUILD"):
+        # A fresh signed callback creates a new central SID in the real store.
+        # No automatic issuance: the test operator explicitly provides verified
+        # short-lived synthetic evidence to the existing vault provision method.
+        sid = uuid4()
+        callback_app = worker(await make_pool())
+        async with browser(callback_app) as login_client:
+            start = await login_client.get("/api/v1/auth/login")
+            assert start.status_code == 303
+            params = httpx.URL(start.headers["location"]).params
+            challenge, nonce = params["code_challenge"], params["nonce"]
+            finished = await login_client.get(CALLBACK, params={"state":params["state"], "code":"synthetic-browser"})
+            assert finished.status_code == 303 and finished.headers["location"] == PUBLIC + "/borrower/"
+            credential = login_client.cookies[auth_routes.SESSION_COOKIE]
+            proof = login_client.cookies["__Host-batlokoa_csrf"]
+        sessions = PostgresSessionStore(pool_b, schema=schema)
+        active = await sessions.resolve(credential)
+        assert active is not None and active.central_sid == sid and vault().provision(active, hub_token)
+        # Serve from a new worker, not the instance that issued the login.
+        before = len(reads)
+        await review_compiled_browser(worker(await make_pool()), credential=credential, proof=proof,
+            foreign=foreign.session_token, foreign_proof=foreign.csrf_token)
+        assert len(reads) > before and await sessions.resolve(credential) is None
+        assert vault()(active) is None
+        assert await sessions.resolve(foreign.session_token) is not None
+        print("Persistent compiled browser: real gateway, signed callback-issued session, encrypted grant, foreign tenant denial and durable logout/replay passed")
 
 
 @pytest.mark.asyncio

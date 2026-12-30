@@ -7,7 +7,22 @@ pgbin=$(realpath "${3:?Supply the PostgreSQL binaries}")
 test -d "$work/gateway"
 test -z "$(ip route show default)"
 test -z "$(ip -6 route show default)"
+test "$(ip -o link show | wc -l)" -eq 1
 test "$(id -u)" -ne 0
+if test "$#" -eq 6; then
+  test "${GITHUB_ACTIONS:-}" = true
+  export REVIEW_BROWSER_BUILD="$(realpath "$4")"
+  export REVIEW_BROWSER_CHROME="$(realpath "$5")"
+  export REVIEW_BROWSER_SCRIPTS="$(realpath "$6")"
+  test -d "$REVIEW_BROWSER_BUILD/company"
+  test -d "$REVIEW_BROWSER_BUILD/borrower"
+  test -x "$REVIEW_BROWSER_CHROME"
+  test -f "$REVIEW_BROWSER_SCRIPTS/browser_review.cjs"
+elif test "$#" -ne 3; then
+  exit 2
+else
+  unset REVIEW_BROWSER_BUILD REVIEW_BROWSER_CHROME REVIEW_BROWSER_SCRIPTS
+fi
 umask 077
 cluster=$(mktemp -d "$work/postgres.XXXXXXXX")
 socket="$cluster/socket"
@@ -29,17 +44,25 @@ export BATLOKOA_LINK_TEST_POSTGRES_URL="postgresql://batlokoa_review@/batlokoa_r
 cd "$work/gateway"
 # No preconfigured external schema or provisioned service. All migrations are
 # executed inside the self-created cluster; no TCP listener is opened.
-"$python" -B -m pytest -q -rA \
+if test "$#" -eq 6; then
+  "$python" -B -m pytest -q -rA test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
+    --junitxml="$cluster/results.xml"
+else
+  "$python" -B -m pytest -q -rA \
     backend/tests/test_sessions_postgres.py \
     backend/tests/test_oidc_transaction_postgres.py \
     backend/tests/test_staff_session_store_postgres.py \
     backend/tests/test_phase38_session_route_postgres.py \
     test_persistent_review.py --junitxml="$cluster/results.xml"
-"$python" - "$cluster/results.xml" <<'PYTEST_RESULT'
+fi
+"$python" - "$cluster/results.xml" "$#" <<'PYTEST_RESULT'
 from xml.etree import ElementTree as ET
 import sys
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
-assert len(cases) >= 28, "Incomplete persistent-session and borrower-vault test suite"
+if sys.argv[2] == "6":
+    assert len(cases) == 1 and cases[0].get("name") == "test_customer_callback_restart_tenant_denial_and_revocation", "Incomplete browser/persistence case"
+else:
+    assert len(cases) >= 28, "Incomplete persistent-session and borrower-vault test suite"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")
 PYTEST_RESULT

@@ -1,6 +1,6 @@
-/* Disposable compiled Flutter browser smoke with synthetic BFF responses.
- * Runs only in a no-egress CI network namespace, on loopback HTTPS, with a
- * fresh browser profile. The fixture is not part of the packaged gateway. */
+/* Disposable compiled Flutter browser smoke. Either the standalone synthetic
+ * fixture or the real persistent ASGI review supplies responses on loopback
+ * HTTPS, in a no-egress CI namespace. Never part of the packaged gateway. */
 'use strict';
 const assert = require('node:assert/strict');
 const {spawn} = require('node:child_process');
@@ -14,8 +14,18 @@ const build = path.resolve(process.argv[2]), chromePath = process.argv[3];
 const home = process.env.HOME;
 assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
 const sessionName = '__Host-batlokoa_session', csrfName = '__Host-batlokoa_csrf';
-const proof = randomBytes(32).toString('base64url');
-const credential = randomBytes(48).toString('base64url');
+const persistent = process.argv[4] === '--persistent-gateway';
+assert(process.argv.length === (persistent ? 5 : 4));
+// Only synthetic opaque credentials, passed on stdin rather than the command
+// line or disk. The Python test verifies their real database lifecycle.
+const supplied = persistent ? JSON.parse(fs.readFileSync(0,'utf8')) : null;
+if (persistent) {
+  assert(Object.keys(supplied).sort().join() === 'credential,foreign,foreignProof,proof');
+  assert(Object.values(supplied).every(value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(value)));
+  assert(new Set(Object.values(supplied)).size === 4);
+}
+const proof = persistent ? supplied.proof : randomBytes(32).toString('base64url');
+const credential = persistent ? supplied.credential : randomBytes(48).toString('base64url');
 const reference = 'SYNTHETIC-PORTFOLIO-REVIEW';
 const apiCalls = [], staticCalls = [], unexpected = [];
 let origin, revoked = false, browser, browserSocket, pageSocket;
@@ -232,10 +242,16 @@ async function cookie(socket,name,value,httpOnly) {
 }
 
 async function main() {
-  await new Promise((resolve,reject) => {
-    server.once('error',reject); server.listen(0,'127.0.0.1',resolve);
-  });
-  origin='https://batlokoa.co.ls:'+server.address().port;
+  if (persistent) {
+    // No fixture server or request rewriting: keep the exact configured
+    // public origin, mapped to loopback by Chrome inside the namespace.
+    origin='https://batlokoa.co.ls';
+  } else {
+    await new Promise((resolve,reject) => {
+      server.once('error',reject); server.listen(0,'127.0.0.1',resolve);
+    });
+    origin='https://batlokoa.co.ls:'+server.address().port;
+  }
   const profile=path.join(home,'chrome-profile');
   browser=spawn(chromePath, ['--headless=new','--no-first-run','--no-default-browser-check',
     '--disable-background-networking','--disable-component-update','--disable-sync',
@@ -266,14 +282,25 @@ async function main() {
   });
   pageSocket.on('Network.responseReceived',({response})=>{
     if(response.status>=400) responseErrors.push([new URL(response.url).pathname,response.status]);
+    if(persistent && new URL(response.url).origin === origin &&
+        new URL(response.url).pathname === '/api/v1/auth/logout' && response.status === 200) revoked=true;
   });
   pageSocket.on('Network.loadingFailed',({errorText,type})=>responseErrors.push([type,errorText]));
 
   // Every page HTTP(S) request must remain on the isolated fixture origin.
   const crossOrigin=[];
   pageSocket.on('Network.requestWillBeSent',({request})=>{
-    if (/^https?:/.test(request.url) && new URL(request.url).origin !== origin)
-      crossOrigin.push(new URL(request.url).origin);
+    if (!/^https?:/.test(request.url)) return;
+    const url=new URL(request.url);
+    if (url.origin !== origin) crossOrigin.push(url.origin);
+    else if (persistent) {
+      if (url.pathname.startsWith('/api/')) {
+        const call=[request.method,url.pathname];
+        apiCalls.push(call);
+        if (!['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'].includes(call.join(' ')))
+          unexpected.push('Unexpected API: '+call.join(' '));
+      } else staticCalls.push(url.pathname);
+    }
   });
 
   await navigation(pageSocket,'/');
@@ -288,7 +315,8 @@ async function main() {
   await waitLabel(pageSocket,'Sign in to Batlokoa');
   await noLabels(pageSocket,['Employee sign in',reference]);
   assert(staticCalls.includes('/borrower/main.dart.js'));
-  await cookie(pageSocket,sessionName,'unlinked-synthetic-session',true);
+  await cookie(pageSocket,sessionName,persistent ? supplied.foreign : 'unlinked-synthetic-session',true);
+  if (persistent) await cookie(pageSocket,csrfName,supplied.foreignProof,false);
   await navigation(pageSocket,'/borrower/');
   await waitLabel(pageSocket,'We could not verify your Batlokoa client account');
   await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
@@ -304,7 +332,8 @@ async function main() {
   await clickLabel(pageSocket,'M 120.01 outstanding');
   await waitLabel(pageSocket,'2027-01-23');
   await waitLabel(pageSocket,'Scheduled M 120.01');
-  // Use the rendered UI for sign out; fixture enforces same-origin and CSRF.
+  // Use the rendered UI for sign out; actual gateway enforces same-origin
+  // and CSRF in persistent mode (fixture enforces them in standalone mode).
   await clickLabel(pageSocket,'Sign out');
   await waitLabel(pageSocket,'Sign in to Batlokoa');
   await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
@@ -312,16 +341,27 @@ async function main() {
   await navigation(pageSocket,'/borrower/');
   await waitLabel(pageSocket,'Sign in to Batlokoa');
   await noLabels(pageSocket,[reference]);
+  if (persistent) {
+    // Replay the actual old cookie pair in the browser after sign-out. A
+    // persistent revocation, not just local deletion, must deny private data.
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
+    await navigation(pageSocket,'/borrower/');
+    await waitLabel(pageSocket,'Sign in to Batlokoa');
+    await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
+  }
   assert.deepEqual(crossOrigin,[]);
   assert.deepEqual(unexpected,[]);
-  console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed');
+  console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));
 }
 
 function safeDiagnostic(value) {
-  return JSON.stringify(value).replaceAll(credential,'[synthetic session]').replaceAll(proof,'[synthetic csrf]').slice(0,5000);
+  let output=JSON.stringify(value);
+  for (const secret of persistent ? Object.values(supplied) : [credential,proof]) output=output.replaceAll(secret,'[synthetic credential]');
+  return output.slice(0,5000);
 }
 main().catch(async error=>{
-  console.error(error.message);
+  console.error(safeDiagnostic(error.message));
   console.error('Browser review API and asset request paths:',safeDiagnostic({apiCalls,staticCalls:staticCalls.slice(-30),unexpected,responseErrors}));
   console.error('Browser review renderer errors:',safeDiagnostic(pageErrors.slice(-12)));
   console.error('Browser review Chrome diagnostics:',safeDiagnostic(chromeErrors.join('').slice(-1800)));
@@ -340,6 +380,5 @@ main().catch(async error=>{
   try { if(pageSocket)pageSocket.close(); if(browserSocket)await browserSocket.send('Browser.close'); }catch(_){}
   try { if(browserSocket)browserSocket.close(); }catch(_){}
   if(browser)browser.kill('SIGTERM');
-  server.closeAllConnections?.();
-  server.close();
+  if(server.listening) {server.closeAllConnections?.(); server.close();}
 });
