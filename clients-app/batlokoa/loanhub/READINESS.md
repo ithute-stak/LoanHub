@@ -299,3 +299,12 @@ Fresh isolated Flutter/Chromium/PostgreSQL CI is required: local runner
 does not contain the Flutter SDK or database server. This is neither an
 operational payroll authorization nor a full live registration test; the
 operational release gates above remain unresolved.
+
+The first candidate (`d7be83aea61c6c9ef2b72e9e465a592e7c224b1d`) passed
+[LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52832611161)
+and the [33-case persistence job](https://github.com/ithute-stak/LoanHub/actions/runs/52832602287/job/163545832909).
+The new budget rejection widget test failed its error-frame assertion in
+[Flutter CI](https://github.com/ithute-stak/LoanHub/actions/runs/52832602287/job/163545832636),
+so the compiled dialog was not certified by that run. The follow-up waits
+for the actual streamed response/error frame with a finite pump budget
+and asserts each request was made. It requires another isolated check.

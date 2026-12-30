@@ -206,12 +206,21 @@ void main() {
       await tester.ensureVisible(fields.at(i));
       await tester.enterText(fields.at(i), amounts[i]);
     }
-    await tester.ensureVisible(find.text('Estimate'));
     for (var i = 0; i < 2; ++i) {
+      await tester.ensureVisible(find.text('Estimate'));
       await tester.tap(find.text('Estimate'));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      // Stream cancellation on the oversized response may finish after the
+      // initial settled frame. Wait for the actual response/error frame,
+      // not the presence or absence of a scheduled animation.
+      final unavailable = find.textContaining('Estimate unavailable');
+      for (var frame = 0; frame < 20 && unavailable.evaluate().isEmpty; ++frame) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(calls, i + 1);
       expect(find.textContaining('M499.95'), findsNothing);
-      expect(find.textContaining('Estimate unavailable'), findsOneWidget);
+      expect(unavailable, findsOneWidget);
+      await tester.pumpAndSettle();
     }
     expect(calls, 2);
     await tester.pumpWidget(const SizedBox.shrink());
