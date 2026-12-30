@@ -423,3 +423,60 @@ unexpected search path, inability to create or alter relations, inability
 to mutate expiry or inspect the unneeded issue timestamp, and continued
 authentication on the approved relation. Never run the fixture on an
 existing database or apply its DDL as operational setup.
+
+### Quarantined authentication recovery review (inert, synthetic only)
+
+A restored database is not necessarily a safe database. A backup taken before
+logout, central-session revocation or OIDC callback consumption can contain
+valid-looking authentication rows that have since been invalidated. Treat any
+restore as quarantined; never route traffic or resume issuance to it merely
+because PostgreSQL and the schema are healthy. Restoring old encryption keys
+alongside stale data does not solve this.
+
+The isolated review exercises actual PostgreSQL custom-format archive creation
+and restoration into randomly named databases inside the self-created,
+socket-only cluster. It checks a stale archive containing a previously valid
+borrower session, cached grant, pending OIDC state and encrypted staff session
+and expects the recovery gate to reject it. In the same synthetic fixture a
+separate archive from the latest quiescent authoritative source preserves link
+records, link audit events and central revocations, restores auth table
+structure without ephemeral session/grant/OIDC/staff data, and uses fresh
+test-only keys. The rehearsal must reject the old cookies, grant, state,
+revoked central SID and revoked link, preserve the durable fixture records
+exactly, and permit a fresh sign-in for the still-active link. No actor or
+production system is contacted, no app is served from either restored database,
+and all generated archives and databases are disposed of by the private runner.
+
+A separately authorized recovery verifier can inspect the quarantined,
+write-quiescent database before **any** authentication issuance resumes:
+
+```python
+from loanhub.persistence_preflight import inspect_recovery_state
+
+customer = inspect_recovery_state(
+    approved_recovery_customer_connection, schema=approved_customer_schema, scope="customer"
+)
+staff = inspect_recovery_state(
+    approved_recovery_staff_connection, schema=approved_staff_schema, scope="staff"
+)
+```
+
+This read-only repeatable-read probe checks only whether the four exact
+ephemeral authentication relations are visible and empty. It reports relation
+names, never rows, counts, or credential material. Missing/nonstandard table
+types, unavailable connections and row-security-filtered reads fail closed.
+It must be used with independently established full visibility of those
+relations; it is not a way to grant that visibility or to run normal health
+checks after new sessions have been issued. It does not prove the correctness
+of durable mapping data, nor does it wipe or restore data.
+
+**Operational release remains blocked** until an approved recovery procedure
+independently reconciles the latest authoritative tenant/account-link,
+link-audit and revocation evidence; reconciles upstream IdP/LoanHub sessions
+and grants; establishes new key custody/rotation and retention; verifies
+quiescence, structure, role grants and the release gates; and receives explicit
+staging/cutover approval. If the latest evidence is missing, keep recovery
+quarantined. Never overwrite or discard real link, financial, document or
+retention records with this fixture or infer that a stale backup's mappings
+are current. The test has no deploy trigger, startup hook or recovery command
+for a real database; do not execute it outside the disposable review runner.

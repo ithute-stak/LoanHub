@@ -472,3 +472,72 @@ def inspect_staff_runtime(connect, *, schema, expected_role):
         return evaluate_staff_runtime(schema, role, path, structure, keys, tables, columns)
     except Exception:
         return StaffRuntimePreflight(False)
+
+
+# Authentication rows are deliberately not durable recovery evidence. A stale
+# backup can resurrect a cookie or a consumed OIDC transaction. This probe is
+# for a quarantined, write-quiescent recovery review only, never normal startup.
+RECOVERY_EPHEMERAL = {
+    "customer": ("customer_sessions", "oidc_login_transactions", "customer_grants"),
+    "staff": (STAFF_RELATION,),
+}
+RECOVERY_RELATION_SQL = """SELECT c.relname::text
+     FROM pg_catalog.pg_class c
+     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+     WHERE n.nspname=%s AND c.relname::text=ANY(%s::text[])
+       AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i
+                        WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)"""
+
+
+@dataclass(frozen=True)
+class RecoveryStatePreflight:
+    inspection_available: bool
+    missing_relations: tuple[str, ...] = ()
+    nonempty_relations: tuple[str, ...] = ()
+
+    @property
+    def ready(self):
+        """Only proof that reviewed ephemeral relations are empty in the snapshot."""
+        return self.inspection_available and not (self.missing_relations or self.nonempty_relations)
+
+
+def inspect_recovery_state(connect, *, schema, scope):
+    """Read-only, explicit empty-auth-state proof after a quarantined restore.
+
+    Use a separately approved recovery verifier, with complete visibility of
+    the required relations, while issuance is stopped. No contents or counts
+    are returned. RLS-filtered reads must fail rather than report false empty.
+    No connection factory, DDL, purge, key rotation or startup hook is provided.
+    This does NOT certify preservation/freshness of account links or
+    revocations, remote grant revocation, key custody, or release approval.
+    """
+    if (not callable(connect) or not isinstance(schema, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema)
+            or schema in ("pg_catalog", "information_schema")
+            or not isinstance(scope, str) or scope not in RECOVERY_EPHEMERAL):
+        raise ValueError("Invalid recovery preflight configuration")
+    relations = RECOVERY_EPHEMERAL[scope]
+    try:
+        with connect() as conn, conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            # This does not grant a bypass: PostgreSQL throws if an RLS policy
+            # would limit rows to the current identity. Never hide that error.
+            conn.execute("SET LOCAL row_security=off")
+            names = {row[0] for row in conn.execute(
+                RECOVERY_RELATION_SQL, (schema, list(relations))
+            ).fetchall()}
+            missing = tuple(name for name in relations if name not in names)
+            if missing:
+                return RecoveryStatePreflight(True, missing)
+            nonempty = []
+            for name in relations:
+                # Schema was restricted above; relation is a fixed allowlist.
+                row = conn.execute(f'SELECT EXISTS (SELECT 1 FROM "{schema}"."{name}")').fetchone()
+                if row is None or type(row[0]) is not bool:
+                    return RecoveryStatePreflight(False)
+                if row[0]:
+                    nonempty.append(name)
+        return RecoveryStatePreflight(True, (), tuple(nonempty))
+    except Exception:
+        return RecoveryStatePreflight(False)

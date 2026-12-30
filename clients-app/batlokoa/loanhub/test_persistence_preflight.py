@@ -213,3 +213,41 @@ class StaffRuntimePermissionTest(unittest.TestCase):
             RuntimeError("private synthetic host")), schema="staff_fixture", expected_role="runtime").ready)
         with self.assertRaises(ValueError):
             inspect_staff_runtime(lambda: None, schema="invalid;sql", expected_role="runtime")
+
+
+class RecoveryStateTest(unittest.TestCase):
+    def test_empty_snapshot_requires_visible_complete_relations(self):
+        from contextlib import nullcontext
+        from unittest.mock import MagicMock
+        from loanhub.persistence_preflight import (
+            inspect_recovery_state, RECOVERY_EPHEMERAL, RECOVERY_RELATION_SQL,
+        )
+        relations = RECOVERY_EPHEMERAL["customer"]
+
+        def check(*, present=relations, values=(False, False, False), fault=None):
+            conn = MagicMock()
+            conn.transaction.return_value = nullcontext()
+            catalog = SimpleNamespace(fetchall=lambda: [(r,) for r in present])
+            conn.execute.side_effect = [
+                None, None, catalog,
+                *([fault] if fault else [SimpleNamespace(fetchone=lambda v=v: (v,)) for v in values])
+            ]
+            result = inspect_recovery_state(lambda: nullcontext(conn), schema="fixture", scope="customer")
+            self.assertEqual(conn.execute.call_args_list[0].args,
+                             ("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",))
+            self.assertEqual(conn.execute.call_args_list[1].args, ("SET LOCAL row_security=off",))
+            self.assertEqual(conn.execute.call_args_list[2].args,
+                             (RECOVERY_RELATION_SQL, ("fixture", list(relations))))
+            return result
+
+        self.assertTrue(check().ready)
+        self.assertEqual(check(values=(True, False, True)).nonempty_relations,
+                         ("customer_sessions", "customer_grants"))
+        self.assertEqual(check(present=relations[:-1]).missing_relations, ("customer_grants",))
+        hidden = check(fault=RuntimeError("private synthetic RLS error"))
+        self.assertFalse(hidden.inspection_available)
+        self.assertNotIn("private", repr(hidden))
+        self.assertFalse(check(values=(None, False, False)).ready)
+        for schema, scope in (("bad;sql", "customer"), ("pg_catalog", "staff"), ("fixture", "anything")):
+            with self.assertRaises(ValueError):
+                inspect_recovery_state(lambda: None, schema=schema, scope=scope)

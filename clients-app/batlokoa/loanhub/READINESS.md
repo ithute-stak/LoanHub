@@ -387,3 +387,37 @@ tenant/issuer/link provisioning, approved role policies and identity binding,
 secret/key lifecycle, evidence/retention and operational staging sign-off
 remain open; an isolated check is not an authorization to activate.
 
+
+### Actual isolated authentication backup/restore quarantine
+
+The exact preceding draft `7797b442092fc16621bbd33dce71f64cfae77d96` passed
+[isolated review](https://github.com/ithute-stak/LoanHub/actions/runs/52844030411)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52844043145):
+210 Flutter, 33 disposable PostgreSQL and three combined persistent browser
+cases, including actual staff least-privilege storage and payroll UI.
+
+A healthy restored schema cannot prove that revoked cookies, credentials or
+one-use login state stayed revoked. This candidate adds a separate, inert
+read-only quarantine probe that requires the exact ephemeral customer and
+staff authentication relations to be visible and empty in a write-quiescent
+recovery snapshot. It uses fixed relation allowlists, no counts or row contents,
+redacted faults, and refuses RLS-filtered visibility.
+
+An additional required isolated integration case makes actual PostgreSQL
+custom archives and restores separately named disposable databases on the
+review runner's self-created local socket. It tests rejection of a stale
+pre-revocation archive, exact preservation of latest synthetic durable
+link/event/central-revocation records with transient authentication data
+excluded, old cookie/grant/state denial, refusal to reissue for a revoked SID
+or link, fresh synthetic sign-in with new test keys, and RLS-hidden-row denial.
+The latest synthetic source is deliberately available; this does **not** prove
+that real stale backup data can be reconciled, that production backups exist,
+or that managed keys/remote grants have been recovered. No recovery command
+for a real database, deployment, release or change to original schemas.
+
+Local results: 60 discovered Python tests, manifest verification of 362
+upstream files, staging and syntax checks passed. Fresh isolated PostgreSQL,
+Flutter and LoanHub CI must pass at the exact candidate before claiming the
+archive rehearsal. Actual approved tenant/link/issuer, latest authoritative
+revocation and evidence retention, key and remote-session lifecycle and
+operational staging/cutover remain critical unverified gates.

@@ -1234,3 +1234,201 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
                            "/api/v1/company-clients/registration-payroll-check",
                            "/api/v1/company-clients/registration-budget"]
             assert store.resolve(session) is None and store.resolve(foreign) is not None
+
+
+@pytest.mark.asyncio
+async def test_quarantined_auth_backup_recovery_rejects_stale_credentials(local_database):
+    """Exercise actual PostgreSQL archives and stores entirely in the private cluster.
+
+    A full stale backup is deliberately inspected in quarantine, never served.
+    The second archive preserves the latest synthetic durable evidence while
+    excluding transient authentication rows. This tests a recovery boundary,
+    NOT a recipe to restore any existing database or reconcile real link data.
+    """
+    from contextlib import asynccontextmanager
+    from backend.app.oidc_login import PendingLogin
+    from backend.app.sessions import SessionDenied
+    from loanhub.persistence_preflight import inspect_recovery_state, RECOVERY_EPHEMERAL
+
+    schema, make_pool, admin = local_database
+    staff_schema = "integrated_recovery_staff_" + uuid4().hex
+    pool = await make_pool()
+    sessions = PostgresSessionStore(pool, schema=schema)
+    links = PostgresCustomerLinkStore(pool, schema=schema)
+    tenant, borrower, subject, other = (uuid4() for _ in range(4))
+    sid = uuid4()
+    old_keys = {"fixture_old": secrets.token_bytes(32)}
+    new_keys = {"fixture_new": secrets.token_bytes(32)}
+    old_oidc_key, new_oidc_key = Fernet.generate_key(), Fernet.generate_key()
+    token = "synthetic-recovery-" + secrets.token_urlsafe(32)
+    pending = PendingLogin(*(secrets.token_urlsafe(32) for _ in range(3)))
+
+    def claims(sub, central_sid):
+        now = int(time.time())
+        return CentralAccessClaims(iss=ISSUER, aud="review", sub=str(sub),
+                                   sid=str(central_sid), iat=now, exp=now+600, token_use="access")
+
+    def proof(value, company, client):
+        assert (value, company, client) == (token, str(tenant), str(borrower))
+        now = datetime.now(timezone.utc)
+        return BorrowerAccountEvidence(company, client, "borrower", True, True,
+                                       now, now+timedelta(minutes=5))
+
+    def vault(connect, keys, key_id):
+        return PersistentBorrowerVault(connect, company=tenant, issuer=ISSUER, keys=keys,
+                                       active_key_id=key_id, verify_token_for=proof, schema=schema)
+
+    def source_connect():
+        return psycopg.connect(URL)
+
+    def recovery_reports(connect):
+        return (inspect_recovery_state(connect, schema=schema, scope="customer"),
+                inspect_recovery_state(connect, schema=staff_schema, scope="staff"))
+
+    pgbin = Path(os.environ["PERSISTENCE_REVIEW_PGBIN"]).resolve()
+    # The runner validates a Unix socket in its own no-network namespace.
+    # Never accept a different host/port, environment DSN or destination DB.
+    common = ["--host", SOCKET, "--port", "55439", "--username", "batlokoa_review", "--no-password"]
+    def pgtool(name, *args):
+        assert name in ("pg_dump", "pg_restore")
+        subprocess.run([str(pgbin / name), *common, *args], check=True,
+                       timeout=30, capture_output=True, env={"LC_ALL": "C"})
+
+    @asynccontextmanager
+    async def restored_database(archive):
+        name = "integrated_recovery_" + uuid4().hex
+        await admin.execute(f'CREATE DATABASE "{name}"')
+        restored_pool = None
+        try:
+            pgtool("pg_restore", "--dbname", name, "--no-owner", "--no-privileges",
+                   "--exit-on-error", str(archive))
+            restored_pool = await asyncpg.create_pool(URL, database=name, min_size=1, max_size=2)
+            def connect():
+                return psycopg.connect(URL, dbname=name)
+            def staff_connect():
+                return psycopg.connect(URL, dbname=name, options=f"-c search_path=pg_catalog,{staff_schema}")
+            yield restored_pool, connect, staff_connect, name
+        finally:
+            if restored_pool is not None:
+                await restored_pool.close()
+            await admin.execute(f'DROP DATABASE "{name}"')
+
+    await links.bind_once(issuer=ISSUER, subject=str(subject), tenant_id=tenant, borrower_id=borrower,
+                          proof_id="synthetic-recovery-proof-a", consent_reference="synthetic-recovery-consent-a")
+    await links.bind_once(issuer=ISSUER, subject=str(other), tenant_id=tenant, borrower_id=other,
+                          proof_id="synthetic-recovery-proof-b", consent_reference="synthetic-recovery-consent-b")
+    customer = await sessions.issue(claims=claims(subject, sid), tenant_id=tenant)
+    active = await sessions.resolve(customer.session_token)
+    assert active is not None and vault(source_connect, old_keys, "fixture_old").provision(active, token)
+    old_oidc = PostgresOidcTransactionStore(pool, encryption_key=old_oidc_key, schema=schema)
+    await old_oidc.save(pending, expires_seconds=300)
+
+    with restricted_staff_runtime(staff_schema) as runtime, tempfile.TemporaryDirectory(
+            prefix="auth-recovery-", dir=str(Path(SOCKET).parent)) as directory:
+        staff = PostgresStaffSessionStore(runtime.connect, keys=old_keys, active_key_id="fixture_old")
+        staff_cookie, _ = staff.issue("synthetic-staff-credential", 600)
+        source_reports = recovery_reports(source_connect)
+        assert source_reports[0].nonempty_relations == RECOVERY_EPHEMERAL["customer"]
+        assert source_reports[1].nonempty_relations == RECOVERY_EPHEMERAL["staff"]
+        stale_archive = Path(directory) / "before-revocation.dump"
+        dump_args = ["--dbname", "batlokoa_review", "--format=custom",
+                     "--schema", schema, "--schema", staff_schema]
+        pgtool("pg_dump", *dump_args, "--file", str(stale_archive))
+
+        # The trusted synthetic origin now has revocations and consumed login
+        # evidence newer than the stale backup.
+        assert await sessions.revoke_central_session(sid) == 1
+        assert await links.revoke_self(issuer=ISSUER, subject=str(other), tenant_id=tenant,
+                                       reason="Synthetic recovery revocation")
+        assert await old_oidc.consume(state=pending.state) == pending
+        staff.revoke(staff_cookie)
+        assert await sessions.resolve(customer.session_token) is None
+        assert staff.resolve(staff_cookie) is None and await old_oidc.consume(state=pending.state) is None
+
+        async with restored_database(stale_archive) as (stale_pool, connect, staff_connect, _):
+            reports = recovery_reports(connect)
+            assert not reports[0].ready and reports[0].nonempty_relations == RECOVERY_EPHEMERAL["customer"]
+            assert not reports[1].ready and reports[1].nonempty_relations == RECOVERY_EPHEMERAL["staff"]
+            # A naive restore resurrects authentication inside this quarantine.
+            # No app/HTTP server or provider is started. The gate must reject it.
+            stale_sessions = PostgresSessionStore(stale_pool, schema=schema)
+            revived = await stale_sessions.resolve(customer.session_token)
+            assert revived is not None
+            assert vault(connect, old_keys, "fixture_old")(revived).token == token
+            assert PostgresStaffSessionStore(staff_connect, keys=old_keys,
+                active_key_id="fixture_old").resolve(staff_cookie) is not None
+            assert await PostgresOidcTransactionStore(stale_pool, encryption_key=old_oidc_key,
+                schema=schema).consume(state=pending.state) == pending
+
+        # This fixture's latest authoritative source is still available and
+        # quiescent. Keep its latest link/events/central revocations; exclude
+        # *data* (not structure) from the four transient relations. A real
+        # stale source would require independent reconciliation before use.
+        retained = ("customer_account_links", "customer_account_link_events",
+                    "customer_central_session_revocations")
+        latest = {name: [tuple(r) for r in await admin.fetch(f'SELECT * FROM "{schema}"."{name}" ORDER BY 1')]
+                  for name in retained}
+        assert [len(latest[name]) for name in retained] == [2, 3, 1]
+        clean_archive = Path(directory) / "latest-durable-evidence.dump"
+        excludes = [f"--exclude-table-data={schema}.{name}" for name in RECOVERY_EPHEMERAL["customer"]]
+        excludes += [f"--exclude-table-data={staff_schema}.{name}" for name in RECOVERY_EPHEMERAL["staff"]]
+        pgtool("pg_dump", *dump_args, *excludes, "--file", str(clean_archive))
+
+        async with restored_database(clean_archive) as (clean_pool, connect, staff_connect, recovered_database):
+            reports = recovery_reports(connect)
+            assert all(r.ready for r in reports), reports
+            for name in retained:
+                rows = await clean_pool.fetch(f'SELECT * FROM "{schema}"."{name}" ORDER BY 1')
+                assert [tuple(r) for r in rows] == latest[name]
+            restored_sessions = PostgresSessionStore(clean_pool, schema=schema)
+            restored_vault = vault(connect, new_keys, "fixture_new")
+            restored_staff = PostgresStaffSessionStore(staff_connect, keys=new_keys, active_key_id="fixture_new")
+            restored_oidc = PostgresOidcTransactionStore(clean_pool, encryption_key=new_oidc_key, schema=schema)
+            assert await restored_sessions.resolve(customer.session_token) is None
+            assert restored_vault(active) is None
+            assert restored_staff.resolve(staff_cookie) is None
+            assert await restored_oidc.consume(state=pending.state) is None
+            with pytest.raises(SessionDenied):
+                await restored_sessions.issue(claims=claims(subject, sid), tenant_id=tenant)
+            with pytest.raises(SessionDenied):
+                await restored_sessions.issue(claims=claims(other, uuid4()), tenant_id=tenant)
+
+            # Fresh synthetic sign-in can use the preserved active link with
+            # a new central SID, new cookie and new managed-key fixture.
+            fresh = await restored_sessions.issue(claims=claims(subject, uuid4()), tenant_id=tenant)
+            fresh_session = await restored_sessions.resolve(fresh.session_token)
+            assert fresh_session is not None and fresh.session_token != customer.session_token
+            assert restored_vault.provision(fresh_session, token)
+            assert restored_vault(fresh_session).token == token
+            fresh_staff_cookie, _ = restored_staff.issue("synthetic-new-staff-credential", 600)
+            assert fresh_staff_cookie != staff_cookie and restored_staff.resolve(fresh_staff_cookie) is not None
+            next_pending = PendingLogin(*(secrets.token_urlsafe(32) for _ in range(3)))
+            await restored_oidc.save(next_pending, expires_seconds=60)
+            assert await restored_oidc.consume(state=next_pending.state) == next_pending
+            assert await restored_oidc.consume(state=next_pending.state) is None
+            assert not all(r.ready for r in recovery_reports(connect))  # not normal health
+
+            # A verifier must never claim empty when RLS hides actual rows.
+            reader = "fixture_recovery_reader_" + uuid4().hex
+            ident = f'"{reader}"'
+            populate = f'"{schema}".customer_sessions'
+            with connect() as owner:
+                owner.execute(f"CREATE ROLE {ident} LOGIN NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOINHERIT")
+                owner.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
+                for name in RECOVERY_EPHEMERAL["customer"]:
+                    owner.execute(f'GRANT SELECT ON "{schema}"."{name}" TO {ident}')
+                owner.execute(f"ALTER TABLE {populate} ENABLE ROW LEVEL SECURITY")
+                owner.execute(f"CREATE POLICY fixture_hide_recovery ON {populate} FOR SELECT TO {ident} USING (false)")
+            try:
+                def filtered_connect():
+                    # DSN and dbname originate from the self-created restored DB.
+                    return psycopg.connect(URL, dbname=recovered_database, user=reader)
+                with filtered_connect() as hidden:
+                    assert hidden.execute(f"SELECT EXISTS (SELECT 1 FROM {populate})").fetchone() == (False,)
+                hidden = inspect_recovery_state(filtered_connect, schema=schema, scope="customer")
+                assert not hidden.ready and not hidden.inspection_available
+            finally:
+                with connect() as owner:
+                    owner.execute(f"DROP POLICY fixture_hide_recovery ON {populate}")
+                    owner.execute(f"DROP OWNED BY {ident}")
+                    owner.execute(f"DROP ROLE {ident}")

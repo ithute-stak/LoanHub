@@ -40,6 +40,7 @@ trap cleanup EXIT
   -o "-c listen_addresses='' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -p 55439"
 "$pgbin/createdb" -h "$socket" -p 55439 -U batlokoa_review batlokoa_review
 export PERSISTENCE_REVIEW_SOCKET="$socket"
+export PERSISTENCE_REVIEW_PGBIN="$pgbin"
 export BATLOKOA_LINK_TEST_POSTGRES_URL="postgresql://batlokoa_review@/batlokoa_review?host=$socket&port=55439"
 cd "$work/gateway"
 # No preconfigured external schema or provisioned service. All migrations are
@@ -68,12 +69,13 @@ if sys.argv[2] == "6":
         "test_existing_linked_grant_callback_restart_and_isolation",
         "test_synthetic_payroll_browser_transport_and_staff_session_isolation"}, "Incomplete browser/persistence cases"
 else:
-    assert len(cases) >= 33
+    assert len(cases) >= 34
     assert {"test_existing_linked_grant_callback_restart_and_isolation",
             "test_linked_grant_concurrent_callbacks_share_authenticated_slot",
             "test_synthetic_payroll_browser_transport_and_staff_session_isolation",
             "test_integrated_grant_schema_preflight",
-            "test_linked_runtime_role_denies_link_and_auth_schema_mutation"} <= {
+            "test_linked_runtime_role_denies_link_and_auth_schema_mutation",
+            "test_quarantined_auth_backup_recovery_rejects_stale_credentials"} <= {
                 case.get("name") for case in cases}, "Incomplete linked-grant regression cases"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")
