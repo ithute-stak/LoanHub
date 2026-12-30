@@ -86,12 +86,67 @@ def check_startup(state, company, auth):
     return staff if mode == "read" else None
 
 
+def check_public_binding(company, auth, public_key, session_token_for, payroll_review):
+    """Reject accidental use of synthetic or nonpersistent adapters at startup.
+
+    This is a configuration-only guard: it creates no connections, fetches no
+    issuer keys and does not certify operational schema, role or secret policy.
+    The isolated private review calls _bind directly for its test-only paths.
+    """
+    if payroll_review is not None:
+        raise ValueError("Synthetic payroll review cannot be installed by the public factory")
+    if auth is None:
+        if public_key is not None or session_token_for is not None:
+            raise ValueError("Partial customer configuration")
+        return
+
+    from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+    from backend.app.auth_routes import AuthRouteConfig
+    from backend.app.oidc_login import OidcLoginService
+    from backend.app.oidc_transaction_store import PostgresOidcTransactionStore
+    from backend.app.sessions import PostgresSessionStore
+    from .borrower_vault import PersistentBorrowerVault
+    from .linked_grant import ExistingLinkedGrantService, ISSUER, AUDIENCE
+
+    if (type(auth) is not AuthRouteConfig or type(auth.login) is not OidcLoginService
+            or type(auth.sessions) is not PostgresSessionStore
+            or type(auth.login.transactions) is not PostgresOidcTransactionStore
+            or type(session_token_for) is not PersistentBorrowerVault
+            or not isinstance(public_key, RSAPublicKey) or public_key.key_size < 2048):
+        raise ValueError("Persistent existing-link customer configuration required")
+    check_binding(company, None, auth)
+    login, sessions, vault = auth.login, auth.sessions, session_token_for
+    transactions = login.transactions
+    linked = login.linked_grants
+    if (login.provisioner is not None or type(linked) is not ExistingLinkedGrantService
+            or linked.company != company or linked.vault is not vault
+            or vault._company != company or vault._issuer != ISSUER
+            or login.issuer != ISSUER or login.client_id != AUDIENCE
+            or login.verifier.keys is not linked.keys
+            or getattr(login.id_token_verifier, "keys", None) is not linked.keys):
+        raise ValueError("Approved existing-link borrower binding required")
+    # The reviewed persistent login model uses the same async pool and schema
+    # for single-use login state and customer sessions. The synchronous grant
+    # factory remains separately managed; matching table identifiers here
+    # does NOT establish that its DSN/login actually resolves to that database.
+    prefix = sessions._sessions.rpartition(".")[0]
+    if (transactions._pool is not sessions._pool
+            or transactions._table != prefix + ".oidc_login_transactions"
+            or sessions._sessions != prefix + ".customer_sessions"
+            or sessions._links != prefix + ".customer_account_links"
+            or sessions._revocations != prefix + ".customer_central_session_revocations"
+            or vault._sessions != sessions._sessions or vault._links != sessions._links
+            or vault._revocations != sessions._revocations
+            or vault._grants != prefix + ".customer_grants"):
+        raise ValueError("Persistent customer storage binding mismatch")
+
+
 def create_app(*, auth=None, public_key=None, session_token_for=None, payroll_review=None):
-    """Keep all upstream login gates. Only trusted startup code may inject customer services."""
+    """Keep upstream login gates; refuse review-only paths in the public factory."""
     company = tenant(os.environ)
+    check_public_binding(company, auth, public_key, session_token_for, payroll_review)
     from backend.app.main import app
-    return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for,
-                 payroll_review=payroll_review)
+    return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for)
 
 
 def _bind(app, company, *, auth=None, public_key=None, session_token_for=None, payroll_review=None):

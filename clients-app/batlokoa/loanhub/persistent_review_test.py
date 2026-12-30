@@ -940,8 +940,34 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         app = FastAPI()
         app.include_router(auth_routes.router)
         app.include_router(borrower_portal.router)
-        _bind(app, company, auth=auth_routes.AuthRouteConfig(login, sessions, PUBLIC),
-              public_key=hub.public_key(), session_token_for=storage)
+        from loanhub.gateway import check_public_binding
+        auth = auth_routes.AuthRouteConfig(login, sessions, PUBLIC)
+        # Exercise the actual configuration guard before the same private
+        # binding used by the browser test. This never imports the public app or
+        # configures a provider, and the guard must not send a request.
+        check_public_binding(company, auth, hub.public_key(), storage, None)
+        wrong_storage = PersistentBorrowerVault(restricted_runtime.connect, company=company,
+            issuer=issuer, keys=vault_keys, active_key_id="review",
+            verify_token_for=lambda *args: None, schema="another_fixture")
+        wrong_linked = ExistingLinkedGrantService(company=company, vault=wrong_storage, keys=keys,
+            exchange_key=exchange_key, transport_factory=lambda: httpx.MockTransport(upstream))
+        for invalid in (
+            (company, auth, hub.public_key(), storage, object()),  # synthetic-only capability
+            (uuid4(), auth, hub.public_key(), storage, None),
+            (company, auth, hub.public_key(), lambda *_: None, None),
+            (company, auth, object(), storage, None),
+            (company, replace(auth, sessions=object()), hub.public_key(), storage, None),
+            (company, replace(auth, login=replace(login, linked_grants=None)), hub.public_key(), storage, None),
+            (company, replace(auth, login=replace(login, linked_grants=wrong_linked)),
+             hub.public_key(), wrong_storage, None),
+            (company, replace(auth, login=replace(login, transactions=PostgresOidcTransactionStore(
+                pool, encryption_key=encryption, schema="another_fixture"))), hub.public_key(), storage, None),
+            (company, replace(auth, login=replace(login, transactions=PostgresOidcTransactionStore(
+                object(), encryption_key=encryption, schema=schema))), hub.public_key(), storage, None),
+        ):
+            with pytest.raises(ValueError):
+                check_public_binding(*invalid)
+        _bind(app, company, auth=auth, public_key=hub.public_key(), session_token_for=storage)
         app.state.borrower_portal = replace(app.state.borrower_portal, transport=httpx.MockTransport(upstream))
         return app
 

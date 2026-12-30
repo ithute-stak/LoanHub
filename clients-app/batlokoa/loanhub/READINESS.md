@@ -421,3 +421,32 @@ Flutter and LoanHub CI must pass at the exact candidate before claiming the
 archive rehearsal. Actual approved tenant/link/issuer, latest authoritative
 revocation and evidence retention, key and remote-session lifecycle and
 operational staging/cutover remain critical unverified gates.
+
+### Independent public factory admission guard
+
+A public factory should not accidentally accept an in-memory customer
+session, arbitrary grant callback, fixture JWT flow or synthetic payroll
+review capability. The factory now refuses these before loading the pinned
+upstream app. Only the persistent existing-link OIDC/vault adapter can be
+explicitly supplied: authenticated tenant, exact issuer/audience, approved
+RSA key type, shared signing-key source, shared async transaction/session
+pool and consistent schema-qualified session/link/revocation/grant targets.
+The private harness retains its synthetic-only paths for review.
+
+Local tests verify rejection of partial or synthetic public factory inputs
+without loading the original app. The existing actual persistent linked
+callback case also exercises accepted configuration and denied tenant,
+vault, key, nonpersistent/alternate schema/pool and synthetic capability
+configurations before the same isolated signed callback/browser review.
+Local 61 discovered Python tests and 362 source hashes passed. Isolated
+PostgreSQL/Flutter/LoanHub CI is required for this exact candidate. The guard
+does not establish operational database identity, privileges, evidence,
+tenant/issuer registration or deployment authorization and never enables
+payroll, registration submission or financial writes. No 99% claim.
+
+The preceding recovery revision `96b34e9826caeda554a7db725f753ad2cfa4f9a1`
+passed both [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52847493254)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52847501710).
+The named backup/restore quarantine case passed in the 34-case PostgreSQL
+suite without skips; compiled and isolated routing/browser gates also passed.
+The public factory admission change requires the next exact-head review.

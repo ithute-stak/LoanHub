@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from backend.app.loanhub_identity_verifier import LoanHubIdentityVerifier
 from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
-from loanhub.gateway import API, PUBLIC, tenant, check_binding, check_startup
+from loanhub.gateway import API, PUBLIC, tenant, check_binding, check_startup, check_public_binding, create_app
 
 
 class BindingTest(unittest.TestCase):
@@ -66,6 +66,18 @@ class BindingTest(unittest.TestCase):
                        dict(staff_account_creation_enabled=True)):
             with self.assertRaises(ValueError):
                 check_startup(SimpleNamespace(**fields), self.company, None)
+
+    def test_public_factory_rejects_review_only_and_partial_inputs(self):
+        import os
+        from unittest.mock import patch
+        self.assertIsNone(check_public_binding(self.company, None, None, None, None))
+        with patch.dict(os.environ, self.env, clear=True):
+            for options in ({"payroll_review": object()}, {"public_key": self.key.public_key()},
+                            {"session_token_for": lambda *_: None}):
+                # Reject before the cached upstream application is imported or
+                # a synthetic review adapter is ever attached.
+                with self.assertRaises(ValueError):
+                    create_app(**options)
 
     def test_authenticated_staff_context(self):
         def respond(request):

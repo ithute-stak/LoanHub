@@ -480,3 +480,28 @@ quarantined. Never overwrite or discard real link, financial, document or
 retention records with this fixture or infer that a stale backup's mappings
 are current. The test has no deploy trigger, startup hook or recovery command
 for a real database; do not execute it outside the disposable review runner.
+
+### Public factory versus private synthetic harness
+
+The public gateway factory has a separate configuration-only admission check
+before importing or binding the pinned application. It refuses any injected
+synthetic payroll service, partial customer configuration, volatile/custom
+customer session or transaction stores, arbitrary credential callbacks, weak
+or missing verification keys and the fixture-only local-access-JWT login
+path. A customer configuration must use the reviewed persistent session store,
+one-use persistent OIDC transaction store, exact existing-link grant service
+and encrypted vault, with the exact configured tenant, issuer, audience and
+shared trusted signing-key source. The two asynchronous stores must share the
+same reviewed pool and schema; the vault must target the identical qualified
+auth/link/grant relations. This is a deliberate fail-closed restriction on
+the independent public factory, not on the preserved original app or internal
+synthetic contract tests.
+
+The check has no network or database calls and does not provision credentials
+or a production endpoint. Matching identifiers does **not** prove that the
+synchronous vault's separately configured connection resolves to the same
+actual database, deployment roles or tenant evidence. Those operational
+checks, the schema/ACL and quarantine reviews, and managed secret and issuer
+approval remain independently necessary. The test-only payroll and JWT
+compatibility harnesses continue to use the private staged binding; do not
+wire them into the public factory or expose their synthetic results.
