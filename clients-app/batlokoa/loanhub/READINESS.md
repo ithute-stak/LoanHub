@@ -308,3 +308,13 @@ The new budget rejection widget test failed its error-frame assertion in
 so the compiled dialog was not certified by that run. The follow-up waits
 for the actual streamed response/error frame with a finite pump budget
 and asserts each request was made. It requires another isolated check.
+
+The finite-pump-only follow-up `05002274870623b625f0e40f5876823bb99eb594`
+again failed the same error-state assertion in
+[Flutter CI](https://github.com/ithute-stak/LoanHub/actions/runs/52835103049),
+despite the independent 33-case persistence job passing. The next candidate
+changes the actual response reader: reject invalid status, type or known
+length before streaming; reject unknown-length overflow across chunks
+using a bounded fold. This avoids delaying failure on stream cancellation.
+The unknown-length stream now has a separate asynchronous unit case.
+Both rejection paths still require a fresh Flutter check.

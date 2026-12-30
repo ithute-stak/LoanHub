@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
@@ -78,6 +78,26 @@ class MatchedPayroll {
     'gross': gross, 'net': net, 'deductions': deductions,
     'receipt': _receipt, 'signature': _signature,
   };
+}
+
+/// Fail before consuming a known-invalid response. For chunked responses,
+/// cap every chunk as it arrives, without awaiting a stream-cancellation
+/// future before surfacing a rejected estimate.
+@visibleForTesting
+Future<String> readBoundedBudgetResponse(http.StreamedResponse response) async {
+  const limit = 4096;
+  if (response.statusCode != 200 ||
+      response.headers['content-type']?.split(';').first != 'application/json' ||
+      (response.contentLength != null && response.contentLength! > limit)) {
+    unawaited(response.stream.listen((_) {}).cancel().catchError((Object _) {}));
+    throw const FormatException();
+  }
+  final bytes = await response.stream.fold<BytesBuilder>(
+    BytesBuilder(copy: false), (buffer, chunk) {
+      if (buffer.length + chunk.length > limit) throw const FormatException();
+      return buffer..add(chunk);
+    });
+  return utf8.decode(bytes.takeBytes());
 }
 
 /// This dialog never modifies the registration form or submits a client.
@@ -204,20 +224,8 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           'dependants': int.parse(values['dependants']!),
           'tracked': tracked,
         });
-      Future<String> read() async {
-        final response = await gateway.client.send(request);
-        final bytes = BytesBuilder(copy: false);
-        await for (final chunk in response.stream) {
-          if (bytes.length + chunk.length > 4096) throw const FormatException();
-          bytes.add(chunk);
-        }
-        if (response.statusCode != 200 ||
-            response.headers['content-type']?.split(';').first != 'application/json') {
-          throw const FormatException();
-        }
-        return utf8.decode(bytes.takeBytes());
-      }
-      final body = await read().timeout(const Duration(seconds: 25));
+      final body = await gateway.client.send(request).then(readBoundedBudgetResponse)
+          .timeout(const Duration(seconds: 25));
       if (!mounted) return;
       if (csrf != gateway.csrfToken?.call() ||
           !identical(widget.gateway, gateway) || branch != widget.branch ||

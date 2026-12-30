@@ -178,6 +178,17 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  test('unknown-length estimate response is bounded across chunks', () async {
+    final valid = http.StreamedResponse(
+      Stream.fromIterable([utf8.encode('{"source":'), utf8.encode('"manual"}')]),
+      200, headers: {'content-type': 'application/json'});
+    expect(await readBoundedBudgetResponse(valid), '{"source":"manual"}');
+    final oversized = http.StreamedResponse(
+      Stream.fromIterable([List<int>.filled(2048, 32), List<int>.filled(2049, 32)]),
+      200, headers: {'content-type': 'application/json'});
+    await expectLater(readBoundedBudgetResponse(oversized), throwsFormatException);
+  });
+
   testWidgets('payroll estimate refuses redirects and oversized response bodies', (tester) async {
     const expiry = 2000000060;
     final now = DateTime.fromMillisecondsSinceEpoch((expiry - 60) * 1000);
@@ -219,7 +230,7 @@ void main() {
       }
       expect(calls, i + 1);
       expect(find.textContaining('M499.95'), findsNothing);
-      expect(unavailable, findsOneWidget);
+      expect(unavailable, findsOneWidget, reason: 'Reject attempt ${i + 1} must clear busy state');
       await tester.pumpAndSettle();
     }
     expect(calls, 2);
