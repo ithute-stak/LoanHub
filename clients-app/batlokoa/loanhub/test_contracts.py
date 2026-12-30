@@ -149,6 +149,16 @@ class Contracts(unittest.TestCase):
             self.assertNotIn("ports", service)
             self.assertNotIn("volumes", service)
 
+    def test_staged_staff_reads_use_current_session(self):
+        from loanhub.stage import stage
+        import subprocess
+        import sys
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            stage(Path(work))
+            subprocess.run([sys.executable, "-B", "-"], input=source("loanhub/staff_flow.py"),
+                           text=True, cwd=Path(work) / "gateway", check=True)
+
     def test_overlay_in_temporary_workspace(self):
         from loanhub.stage import stage
         import subprocess

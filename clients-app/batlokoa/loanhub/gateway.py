@@ -1,9 +1,19 @@
 """Independent Batlokoa ASGI entry point. No network or database work on import."""
 import os
+from secrets import compare_digest
 from uuid import UUID
 
 PUBLIC = "https://batlokoa.co.ls"
 API = "https://api.loanhub.co.ls"
+
+
+def staff_session_current(config, cookie, initial):
+    """Re-resolve the same staff login before releasing a private read."""
+    current = config.store.resolve(cookie)
+    return (current is not None
+            and current.logout_event_id == initial.logout_event_id
+            and compare_digest(current.access_token, initial.access_token)
+            and compare_digest(current.csrf_token, initial.csrf_token))
 
 
 def tenant(env):

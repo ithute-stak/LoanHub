@@ -70,3 +70,49 @@
          public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
          if agreement:
              if data.agreement.id != item.id:
+--- a/backend/app/staff_clients_routes.py
++++ b/backend/app/staff_clients_routes.py
+@@ -15,7 +15,8 @@
+     LoanHubStaffClientDirectory,
+     StaffDirectoryUnavailable,
+ )
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current
+ from .staff_authorization import StaffAccessDenied
+ from .staff_login_routes import COOKIE, NO_STORE, _config
+ 
+@@ -60,6 +61,12 @@
+             branch_id=branch_id,
+             limit=limit,
+         )
++        try:
++            if not staff_session_current(cfg, cookie, record):
++                return _error("UNAUTHENTICATED", 401)
++        except StaffVerificationTemporary:
++            # A store outage is not a reason to revoke a valid session.
++            return _error("STAFF_VERIFICATION_TEMPORARY", 503)
+         return JSONResponse(
+             {"clients": [
+                 {
+--- a/backend/app/company_lending.py
++++ b/backend/app/company_lending.py
+@@ -19,6 +19,7 @@
+ 
+ from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationThrottled, StaffVerificationUnavailable
+ from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config
++from loanhub.gateway import staff_session_current
+ 
+ router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
+ UI = Path(__file__).with_name("lending_ui")
+@@ -876,6 +877,10 @@
+                     verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
+         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
+             result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
++        # The independent gateway permits only read mode. Do not release
++        # a pending portfolio, KYC or attachment response after its login ends.
++        if mode == "read":
++            require(staff_session_current(cfg, cookie, record), 401)
+         if op == "access" or op in OVERVIEWS:
+             permissions = result if op == "access" else result["access"]
+             permissions["create_staff"] = (employee.role == "COMPANY_OWNER" and permissions["write"] and
