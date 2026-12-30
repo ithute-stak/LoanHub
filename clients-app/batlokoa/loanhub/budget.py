@@ -11,9 +11,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier, StaffVerificationUnavailable
+from backend.app.loanhub_staff_verifier import (
+    LoanHubStaffVerifier, StaffVerificationTemporary, StaffVerificationUnavailable,
+)
 from backend.app.staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
-from .gateway import API, PUBLIC
+from .gateway import API, PUBLIC, staff_session_current
 
 Money = Annotated[str, Field(pattern=r"^[0-9]{1,12}([.][0-9]{1,2})?$")]
 Result = Annotated[str, Field(pattern=r"^-?[0-9]{1,16}[.][0-9]{2}$")]
@@ -61,7 +63,10 @@ def reply(status, data=None):
 
 
 def estimate(cfg, company, cookie, csrf, body, transport):
-    record = cfg.store.resolve(cookie)
+    try:
+        record = cfg.store.resolve(cookie)
+    except StaffVerificationTemporary:
+        return reply(503)
     if not record or not compare_digest(csrf, record.csrf_token):
         return reply(403)
     verifier = cfg.verifier
@@ -77,6 +82,8 @@ def estimate(cfg, company, cookie, csrf, body, transport):
                 return reply(403)
         require_staff_permission(staff, expected_company_id=company, branch_id=body.branch_id,
                                  permission=StaffPermission.REGISTER_CLIENT)
+    except StaffVerificationTemporary:
+        return reply(503)
     except (StaffAccessDenied, StaffVerificationUnavailable):
         return reply(403)
 
@@ -96,6 +103,9 @@ def estimate(cfg, company, cookie, csrf, body, transport):
     headers = {"Authorization": "Bearer " + record.access_token,
                "X-Company-ID": str(company), "X-Active-Role": staff.role.lower()}
     try:
+        # Do not send financial inputs after the authenticated login changes.
+        if not staff_session_current(cfg, cookie, record):
+            return reply(401)
         with httpx.Client(transport=transport, trust_env=False, follow_redirects=False, timeout=8) as client:
             result = client.post(API + "/api/v1/company-clients/registration-budget",
                                  headers=headers, json=body.model_dump(exclude={"branch_id"}, exclude_none=True))
@@ -116,14 +126,14 @@ def estimate(cfg, company, cookie, csrf, body, transport):
                 or Decimal(summary.remaining) != disposable - Decimal(summary.estimate)):
             return reply(502)
         # Staff may sign out or change sessions while the upstream call is pending.
-        current = cfg.store.resolve(cookie)
-        if (not current or not compare_digest(current.csrf_token, csrf)
-                or not compare_digest(current.access_token, record.access_token)):
+        if not staff_session_current(cfg, cookie, record):
             return reply(401)
         # A matched payslip may expire while the estimate is in flight.
         if body.payroll and int(body.payroll.receipt.split(".")[0]) <= time():
             return reply(422)
         return reply(200, summary.model_dump())
+    except StaffVerificationTemporary:
+        return reply(503)
     except (ValueError, httpx.HTTPError):
         return reply(502)
 

@@ -9,6 +9,7 @@ import httpx
 from fastapi import FastAPI
 
 from backend.app.staff_authorization import VerifiedStaffIdentity
+from backend.app.loanhub_staff_verifier import StaffVerificationTemporary
 from loanhub.budget import PATH, install
 from loanhub.gateway import PUBLIC, API
 
@@ -18,8 +19,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.branch, self.company = uuid4(), uuid4()
         self.staff = VerifiedStaffIdentity(uuid4(), self.company, "LOAN_OFFICER", True,
                                            frozenset({self.branch}))
-        self.record = SimpleNamespace(access_token="synthetic", csrf_token="check")
-        cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie: self.record if cookie == "fixture" else None),
+        self.record = SimpleNamespace(access_token="synthetic", csrf_token="check", logout_event_id=uuid4())
+        cfg = SimpleNamespace(store=SimpleNamespace(resolve=self.resolve),
                               verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False))
         self.cfg = cfg
         self.requests = []
@@ -37,6 +38,11 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):
         await self.client.aclose()
+
+    def resolve(self, cookie):
+        if self.record == "unavailable":
+            raise StaffVerificationTemporary("Synthetic store outage")
+        return self.record if cookie == "fixture" else None
 
     def respond(self, request):
         self.assertEqual(str(request.url), API + "/api/v1/company-clients/registration-budget")
@@ -112,14 +118,52 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_closed_staff_session_discards_pending_result(self):
         original = self.record
-        for replacement in (None, SimpleNamespace(access_token="other", csrf_token="check"),
-                            SimpleNamespace(access_token="synthetic", csrf_token="rotated")):
+        for replacement in (None, SimpleNamespace(**{**vars(original), "access_token": "other"}),
+                            SimpleNamespace(**{**vars(original), "csrf_token": "rotated"}),
+                            SimpleNamespace(**{**vars(original), "logout_event_id": uuid4()})):
             self.record = original
             self.replacement = replacement
             response = await self.client.post(PATH, json=self.body)
             self.assertEqual(response.status_code, 401)
             self.assertNotIn("estimate", response.json())
-        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_session_change_during_staff_verification_stops_the_estimate(self):
+        original = self.record
+        def verify(token):
+            self.assertEqual(token, original.access_token)
+            self.record = SimpleNamespace(**{**vars(original), "logout_event_id": uuid4()})
+            return self.staff
+        self.cfg.verifier.verify = verify
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 401)
+        self.assertNotIn("estimate", response.json())
+        self.assertFalse(self.requests)
+
+    async def test_temporary_verification_failure_is_unavailable(self):
+        def unavailable(token):
+            raise StaffVerificationTemporary("Synthetic verifier outage")
+        self.cfg.verifier.verify = unavailable
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertNotIn("estimate", response.json())
+        self.assertFalse(self.requests)
+
+    async def test_session_store_outage_before_and_after_estimate(self):
+        original = self.record
+        self.record = "unavailable"
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertFalse(self.requests)
+        self.record = original
+        self.replacement = "unavailable"
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertNotIn("estimate", response.json())
+        self.assertEqual(len(self.requests), 1)
 
     async def test_inconsistent_cash_flow_is_not_forwarded(self):
         for key, amount in (("estimate", "300.01"), ("remaining", "1699.99"),
