@@ -66,6 +66,8 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         company, borrower, user = uuid4(), str(uuid4()), str(uuid4())
+        self.central_sid, self.subject = uuid4(), str(uuid4())
+        self.credential_revoked = False
         self.store = MemorySessions()
         self.store.borrower = borrower
         self.proof = dict(company_id=str(company), borrower_id=borrower, user_id=user)
@@ -88,7 +90,9 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         app.include_router(borrower_portal.router)
         _bind(app, company, auth=auth,
             public_key=self.hub.public_key(),
-            token_for=lambda tenant, client: self.token if (tenant, client) == (str(company), borrower) else None)
+            session_token_for=lambda session: self.token if (
+                not self.credential_revoked and session.central_sid == self.central_sid
+                and session.context == CustomerContext(str(company), borrower, self.subject)) else None)
         with self.assertRaises(ValueError):
             _bind(app, uuid4())
         transport = httpx.MockTransport(self.upstream)
@@ -105,9 +109,9 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         challenge = hashlib.sha256(fields["code_verifier"][0].encode()).digest()
         self.assertEqual(base64.urlsafe_b64encode(challenge).rstrip(b"=").decode(), self.challenge)
         stamp = int(time.time())
-        claims = dict(iss=ISSUER, aud="test-client", sub=str(uuid4()), iat=stamp, nbf=stamp, exp=stamp+600)
+        claims = dict(iss=ISSUER, aud="test-client", sub=self.subject, iat=stamp, nbf=stamp, exp=stamp+600)
         return httpx.Response(200, json=dict(token_type="Bearer",
-            access_token=jwt.encode(dict(claims, sid=str(uuid4()), token_use="access"), self.oidc, algorithm="RS256"),
+            access_token=jwt.encode(dict(claims, sid=str(self.central_sid), token_use="access"), self.oidc, algorithm="RS256"),
             id_token=jwt.encode(dict(claims, nonce="wrong" if self.wrong_nonce else self.nonce),
                                 self.oidc, algorithm="RS256")))
 
@@ -120,12 +124,16 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=dict(id=self.proof["user_id"], role="borrower",
                 is_verified=True, is_active=True, must_change_password=False))
         if str(request.url) == API + "/api/v1/borrower-portal/context":
+            if getattr(self, "revoke_credential_during_grant", False):
+                self.credential_revoked = True
             if hasattr(self, "replacement_during_grant"):
                 self.store.active = self.replacement_during_grant
             return httpx.Response(200, json=self.proof)
         self.assertEqual(str(request.url), API + "/api/v1/borrower-portal")
         if hasattr(self, "replacement"):
             self.store.active = self.replacement
+        if getattr(self, "revoke_credential_on_read", False):
+            self.credential_revoked = True
         return httpx.Response(200, json=self.portfolio)
 
     async def login(self):
@@ -151,7 +159,7 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         unsafe = replace(auth, login=replace(auth.login, provisioner=object()))
         with self.assertRaisesRegex(ValueError, "Activation is disabled"):
             _bind(app, auth.login.tenant_id, auth=unsafe,
-                  public_key=self.hub.public_key(), token_for=lambda *_: self.token)
+                  public_key=self.hub.public_key(), session_token_for=lambda *_: self.token)
         self.assertIsNone(getattr(app.state, "auth_route_config", None))
         self.assertIsNone(getattr(app.state, "borrower_portal", None))
         for signed_in in (False, True):
@@ -197,6 +205,33 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("TEST-1", response.text)
             self.assertIn("no-store", response.headers["cache-control"])
         self.assertEqual(self.paths.count("/api/v1/borrower-portal"), 5)
+
+    async def test_same_borrower_new_central_sid_cannot_reuse_credential(self):
+        await self.login()
+        self.store.active = replace(self.store.active, central_sid=uuid4())
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.paths, [])
+        self.assertNotIn("TEST-1", response.text)
+
+    async def test_revoked_grant_during_verification_stops_before_portfolio(self):
+        await self.login()
+        self.revoke_credential_during_grant = True
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.paths, ["/api/v1/auth/me", "/api/v1/borrower-portal/context"])
+        self.assertNotIn("TEST-1", response.text)
+
+    async def test_revoked_grant_during_portfolio_read_is_not_delivered(self):
+        await self.login()
+        self.revoke_credential_on_read = True
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("TEST-1", response.text)
+        self.assertIsNotNone(self.store.active)
+        self.paths.clear()
+        self.assertEqual((await self.browser.get(PORTAL)).status_code, 403)
+        self.assertEqual(self.paths, [])
 
     async def test_wrong_nonce_and_replay(self):
         self.wrong_nonce = True

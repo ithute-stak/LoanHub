@@ -65,28 +65,28 @@ def check_startup(state, company, auth):
     return staff if mode == "read" else None
 
 
-def create_app(*, auth=None, public_key=None, token_for=None):
+def create_app(*, auth=None, public_key=None, session_token_for=None):
     """Keep all upstream login gates. Only trusted startup code may inject customer services."""
     company = tenant(os.environ)
     from backend.app.main import app
-    return _bind(app, company, auth=auth, public_key=public_key, token_for=token_for)
+    return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for)
 
 
-def _bind(app, company, *, auth=None, public_key=None, token_for=None):
+def _bind(app, company, *, auth=None, public_key=None, session_token_for=None):
     """Attach the reviewed adapters before the first request."""
     lending_staff = check_startup(app.state, company, auth)
     if auth is not None:
         from backend.app.auth_routes import AuthRouteConfig
         from backend.app.borrower_portal import configure_portal
-        if not isinstance(auth, AuthRouteConfig) or public_key is None or not callable(token_for):
-            raise ValueError("Verified customer login, public key and vault required")
+        if not isinstance(auth, AuthRouteConfig) or public_key is None or not callable(session_token_for):
+            raise ValueError("Verified customer login, public key and session-bound vault required")
         # Activation can create account links and issue a separate grant
         # which the upstream portal resolves instead of our guarded vault.
         if auth.login.provisioner is not None:
             raise ValueError("Activation is disabled")
         # Agreement delivery writes a LoanHub audit row; leave it disabled too.
         configure_portal(app, auth=auth, company=company, origin=API,
-                         public_key=public_key, token_for=token_for, applications=False, signing=False,
+                         public_key=public_key, session_token_for=session_token_for, applications=False, signing=False,
                          document_review=False)
     if lending_staff is not None:
         from .budget import install

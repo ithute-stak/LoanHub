@@ -16,6 +16,7 @@ MIGRATIONS = (
     "001_customer_account_links.sql",
     "002_customer_sessions.sql",
     "003_oidc_login_transactions.sql",
+    "004_customer_grants.sql",
 )
 
 

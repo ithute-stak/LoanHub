@@ -29,6 +29,8 @@ import pytest_asyncio
 from backend.app import auth_routes, borrower_portal, staff_login_routes
 from backend.app.auth_verification import CentralAccessClaims, CentralAuthVerifier
 from backend.app.link_store import PostgresCustomerLinkStore
+from backend.app.loanhub_identity_verifier import LoanHubIdentityVerifier
+from backend.app.loanhub_grant_broker import BorrowerAccountEvidence
 from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier
 from backend.app.oidc_id_token import OidcIdTokenVerifier
 from backend.app.oidc_login import OidcLoginService
@@ -37,6 +39,7 @@ from backend.app.oidc_transaction_store import PostgresOidcTransactionStore
 from backend.app.sessions import PostgresSessionStore
 from backend.app.staff_session_store import PostgresStaffSessionStore
 from loanhub.gateway import API, PUBLIC, _bind
+from loanhub.borrower_vault import PersistentBorrowerVault, VaultUnavailable
 
 # Refuse execution with a supplied external database (even accidentally).
 URL = os.environ.get("BATLOKOA_LINK_TEST_POSTGRES_URL", "")
@@ -63,7 +66,7 @@ async def local_database():
         pools.append(result)
         return result
     try:
-        for name in ("001_customer_account_links", "002_customer_sessions", "003_oidc_login_transactions"):
+        for name in ("001_customer_account_links", "002_customer_sessions", "003_oidc_login_transactions", "004_customer_grants"):
             await admin.execute(Path("backend/migrations", name+".sql").read_text()
                                 .replace('"public".', f'"{schema}".'))
         yield schema, pool, admin
@@ -99,6 +102,7 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
     exchanged, reads = [], []
     challenge = nonce = ""
     revoke_on_read = ""
+    revoke_grant_on_read = None
     async def exchange(request):
         fields = parse_qs(request.content.decode())
         assert str(request.url) == ISSUER + "/token"
@@ -128,6 +132,8 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         assert str(request.url) == API + "/api/v1/borrower-portal"
         assert request.method == "GET" and request.headers["authorization"] == "Bearer " + hub_token
         reads.append(request.url.path)
+        if revoke_grant_on_read:
+            assert vault().revoke(revoke_grant_on_read)
         if revoke_on_read:
             await PostgresSessionStore(pool_b, schema=schema).revoke(revoke_on_read)
         return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
@@ -136,6 +142,18 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
 
     # Block every unplanned sync request via the same in-memory transport.
     monkeypatch.setattr(httpx, "Client", partial(httpx.Client, transport=httpx.MockTransport(scope)))
+
+    # The real LoanHub signature/identity verifier checks synthetic /auth/me
+    # and a trusted synthetic account mapping before any grant can be stored.
+    vault_keys = {"review": secrets.token_bytes(32)}
+    verifier = LoanHubIdentityVerifier(base_url=API, public_key=hub.public_key(),
+        resolve_borrower_mapping=lambda candidate: (str(company), str(borrower))
+        if candidate == str(user) else None)
+    def vault(*, readonly=False):
+        connect = lambda: psycopg.connect(URL, options="-c default_transaction_read_only=on" if readonly else "")
+        return PersistentBorrowerVault(connect, company=company,
+            issuer=ISSUER, keys=vault_keys, active_key_id="review",
+            verify_token_for=verifier, schema=schema)
 
     def worker(pool):
         sessions = PostgresSessionStore(pool, schema=schema)
@@ -148,8 +166,7 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         app.include_router(auth_routes.router)
         app.include_router(borrower_portal.router)
         _bind(app, company, auth=auth_routes.AuthRouteConfig(login, sessions, PUBLIC),
-              public_key=hub.public_key(), token_for=lambda t, b: hub_token
-              if (t,b) == (str(company),str(borrower)) else None)
+              public_key=hub.public_key(), session_token_for=vault(readonly=True))
         app.state.borrower_portal = replace(app.state.borrower_portal, transport=httpx.MockTransport(portfolio))
         return app
 
@@ -169,6 +186,13 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=strict", "Path=/"))
         assert hub_token not in response.text and hub_token not in cookie
         saved = dict(second.cookies)
+        # A valid OIDC cookie alone cannot obtain data or provision a token.
+        before = len(reads)
+        assert (await second.get(PORTAL)).status_code == 403
+        assert len(reads) == before
+        session = await PostgresSessionStore(pool_b, schema=schema).resolve(saved[auth_routes.SESSION_COOKIE])
+        assert session is not None and vault().provision(session, hub_token)
+        assert vault()(session) == hub_token
         response = await second.get(PORTAL)
         assert response.status_code == 200 and response.json()["loans"][0]["balance_minor"] == 12001
         assert "no-store" in response.headers["cache-control"]
@@ -183,6 +207,22 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         assert (await third.get("/api/v1/auth/session")).json() == {"authenticated":True}
         assert (await third.get(PORTAL)).status_code == 200
         assert (await third.post("/api/v1/auth/logout", headers={"x-csrf-token":"bad"})).status_code == 403
+
+    # An independently signed session for the same borrower does not inherit
+    # the first central SID's credential, even with an otherwise valid cookie.
+    now = int(time.time())
+    second_sid = uuid4()
+    new_grant = await PostgresSessionStore(pool_b, schema=schema).issue(tenant_id=company,
+        claims=CentralAccessClaims(iss=ISSUER, aud="review", sub=str(subject), sid=str(second_sid),
+                                    iat=now, exp=now+600, token_use="access"))
+    second_session_cookies = {auth_routes.SESSION_COOKIE: new_grant.session_token,
+                              "__Host-batlokoa_csrf": new_grant.csrf_token}
+    before = len(reads)
+    async with browser(third_app, cookies=second_session_cookies) as other:
+        assert (await other.get("/api/v1/auth/session")).json() == {"authenticated":True}
+        assert (await other.get(PORTAL)).status_code == 403
+    assert len(reads) == before
+    assert vault()(await PostgresSessionStore(pool_b, schema=schema).resolve(new_grant.session_token)) is None
 
     # An opaque, valid cookie belonging to another tenant must not authorize or revoke it.
     now = int(time.time())
@@ -208,9 +248,133 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
     async with browser(second_app, cookies=saved) as stale:
         assert (await stale.get("/api/v1/auth/session")).json() == {"authenticated":False}
         assert (await stale.get(PORTAL)).status_code == 401
+    # Independently revoke the second central SID's stored grant during a
+    # private read; the session remains valid, but neither worker releases it.
+    revoke_on_read = ""
+    second_session = await PostgresSessionStore(pool_b, schema=schema).resolve(new_grant.session_token)
+    assert vault().provision(second_session, hub_token)
+    revoke_grant_on_read = second_session
+    async with browser(second_app, cookies=second_session_cookies) as second:
+        denied = await second.get(PORTAL)
+        assert denied.status_code == 403 and "SYNTHETIC" not in denied.text
+        assert (await second.get("/api/v1/auth/session")).json() == {"authenticated":True}
+    revoke_grant_on_read = None
+    async with browser(third_app, cookies=second_session_cookies) as third:
+        assert (await third.get(PORTAL)).status_code == 403
+    assert not vault().provision(second_session, hub_token)
+    assert vault()(second_session) is None
     # No returned live links or secrets; DB is synthetic and discarded after the run.
     rows = await admin.fetch(f'SELECT token_sha256, csrf_sha256 FROM "{schema}".customer_sessions')
-    assert all(row["token_sha256"] != revoke_on_read and row["csrf_sha256"] != csrf for row in rows)
+    assert all(row["token_sha256"] != saved[auth_routes.SESSION_COOKIE] and row["csrf_sha256"] != csrf for row in rows)
+    grants = await admin.fetch(f'SELECT encrypted_payload FROM "{schema}".customer_grants')
+    assert len(grants) == 2 and all(hub_token.encode() not in row["encrypted_payload"] for row in grants)
+
+
+@pytest.mark.asyncio
+async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(local_database):
+    schema, make_pool, admin = local_database
+    pool = await make_pool()
+    links = PostgresCustomerLinkStore(pool, schema=schema)
+    sessions = PostgresSessionStore(pool, schema=schema)
+    tenant, borrower, subject, another = (uuid4() for _ in range(4))
+    await links.bind_once(issuer=ISSUER, subject=str(subject), tenant_id=tenant,
+        borrower_id=borrower, proof_id="synthetic-proof", consent_reference="synthetic-consent")
+    await links.bind_once(issuer=ISSUER, subject=str(another), tenant_id=tenant,
+        borrower_id=another, proof_id="synthetic-proof-2", consent_reference="synthetic-consent-2")
+    async def issue(sub=subject, sid=None):
+        now = int(time.time())
+        grant = await sessions.issue(tenant_id=tenant, claims=CentralAccessClaims(
+            iss=ISSUER, aud="review", sub=str(sub), sid=str(sid or uuid4()),
+            iat=now, exp=now+600, token_use="access"))
+        return await sessions.resolve(grant.session_token)
+    session, second, other = await issue(), await issue(), await issue(another)
+    keys = {"old": secrets.token_bytes(32), "new": secrets.token_bytes(32)}
+    token = "synthetic-credential-" + secrets.token_urlsafe(32)
+    other_token = "synthetic-other-credential-" + secrets.token_urlsafe(32)
+    mode = "valid"
+    def proof(value, company, client):
+        assert company == str(tenant)
+        if (value, client) not in ((token, str(borrower)), (other_token, str(another))):
+            return None
+        now = datetime.now(timezone.utc)
+        return BorrowerAccountEvidence(
+            str(tenant), str(client) if mode != "wrong_borrower" else str(uuid4()),
+            "borrower" if mode != "staff" else "company_admin",
+            mode != "inactive", mode != "revoked",
+            now - timedelta(seconds=20) if mode == "stale" else now,
+            now - timedelta(seconds=1) if mode == "expired" else now+timedelta(minutes=10))
+    def vault(*, key="old", ring=keys, company=tenant, issuer=ISSUER,
+              connection=lambda: psycopg.connect(URL)):
+        return PersistentBorrowerVault(connection, company=company, issuer=issuer,
+            keys=ring, active_key_id=key, verify_token_for=proof, schema=schema)
+
+    first = vault()
+    for mode in ("wrong_borrower", "staff", "inactive", "revoked", "stale", "expired"):
+        assert not first.provision(session, token)
+    mode = "valid"
+    assert not first.provision(replace(session, central_sid=uuid4()), token)
+    assert not first.provision(replace(session, context=replace(session.context, auth_subject="other")), token)
+    assert not first.provision(session, "bad token")
+    assert first.provision(session, token)
+    assert not first.provision(session, token)
+    assert first(session) == token
+    assert first(second) is None and first(other) is None
+    assert vault(company=uuid4())(session) is None
+    assert vault(issuer="https://other.example.invalid")(session) is None
+
+    row = await admin.fetchrow(f'SELECT * FROM "{schema}".customer_grants WHERE central_sid=$1', session.central_sid)
+    raw, expiry = bytes(row["encrypted_payload"]), row["expires_at"]
+    assert raw.startswith(b"BFS1:old:") and token.encode() not in raw
+    assert expiry <= datetime.now(timezone.utc) + timedelta(minutes=5)
+    # Old keys remain usable across independent gateway instances while new
+    # issuance uses the new active key. A retired/missing key fails closed.
+    rotating = vault(key="new")
+    assert rotating(session) == token and rotating.provision(second, token)
+    assert vault(key="new", ring={"new":keys["new"]})(second) == token
+    with pytest.raises(VaultUnavailable):
+        vault(key="new", ring={"new":keys["new"]})(session)
+    assert await admin.fetchval(f'SELECT encrypted_payload FROM "{schema}".customer_grants WHERE central_sid=$1',
+                                second.central_sid) != raw
+
+    # Ciphertext cannot be transplanted to a different central session even
+    # with the same borrower and key. A widened expiry is authenticated too.
+    query = f'UPDATE "{schema}".customer_grants SET encrypted_payload=$1,expires_at=$2 WHERE central_sid=$3'
+    await admin.execute(query, raw, expiry, second.central_sid)
+    assert rotating(second) is None
+    await admin.execute(query, raw, expiry+timedelta(seconds=20), session.central_sid)
+    assert rotating(session) is None
+    flipped = raw[:-1] + bytes([raw[-1] ^ 1])
+    await admin.execute(query, flipped, expiry, session.central_sid)
+    assert rotating(session) is None
+    await admin.execute(query, raw, expiry, session.central_sid)
+    assert rotating(session) == token
+    # Cross-borrower ciphertext substitution is also denied.
+    assert rotating.provision(other, other_token)
+    other_row = await admin.fetchrow(f'SELECT * FROM "{schema}".customer_grants WHERE central_sid=$1', other.central_sid)
+    await admin.execute(query, raw, expiry, other.central_sid)
+    assert rotating(other) is None
+    await admin.execute(query, other_row["encrypted_payload"], other_row["expires_at"], other.central_sid)
+    assert rotating(other) == other_token
+    # DB expiry rejects even correctly encrypted content.
+    await admin.execute(query, raw, datetime.now(timezone.utc)-timedelta(seconds=1), session.central_sid)
+    assert rotating(session) is None
+    await admin.execute(query, raw, expiry, session.central_sid)
+
+    def missing_database():
+        raise psycopg.OperationalError("synthetic private diagnostic")
+    with pytest.raises(VaultUnavailable, match="storage unavailable") as error:
+        vault(connection=missing_database)(session)
+    assert "private diagnostic" not in str(error.value)
+    assert rotating(session) == token
+    # Durable central revocation invalidates the vault without touching its
+    # ciphertext; no operator can reissue a credential for that same SID.
+    assert await sessions.revoke_central_session(session.central_sid) == 1
+    assert rotating(session) is None
+    assert not rotating.provision(session, token)
+    # Link revocation invalidates even a still-present grant.
+    assert await links.revoke_self(issuer=ISSUER, subject=str(another), tenant_id=tenant,
+                                   reason="Synthetic review revocation")
+    assert rotating(other) is None and not rotating.provision(other, other_token)
 
 
 @pytest.mark.asyncio

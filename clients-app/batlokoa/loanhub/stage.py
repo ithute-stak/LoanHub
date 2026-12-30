@@ -34,7 +34,7 @@ def stage(work):
     (work / "borrower-index.html").write_text(portal_page(template, "borrower"), encoding="utf-8")
     overlay = ROOT / "loanhub"
     (gateway / "loanhub").mkdir()
-    for name in ("gateway.py", "budget.py"):
+    for name in ("gateway.py", "budget.py", "borrower_vault.py"):
         shutil.copyfile(overlay / name, gateway / "loanhub" / name)
     shutil.copyfile(overlay / "budget_preview.dart", work / "lib/budget_preview.dart")
     shutil.copyfile(overlay / "budget_preview_test.dart", work / "test/budget_preview_test.dart")

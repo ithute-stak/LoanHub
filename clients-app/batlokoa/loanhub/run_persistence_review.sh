@@ -39,7 +39,7 @@ cd "$work/gateway"
 from xml.etree import ElementTree as ET
 import sys
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
-assert len(cases) >= 27, "Incomplete persistent-session test suite"
+assert len(cases) >= 28, "Incomplete persistent-session and borrower-vault test suite"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")
 PYTEST_RESULT
