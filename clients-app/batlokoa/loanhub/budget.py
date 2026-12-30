@@ -12,10 +12,11 @@ from pydantic import BaseModel, Field, StrictInt, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.loanhub_staff_verifier import (
-    LoanHubStaffVerifier, StaffVerificationTemporary, StaffVerificationUnavailable,
+    StaffVerificationTemporary, StaffVerificationUnavailable,
 )
-from backend.app.staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
-from .gateway import API, PUBLIC, staff_session_current
+from backend.app.staff_authorization import StaffAccessDenied
+from .staff_read_scope import require_staff_read_scope
+from .gateway import API, PUBLIC, staff_session_current, verified_lending_staff
 
 Money = Annotated[str, Field(pattern=r"^[0-9]{1,12}([.][0-9]{1,2})?$")]
 Result = Annotated[str, Field(pattern=r"^-?[0-9]{1,16}[.][0-9]{2}$")]
@@ -70,19 +71,9 @@ def authorize_staff(cfg, company, cookie, csrf, branch=None):
         return reply(503)
     if not record or not compare_digest(csrf, record.csrf_token):
         return reply(403)
-    verifier = cfg.verifier
     try:
-        staff = verifier.verify(record.access_token)
-        if verifier._use_staff_context:
-            # Membership alone is insufficient for lending. Recheck verified identity.
-            verified = LoanHubStaffVerifier(origin=API, public_key=verifier._public_key,
-                batlokoa_company_id=company, client=verifier._client, company_lending=True
-            ).verify(record.access_token)
-            if (verified.user_id, verified.company_id, verified.role, verified.branch_ids) != (
-                    staff.user_id, staff.company_id, staff.role, staff.branch_ids):
-                return reply(403)
-        require_staff_permission(staff, expected_company_id=company, branch_id=branch if branch is not None else next(iter(staff.branch_ids), UUID(int=0)),
-                                 permission=StaffPermission.REGISTER_CLIENT)
+        staff = verified_lending_staff(cfg, record)
+        require_staff_read_scope(staff, expected_company_id=company, branch_id=branch)
     except StaffVerificationTemporary:
         return reply(503)
     except (StaffAccessDenied, StaffVerificationUnavailable):

@@ -8,8 +8,10 @@ its audit recorder, tenant context, policy query and optional compute workers.
 No registration submission, network access, real employee or durable write.
 """
 import ast
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal, ROUND_DOWN
+import enum
 import importlib.util
 import io
 import json
@@ -18,14 +20,14 @@ import secrets
 from threading import BoundedSemaphore
 import time
 from types import ModuleType, SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Iterable
 import unittest
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 import sys
 
 import httpx
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile, status
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -61,6 +63,33 @@ def load(name, source):
     return obj
 
 
+def definitions(path, names, namespace):
+    """Compile only the exact reviewed, undecorated source definitions."""
+    selected = []
+    for node in ast.parse(path.read_text()).body:
+        name = getattr(node, "name", None)
+        if isinstance(node, ast.AnnAssign):
+            name = getattr(node.target, "id", None)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            name = getattr(node.targets[0], "id", None)
+        if name in names:
+            assert not getattr(node, "decorator_list", [])
+            selected.append(node)
+    assert len(selected) == len(names)
+    exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), "exec"), namespace)
+    return namespace
+
+
+UserRole = definitions(SOURCE/"database/models/enums.py", {"UserRole"}, {"enum":enum})["UserRole"]
+actual_scope = definitions(SOURCE/"core/access_control.py",
+    {"LENDING_ROLES", "COMPANY_MANAGEMENT_ROLES", "require_tenant_roles", "assert_branch_scope"},
+    dict(UserRole=UserRole, TenantContext=object, Iterable=Iterable, UUID=UUID,
+         HTTPException=HTTPException, status=status))
+actual_cdas_lending = definitions(SOURCE/"routers/cdas_api.py", {"_require_lending_user"},
+    dict(TenantContext=object, HTTPException=HTTPException, LENDING_ROLES=actual_scope["LENDING_ROLES"],
+         require_tenant_roles=actual_scope["require_tenant_roles"]))["_require_lending_user"]
+
+
 def fixture_file(name):
     filename, raw, mime = FILES[name]
     return UploadFile(io.BytesIO(raw), filename=filename, headers={"content-type": mime})
@@ -69,7 +98,8 @@ def fixture_file(name):
 class Review(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(sys.modules))
-        self.ctx = SimpleNamespace(company_id=uuid4(), branch_id=uuid4(), user=SimpleNamespace(id=uuid4()))
+        self.ctx = SimpleNamespace(company_id=uuid4(), branch_id=uuid4(), user=SimpleNamespace(id=uuid4()),
+            staff=SimpleNamespace(role=UserRole.LOAN_OFFICER), is_platform_admin=False)
         self.now = int(time.time())
         self.scan = dict(national_id=NID, first_name="Sample Middle", last_name="Borrower",
                          date_of_birth=DOB)
@@ -124,7 +154,7 @@ class Review(unittest.TestCase):
                java_underwriting_rules=blocked, rust_affordability_assessment=blocked,
                record_parity_mismatch=blocked)
         module("routers")
-        module("routers.cdas_api", _require_lending_user=lambda context: self.assertIs(context, self.ctx),
+        module("routers.cdas_api", _require_lending_user=actual_cdas_lending,
                _prepare_cdas_business_operation=lambda *a, **kw: "test",
                _company_cdas_environment=lambda *a: "test",
                get_company_cdas_client=lambda *a, **kw: SimpleNamespace(get_employee_details=lookup),
@@ -146,19 +176,14 @@ class Review(unittest.TestCase):
         assert len(selected) == len(names)
         assert all(not getattr(node, "decorator_list", []) for node in selected)
         self.route = module("routers.review_contract")
-        def require_roles(context, roles):
-            assert context is self.ctx and roles == ("synthetic-lender",)
-        def scope(context, branch):
-            if context is not self.ctx or branch != self.ctx.branch_id:
-                raise HTTPException(403)
         async def preflight(kind, upload):
             assert kind in ("national_id","payslip") and upload.content_type == "application/pdf"
         vars(self.route).update(Annotated=Annotated, Decimal=Decimal,
             ROUND_DOWN=ROUND_DOWN, BaseModel=BaseModel, Field=Field, Response=Response,
             Session=object, TenantContext=object, Depends=Depends, Form=Form, File=File,
             UUID=UUID, UploadFile=UploadFile, HTTPException=HTTPException, get_db=lambda:self.db,
-            get_tenant_context=lambda:self.ctx, require_tenant_roles=require_roles,
-            LENDING_ROLES=("synthetic-lender",), assert_branch_scope=scope,
+            get_tenant_context=lambda:self.ctx, require_tenant_roles=actual_scope["require_tenant_roles"],
+            LENDING_ROLES=actual_scope["LENDING_ROLES"], assert_branch_scope=actual_scope["assert_branch_scope"],
             _preflight_registration_file=preflight, run_in_threadpool=run_in_threadpool,
             time=lambda:self.now)
         exec(compile(ast.Module(body=selected, type_ignores=[]), str(source_path), "exec"),vars(self.route))
@@ -175,14 +200,14 @@ class Review(unittest.TestCase):
         self.record = SimpleNamespace(access_token="synthetic",csrf_token="proof",logout_event_id=self.ctx.user.id)
         cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie:
             self.record if cookie=="review" else None),
-            verifier=SimpleNamespace(verify=lambda _:self.staff,_use_staff_context=False))
+            verifier=SimpleNamespace(verify=lambda _:self.staff,_use_staff_context=False,_allow_unverified_company_owner=False))
         self.bridge_calls = 0
         def payroll_transport(request):
             assert str(request.url)==API+"/api/v1/company-clients/registration-payroll-check"
             assert request.method=="POST"
             assert request.headers["authorization"]=="Bearer synthetic"
             assert request.headers["x-company-id"]==str(self.ctx.company_id)
-            assert request.headers["x-active-role"]=="loan_officer"
+            assert request.headers["x-active-role"]==self.staff.role.lower()
             assert "cookie" not in request.headers
             assert b"fixture-id.pdf" not in request.content and b"fixture-pay.pdf" not in request.content
             self.bridge_calls += 1
@@ -197,7 +222,7 @@ class Review(unittest.TestCase):
             assert str(request.url)==API+"/api/v1/company-clients/registration-budget"
             assert request.method=="POST"
             assert request.headers["x-company-id"]==str(self.ctx.company_id)
-            assert request.headers["x-active-role"]=="loan_officer"
+            assert request.headers["x-active-role"]==self.staff.role.lower()
             self.budget_calls.append(json.loads(request.content))
             try:
                 result=self.route.registration_budget(self.route.RegistrationBudget.model_validate_json(request.content),
@@ -258,6 +283,18 @@ class Review(unittest.TestCase):
         self.assertNotIn("branch_id",self.budget_calls[0])
         self.assertNotIn("review_scope",self.budget_calls[0])
         self.assertNotIn(result["review_scope"],estimate.text)
+
+    def test_owner_copy_actual_payroll_and_budget_are_advisory(self):
+        self.staff = replace(self.staff, role="COMPANY_OWNER_COPY", company_wide_scope=True,
+                             branch_ids=frozenset())
+        self.ctx.staff.role = UserRole.COMPANY_OWNER_COPY
+        self.test_match_and_cents_via_real_budget()
+        # Even a wide role cannot reuse a review seal from another branch.
+        result = self.bridge_verify().json()
+        calls = len(self.budget_calls)
+        denied = self.estimate(result["income"], review_scope=result["review_scope"], branch_id=str(uuid4()))
+        self.assertEqual(denied.status_code, 403)
+        self.assertEqual(len(self.budget_calls), calls)
 
     def test_name_dob_employee_and_uncertain_date_denials(self):
         for changed, expected in (({"Name":"Other"},"PAYSLIP_NAME_MISMATCH"),

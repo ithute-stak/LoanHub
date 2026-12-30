@@ -66,6 +66,7 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.company, self.branch, self.user, self.account, self.document = (uuid4() for _ in range(5))
+        self.role = "loan_officer"
         self.token = jwt.encode(dict(user_id=str(self.user), exp=int(time.time()) + 120,
                                      token_type="access", session_jti="synthetic"), self.key, algorithm="RS256")
         self.original = Session(self.token, "fixture-csrf", datetime.now(timezone.utc) + timedelta(minutes=2), uuid4())
@@ -120,17 +121,19 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.method, "GET")
             self.assertEqual(request.url.params["company_id"], str(self.company))
             return httpx.Response(200, json=dict(user_id=str(self.user), company_id=str(self.company),
-                role="loan_officer", branch_id=str(self.branch), staff_authorized=True))
+                role=self.role, branch_id=None if self.role == "company_owner_copy" else str(self.branch), staff_authorized=True))
         if path == "/api/v1/auth/me":
             self.assertEqual(request.method, "GET")
             if getattr(self, "verification_unavailable", False):
                 return httpx.Response(503)
-            return httpx.Response(200, json=dict(id=str(self.user), role="loan_officer",
+            branch = getattr(self, "identity_branch", None if self.role == "company_owner_copy" else self.branch)
+            return httpx.Response(200, json=dict(id=str(self.user), role=self.role,
                 is_active=True, is_verified=getattr(self, "identity_verified", True), must_change_password=False, memberships=[
-                    dict(company_id=str(self.company), branch_id=str(getattr(self, "identity_branch", self.branch)),
-                         role="loan_officer", is_active=True)]))
+                    dict(company_id=str(getattr(self, "identity_company", self.company)),
+                         branch_id=str(branch) if branch is not None else None,
+                         role=getattr(self, "identity_role", self.role), is_active=True)]))
         self.assertEqual(request.headers["x-company-id"], str(self.company))
-        self.assertEqual(request.headers["x-active-role"], "loan_officer")
+        self.assertEqual(request.headers["x-active-role"], self.role)
         if path == "/api/v1/company-clients/registration-review":
             self.assertEqual(request.method, "POST")
             self.assertEqual(dict(request.url.params), {})
@@ -160,7 +163,10 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
                    company_id=str(self.company), branch_id=str(self.branch), status="active")
         base = "/api/v1/company-clients"
         if path == base:
-            self.assertEqual(request.url.params["branch_id"], str(self.branch))
+            if self.role == "company_owner_copy":
+                self.assertNotIn("branch_id", request.url.params)
+            else:
+                self.assertEqual(request.url.params["branch_id"], str(self.branch))
             self.finish()
             return httpx.Response(200, json=[row])
         self.assertTrue(path.startswith(base + "/" + str(self.account)))
@@ -223,6 +229,36 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.json()["branches"], [{"id": str(self.branch), "name": "Fixture Branch"}])
             if name == "readiness":
                 self.assertFalse(response.json()["can_create_client"])
+
+    async def test_owner_copy_can_read_but_cannot_submit(self):
+        self.role = "company_owner_copy"
+        for attendance in (False, True):
+            self.cfg.verifier = LoanHubStaffVerifier(origin=API, public_key=self.key.public_key(),
+                batlokoa_company_id=self.company, client=self.upstream, company_lending=True,
+                use_staff_context=attendance)
+            for name in ALL_READS:
+                with self.subTest(name=name, attendance=attendance):
+                    response = await self.request(name)
+                    self.assertEqual(response.status_code, 200, name)
+                    self.assertIn("no-store", response.headers["cache-control"])
+                    if name == "branches":
+                        self.assertEqual({row["name"] for row in response.json()["branches"]},
+                                         {"Fixture Branch", "Other Branch"})
+                    if name == "preflight":
+                        self.assertFalse(response.json()["can_submit"])
+                    if name == "identity":
+                        self.assertFalse(response.json()["registration_authorized"])
+                    if name == "readiness":
+                        self.assertFalse(response.json()["can_create_client"])
+            # A different signed membership cannot be used as the Batlokoa identity.
+            self.identity_company = uuid4()
+            for name in ALL_READS:
+                self.reads.clear()
+                response = await self.request(name)
+                self.assertIn(response.status_code, (401, 403), name)
+                self.assertTrue(set(self.reads) <= {"/api/v1/auth/me", "/api/v1/auth/staff-context"})
+                self.session = self.original
+            del self.identity_company
 
     async def test_late_staff_reads_are_discarded(self):
         for name in ALL_READS:

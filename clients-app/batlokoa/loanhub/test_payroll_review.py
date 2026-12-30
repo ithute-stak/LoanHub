@@ -1,4 +1,5 @@
 """Bounded synthetic multipart and session/tenant checks; no I/O provider."""
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
@@ -28,7 +29,7 @@ class ReviewUploadTest(IsolatedAsyncioTestCase):
             "income": {"gross": "3000.01", "net": "2500.00", "deductions": "500.01",
                        "receipt": f"{expiry}." + "b"*64, "signature": "a"*64}}
         self.cfg = SimpleNamespace(store=SimpleNamespace(resolve=lambda cookie: self.record if cookie=="fixture" else None),
-                         verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False))
+                         verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False, _allow_unverified_company_owner=False))
         self.service = PayrollReviewService(company=self.company, key=b"r"*32, transport=httpx.MockTransport(self.respond))
         app = FastAPI()
         install(app, self.cfg, self.company, self.service)
@@ -45,7 +46,7 @@ class ReviewUploadTest(IsolatedAsyncioTestCase):
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.headers["authorization"], "Bearer synthetic")
         self.assertEqual(request.headers["x-company-id"], str(self.company))
-        self.assertEqual(request.headers["x-active-role"], "loan_officer")
+        self.assertEqual(request.headers["x-active-role"], self.staff.role.lower())
         self.assertNotIn("cookie", request.headers)
         for value in (b"0000007",b"%PDF-SYNTHETIC-ID",b"%PDF-SYNTHETIC-PAY"):
             self.assertIn(value, request.content)
@@ -70,6 +71,16 @@ class ReviewUploadTest(IsolatedAsyncioTestCase):
         self.assertEqual(set(response.json()), set(self.result)|{"review_scope"})
         self.assertNotIn("111111111111", response.text)
         self.assertNotIn("Borrower", response.text)
+
+    async def test_owner_copy_advisory_payroll_and_unverified_owner_denial(self):
+        self.staff = replace(self.staff, role="COMPANY_OWNER_COPY", branch_ids=frozenset(),
+                             company_wide_scope=True)
+        response = await self.client.post(CAPABILITY, json={"branch_id":str(self.branch)})
+        self.assertEqual(response.json(), {"available":True, "synthetic_only":True, "can_submit":False})
+        self.assertEqual((await self.submit()).status_code, 200)
+        self.cfg.verifier._allow_unverified_company_owner = True
+        self.assertEqual((await self.submit()).status_code, 403)
+        self.assertEqual(self.replies, 1)
 
     async def test_denies_wrong_tenant_branch_csrf_and_injected_scope_before_provider(self):
         for headers in ({"origin":"https://wrong.invalid"}, {"x-company-id":str(self.company)},

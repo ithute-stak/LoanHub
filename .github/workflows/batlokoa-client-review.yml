@@ -192,7 +192,7 @@ jobs:
             test -z "$(ip route show default)"
             test -z "$(ip -6 route show default)"
             runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
-              "$2/venv/bin/python" -B -m unittest loanhub.test_budget loanhub.test_payroll_review
+              "$2/venv/bin/python" -B -m unittest loanhub.test_budget loanhub.test_payroll_review loanhub.test_staff_read_scope
             runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
               "$2/venv/bin/python" -B -m loanhub.payroll_contract_review "$3"
             cd "$2/gateway"

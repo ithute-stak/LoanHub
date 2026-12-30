@@ -22,7 +22,8 @@ from python_multipart.multipart import parse_options_header
 from starlette.concurrency import run_in_threadpool
 
 from backend.app.loanhub_staff_verifier import StaffVerificationTemporary
-from backend.app.staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
+from backend.app.staff_authorization import StaffAccessDenied
+from .staff_read_scope import require_staff_read_scope
 from .gateway import API, PUBLIC, staff_session_current
 from .budget import Payroll, authorize_staff
 
@@ -319,8 +320,7 @@ def install(app, cfg, company, review):
                 if upload.parser.write(chunk) != len(chunk):
                     return reply(422)
             branch = upload.finish()
-            require_staff_permission(staff, expected_company_id=company, branch_id=branch,
-                                     permission=StaffPermission.REGISTER_CLIENT)
+            require_staff_read_scope(staff, expected_company_id=company, branch_id=branch)
             return await run_in_threadpool(review.verify, cfg, cookie, record, staff, branch, upload)
         except Oversized:
             return reply(413)

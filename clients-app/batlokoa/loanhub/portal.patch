@@ -524,7 +524,7 @@
          "identity_review_required": True,
 --- a/backend/app/staff_registration_branches_routes.py
 +++ b/backend/app/staff_registration_branches_routes.py
-@@ -6,7 +6,9 @@
+@@ -6,9 +6,12 @@
  from fastapi import APIRouter, Request
  from fastapi.responses import JSONResponse
  
@@ -532,10 +532,14 @@
 +from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
 +from loanhub.gateway import staff_session_current, verified_lending_staff
 +from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
  from .staff_login_routes import COOKIE, NO_STORE, _config
- from .staff_registration_employer_routes import _ALLOWED_ROLES, _fail
+-from .staff_registration_employer_routes import _ALLOWED_ROLES, _fail
++from .staff_registration_employer_routes import _fail
  from .staff_registration_read_origin import safe_staff_read_origin
-@@ -47,11 +49,18 @@
+ 
+ router = APIRouter()
+@@ -47,18 +50,24 @@
      if not safe_staff_read_origin(request, cfg.public_origin):
          return _fail("FORBIDDEN_ORIGIN", 403)
      cookie = request.cookies.get(COOKIE, "")
@@ -556,6 +560,16 @@
      except StaffVerificationUnavailable:
          cfg.store.revoke(cookie)
          return _fail("UNAUTHENTICATED", 401)
+-    if (not staff.active or staff.role not in _ALLOWED_ROLES or
+-            (not staff.company_wide_scope and not staff.branch_ids) or
+-            (staff.company_wide_scope and staff.role not in
+-             {"COMPANY_OWNER", "COMPANY_ADMIN"})):
++    try:
++        require_staff_read_scope(staff, expected_company_id=cfg.verifier._company_id)
++    except StaffAccessDenied:
+         return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     try:
+         with httpx.Client(trust_env=False, follow_redirects=False, timeout=6) as client:
 @@ -77,6 +86,10 @@
                      "content-type", "").lower()):
              return _fail("DIRECTORY_UNAVAILABLE", 503)
@@ -569,7 +583,7 @@
          return _fail("DIRECTORY_UNAVAILABLE", 503)
 --- a/backend/app/staff_registration_employer_routes.py
 +++ b/backend/app/staff_registration_employer_routes.py
-@@ -9,7 +9,9 @@
+@@ -9,17 +9,15 @@
  from fastapi import APIRouter, Request
  from fastapi.responses import JSONResponse
  
@@ -577,10 +591,21 @@
 +from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
 +from loanhub.gateway import staff_session_current, verified_lending_staff
 +from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
  from .staff_login_routes import COOKIE, NO_STORE, _config
  
  from .staff_registration_read_origin import safe_staff_read_origin
-@@ -53,11 +55,18 @@
+ 
+ router = APIRouter()
+-_ALLOWED_ROLES = frozenset({
+-    "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
+-    "LOAN_OFFICER", "CREDIT_ANALYST",
+-})
+-
+ 
+ def _fail(code: str, status: int) -> JSONResponse:
+     return JSONResponse({"code": code}, status_code=status, headers=NO_STORE)
+@@ -53,18 +51,24 @@
      if not safe_staff_read_origin(request, cfg.public_origin):
          return _fail("FORBIDDEN_ORIGIN", 403)
      cookie = request.cookies.get(COOKIE, "")
@@ -601,7 +626,17 @@
      except StaffVerificationUnavailable:
          cfg.store.revoke(cookie)
          return _fail("UNAUTHENTICATED", 401)
-@@ -83,6 +92,10 @@
+-    if (not staff.active or staff.role not in _ALLOWED_ROLES or
+-            (not staff.company_wide_scope and not staff.branch_ids) or
+-            (staff.company_wide_scope and staff.role not in
+-             {"COMPANY_OWNER", "COMPANY_ADMIN"})):
++    try:
++        require_staff_read_scope(staff, expected_company_id=cfg.verifier._company_id)
++    except StaffAccessDenied:
+         return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     try:
+         with httpx.Client(trust_env=False, follow_redirects=False, timeout=6) as client:
+@@ -83,6 +87,10 @@
                      "content-type", "").lower()):
              return _fail("DIRECTORY_UNAVAILABLE", 503)
          employers = _validated_employers(response.json())
@@ -614,14 +649,16 @@
          return _fail("DIRECTORY_UNAVAILABLE", 503)
 --- a/backend/app/staff_registration_readiness_routes.py
 +++ b/backend/app/staff_registration_readiness_routes.py
-@@ -10,10 +10,12 @@
+@@ -10,10 +10,13 @@
  from fastapi import APIRouter, Request
  from fastapi.responses import JSONResponse
  
 -from .loanhub_staff_verifier import StaffVerificationUnavailable
+-from .staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
 +from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
 +from loanhub.gateway import staff_session_current, verified_lending_staff
- from .staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
++from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
  from .staff_registration_command_routes import production_registration_approved
 -from .staff_login_routes import COOKIE, NO_STORE, _config, _same_origin
 +from .staff_login_routes import COOKIE, NO_STORE, _config
@@ -629,7 +666,7 @@
  
  router = APIRouter()
  
-@@ -24,14 +26,21 @@
+@@ -24,27 +27,28 @@
      config = _config(request)
      if config is None:
          return JSONResponse({"code": "REGISTRATION_UNAVAILABLE"}, status_code=503, headers=NO_STORE)
@@ -654,7 +691,22 @@
      except StaffVerificationUnavailable:
          config.store.revoke(session_id)
          return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401, headers=NO_STORE)
-@@ -90,6 +99,8 @@
+ 
+-    # Readiness is not branch-specific, but a staff member must be allowed
+-    # to register in at least one assigned branch (or have valid company-wide
+-    # scope). The command separately verifies the actual selected branch.
++    # Advisory availability is not write authorization and is not branch-specific.
+     try:
+-        require_staff_permission(
+-            staff, expected_company_id=staff.company_id,
+-            branch_id=next(iter(staff.branch_ids), staff.company_id),
+-            permission=StaffPermission.REGISTER_CLIENT,
+-        )
++        require_staff_read_scope(staff, expected_company_id=config.verifier._company_id)
+     except StaffAccessDenied:
+         return JSONResponse({"code": "FORBIDDEN_STAFF_SCOPE"}, status_code=403, headers=NO_STORE)
+ 
+@@ -90,6 +94,8 @@
              raise ValueError("Inconsistent approval status")
          if available and production_registration_approved() is not True:
              raise ValueError("Local release is not approved")
@@ -663,7 +715,7 @@
          return JSONResponse(
              {
                  "registration_available": available,
-@@ -102,6 +113,8 @@
+@@ -102,6 +108,8 @@
              },
              headers=NO_STORE,
          )
@@ -794,7 +846,33 @@
  
 --- a/backend/app/loanhub_registration_review.py
 +++ b/backend/app/loanhub_registration_review.py
-@@ -97,18 +97,20 @@
+@@ -12,9 +12,9 @@
+ import httpx
+ 
+ from .staff_authorization import (
+-    StaffAccessDenied, StaffPermission, VerifiedStaffIdentity,
+-    require_staff_permission,
++    StaffAccessDenied, VerifiedStaffIdentity,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class RegistrationIdentityReviewUnavailable(Exception):
+@@ -46,9 +46,11 @@
+         self, *, staff: VerifiedStaffIdentity,
+         access_token: str, branch_id: UUID, national_id: str,
+     ) -> RegistrationIdentityReview:
+-        require_staff_permission(
++        if not isinstance(branch_id, UUID):
++            raise StaffAccessDenied("Selected branch required")
++        require_staff_read_scope(
+             staff, expected_company_id=staff.company_id,
+-            branch_id=branch_id, permission=StaffPermission.REGISTER_CLIENT,
++            branch_id=branch_id,
+         )
+         if (
+             not isinstance(national_id, str)
+@@ -97,18 +99,20 @@
              if (
                  not isinstance(data, dict)
                  or data.get("can_commit") is not False
@@ -817,3 +895,93 @@
              # the Batlokoa gateway always requires an independent review.
              return RegistrationIdentityReview(
                  decision=data["decision"],
+--- a/backend/app/loanhub_staff_clients.py
++++ b/backend/app/loanhub_staff_clients.py
+@@ -14,10 +14,9 @@
+ 
+ from .staff_authorization import (
+     StaffAccessDenied,
+-    StaffPermission,
+     VerifiedStaffIdentity,
+-    require_staff_permission,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class StaffDirectoryUnavailable(Exception):
+@@ -57,7 +56,7 @@
+     ) -> list[StaffClientSummary]:
+         """Read a restricted list, rejecting mismatched records wholesale.
+ 
+-        A company's owner/admin can request cross-branch reads; other staff
++        A company's owner, owner-copy or admin can request cross-branch reads; other staff
+         members must have exactly one verified branch assignment. LoanHub
+         applies the definitive company and branch restrictions.
+         """
+@@ -73,34 +72,11 @@
+             raise ValueError("Invalid page size")
+         if branch_id is not None and not isinstance(branch_id, UUID):
+             raise ValueError("Invalid branch")
+-        if verified_staff.company_wide_scope:
+-            if verified_staff.role not in {"COMPANY_OWNER", "COMPANY_ADMIN"}:
+-                raise StaffAccessDenied("Management scope required")
+-            # Require a concrete, validated branch for any explicit branch
+-            # filter; no browser-provided role or company is trusted.
+-            if branch_id is None:
+-                if not verified_staff.active:
+-                    raise StaffAccessDenied("Inactive account")
+-            else:
+-                require_staff_permission(
+-                    verified_staff,
+-                    expected_company_id=verified_staff.company_id,
+-                    branch_id=branch_id,
+-                    permission=StaffPermission.VIEW_CLIENTS,
+-                )
+-        else:
+-            if len(verified_staff.branch_ids) != 1:
+-                raise StaffAccessDenied("A single verified branch is required")
+-            only_branch = next(iter(verified_staff.branch_ids))
+-            if branch_id is not None and branch_id != only_branch:
+-                raise StaffAccessDenied("Different branch is not authorized")
+-            branch_id = only_branch
+-            require_staff_permission(
+-                verified_staff,
+-                expected_company_id=verified_staff.company_id,
+-                branch_id=branch_id,
+-                permission=StaffPermission.VIEW_CLIENTS,
+-            )
++        require_staff_read_scope(
++            verified_staff, expected_company_id=verified_staff.company_id, branch_id=branch_id,
++        )
++        if not verified_staff.company_wide_scope:
++            branch_id = next(iter(verified_staff.branch_ids))
+         try:
+             def call(client: httpx.Client) -> httpx.Response:
+                 return client.get(
+--- a/backend/app/staff_client_registration.py
++++ b/backend/app/staff_client_registration.py
+@@ -13,8 +13,9 @@
+ from uuid import UUID
+ 
+ from .staff_authorization import (
+-    VerifiedStaffIdentity, StaffPermission, require_staff_permission,
++    StaffAccessDenied, VerifiedStaffIdentity,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class RegistrationReviewRequired(Exception):
+@@ -55,10 +56,11 @@
+ ) -> RegistrationPreflight:
+     if not isinstance(draft, ClientRegistrationDraft):
+         raise ValueError("Registration draft required")
+-    require_staff_permission(
++    if not isinstance(draft.branch_id, UUID):
++        raise StaffAccessDenied("Selected branch required")
++    require_staff_read_scope(
+         staff, expected_company_id=staff.company_id,
+         branch_id=draft.branch_id,
+-        permission=StaffPermission.REGISTER_CLIENT,
+     )
+     for field in (draft.first_name, draft.last_name, draft.district):
+         if not isinstance(field, str) or not 1 <= len(field.strip()) <= 100:

@@ -189,3 +189,44 @@ six exact-source registration contracts and all 362 import hashes passed.
 The workflow runs these seven staff-flow cases within the existing isolated
 network namespace, using only mock identity responses and session fixtures.
 Fresh exact-head compiler/persistence CI is required.
+
+### Owner Copy advisory lending parity (no new command privileges)
+
+Baseline `b6be8e9d50f0e703c12840d06f1f6826555e83a1` passed the
+[combined review](https://github.com/ithute-stak/LoanHub/actions/runs/52803961053)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52803978058):
+208 Flutter tests, 31 disposable PostgreSQL cases, 23 budget/upload cases,
+seven actual simulated payroll cases, five actual opaque-grant cases, six
+actual registration/KYC/document cases and seven staged staff-flow cases.
+Both compiled portals, private Chromium and offline routing/rollback passed.
+
+The original app accepted COMPANY_OWNER_COPY for the read-only lending desk
+but denied the same verified employee's directory, identity review, preflight,
+metadata and budget/payroll previews. The new advisory-only scope helper mirrors
+the **actual** LoanHub lending and company management role sets. It requires
+an active verified identity, fixed tenant, valid UUIDs and either an authorized
+management scope or one matching verified branch. No original file, role
+authorization for commands, company settings permission or registration gate
+is modified. Budget/payroll now share the same strict verified-lending
+membership helper as the other private reads (including denial of an
+unverified-owner exception and attendance/identity scope disagreement).
+
+Local evidence: 53 discovered Python tests passed, including 28 budget,
+upload and advisory-role tests; the nested subprocess tests also passed
+(19 customer, eight staff and five Node cases). The staged eight staff
+cases exercise signed Owner Copy sessions through both identity and
+attendance verification, all eight private read paths, foreign-tenant denial
+and continued non-authorization of registration. Seven exact-source
+registration/KYC/document cases verify that the same role can see read-only
+records but LoanHub still refuses company configuration. Eight exact-source
+payroll/budget tests now use the real lending and CDAS role/branch guards,
+with synthetic lookup/audit collaborators. They verify Owner Copy's
+cent-precise estimate and reject cross-branch reuse of the review seal.
+All 362 pinned original hashes passed. Fresh isolated exact-head CI is
+required for this candidate; no live API or financial action was exercised.
+
+**Unresolved release gates:** approved real tenant/issuer and grant setup;
+managed encryption-key custody, retention and recovery; explicit operational
+payroll verification and protected evidence/audit retention; controlled staging
+and release authorization for the domain. Bank-statement reading is deferred.
+No readiness percentage can override these safety prerequisites.

@@ -69,7 +69,8 @@ def definitions(path, names, namespace):
 
 actual_roles = definitions(SOURCE/"database/models/enums.py", {"UserRole"}, {"enum":enum})
 actual_scope = definitions(SOURCE/"core/access_control.py",
-    {"LENDING_ROLES", "COMPANY_MANAGEMENT_ROLES", "require_tenant_roles", "assert_branch_scope"},
+    {"LENDING_ROLES", "COMPANY_MANAGEMENT_ROLES", "COMPANY_CONFIGURATION_ROLES",
+     "require_tenant_roles", "assert_branch_scope", "guard_company_configuration"},
     dict(UserRole=actual_roles["UserRole"], TenantContext=object, Iterable=Iterable, UUID=UUID,
          HTTPException=HTTPException, status=status))
 UserRole = actual_roles["UserRole"]
@@ -274,6 +275,23 @@ class Review(unittest.TestCase):
             verifier=SimpleNamespace(_company_id=self.company, _use_staff_context=False))
         desk = Desk(self.client, cfg, self.actor, SimpleNamespace(access_token=TOKEN), "read")
         return desk.run(op, Command(target=self.account, quote=quote_id))
+
+    def test_actual_owner_copy_read_role_and_config_denial(self):
+        from loanhub.staff_read_scope import READ_MANAGERS, READ_ROLES
+        self.assertEqual(READ_ROLES, {role.name for role in actual_scope["LENDING_ROLES"]})
+        self.assertEqual(READ_MANAGERS, {role.name for role in actual_scope["COMPANY_MANAGEMENT_ROLES"]})
+        self.assertNotIn(UserRole.COMPANY_OWNER_COPY, actual_scope["COMPANY_CONFIGURATION_ROLES"])
+        self.actor = replace(self.actor, role="COMPANY_OWNER_COPY", company_wide_scope=True,
+                             branch_ids=frozenset())
+        self.ctx.staff.role = UserRole.COMPANY_OWNER_COPY
+        self.ctx.role = UserRole.COMPANY_OWNER_COPY
+        self.ctx.branch_id = None
+        self.assertFalse(self.review().can_commit)
+        self.assertFalse(self.desk("kyc")["eligible"])
+        self.assertEqual(self.desk("document", self.doc).body, PDF)
+        with self.assertRaises(HTTPException) as exc:
+            actual_scope["guard_company_configuration"](self.ctx)
+        self.assertEqual(exc.exception.status_code, 403)
 
     def test_actual_identity_policy_never_clears_registration(self):
         result = self.review()

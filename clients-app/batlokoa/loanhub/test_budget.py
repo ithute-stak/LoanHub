@@ -1,6 +1,7 @@
 """Synthetic ASGI and HTTP transports only. No database or external service."""
 import json
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,8 +22,8 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.staff = VerifiedStaffIdentity(uuid4(), self.company, "LOAN_OFFICER", True,
                                            frozenset({self.branch}))
         self.record = SimpleNamespace(access_token="synthetic", csrf_token="check", logout_event_id=uuid4())
-        cfg = SimpleNamespace(store=SimpleNamespace(resolve=self.resolve),
-                              verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False))
+        cfg = SimpleNamespace(loanhub_origin=API, store=SimpleNamespace(resolve=self.resolve),
+                              verifier=SimpleNamespace(verify=lambda token: self.staff, _use_staff_context=False, _allow_unverified_company_owner=False))
         self.cfg = cfg
         self.requests = []
         self.result = dict(disposable="2000.00", estimate="300.00", payroll_debt="0.30",
@@ -51,7 +52,7 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(request.url), API + "/api/v1/company-clients/registration-budget")
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.headers["x-company-id"], str(self.company))
-        self.assertEqual(request.headers["x-active-role"], "loan_officer")
+        self.assertEqual(request.headers["x-active-role"], self.staff.role.lower())
         self.assertNotIn("cookie", request.headers)
         payload = json.loads(request.content)
         self.assertNotIn("branch_id", payload)
@@ -67,6 +68,16 @@ class PreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("no-store", response.headers["cache-control"])
         self.assertEqual(response.json(), self.result)
         self.assertEqual(self.requests[0]["tracked"], "0.20")
+
+    async def test_owner_copy_advisory_budget_and_unverified_owner_denial(self):
+        self.staff = replace(self.staff, role="COMPANY_OWNER_COPY", branch_ids=frozenset(),
+                             company_wide_scope=True)
+        response = await self.client.post(PATH, json=self.body)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), self.result)
+        self.cfg.verifier._allow_unverified_company_owner = True
+        self.assertEqual((await self.client.post(PATH, json=self.body)).status_code, 403)
+        self.assertEqual(len(self.requests), 1)
 
     async def test_denied_before_loan_api(self):
         for headers in ({"x-company-id": str(self.company)}, {"x-csrf-token": "invalid"},
