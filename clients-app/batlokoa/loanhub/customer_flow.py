@@ -49,7 +49,9 @@ class MemorySessions:
         return SessionGrant("sample-session", "sample-proof", expiry)
 
     async def resolve(self, token, *, csrf_token="", require_csrf=False):
-        if token == "sample-session" and (not require_csrf or csrf_token == "sample-proof"):
+        if (token == "sample-session" and self.active and
+                self.active.expires_at > datetime.now(timezone.utc) and
+                (not require_csrf or csrf_token == "sample-proof")):
             return self.active
 
     async def revoke(self, token):
@@ -120,6 +122,8 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         if str(request.url) == API + "/api/v1/borrower-portal/context":
             return httpx.Response(200, json=self.proof)
         self.assertEqual(str(request.url), API + "/api/v1/borrower-portal")
+        if hasattr(self, "replacement"):
+            self.store.active = self.replacement
         return httpx.Response(200, json=self.portfolio)
 
     async def login(self):
@@ -172,6 +176,25 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.store.active)
         self.assertEqual((await self.browser.get(PORTAL)).status_code, 401)
         self.assertEqual(self.paths, ["/api/v1/auth/me", "/api/v1/borrower-portal/context", "/api/v1/borrower-portal"])
+
+    async def test_session_change_or_expiry_discards_the_pending_portfolio(self):
+        await self.login()
+        session = self.store.active
+        for replacement in (
+            None,
+            replace(session, expires_at=datetime.now(timezone.utc)-timedelta(seconds=1)),
+            replace(session, central_sid=uuid4()),
+            replace(session, context=replace(session.context, customer_id=str(uuid4()))),
+            replace(session, context=replace(session.context, tenant_id=str(uuid4()))),
+        ):
+            self.store.active = session
+            self.replacement = replacement
+            response = await self.browser.get(PORTAL)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.json(), {"code": "SIGN_IN"})
+            self.assertNotIn("TEST-1", response.text)
+            self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(self.paths.count("/api/v1/borrower-portal"), 5)
 
     async def test_wrong_nonce_and_replay(self):
         self.wrong_nonce = True

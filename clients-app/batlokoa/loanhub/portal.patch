@@ -54,3 +54,19 @@
 
  from .auth_verification import CentralAccessClaims
  from .identity import CustomerContext
+--- a/backend/app/borrower_portal.py
++++ b/backend/app/borrower_portal.py
+@@ -205,6 +205,13 @@
+         data = model.model_validate_json(result.content)
+         if data.company_id != config.company or data.borrower_id != borrower:
+             raise ValueError
++        # A logout, expired session or changed account during an upstream read
++        # must not release the returning private data to the old session.
++        current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                              csrf_token=csrf, require_csrf=write)
++        if current is None or current.context != context or current.central_sid != session.central_sid:
++            return reply(401, {"code": "SIGN_IN"})
++        session = current
+         public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
+         if agreement:
+             if data.agreement.id != item.id:
