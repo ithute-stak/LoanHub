@@ -292,3 +292,15 @@ A separately approved operational integration, real tenant/IdP provisioning,
 document retention and lifecycle approval, independent release and staging
 validation remain required. No registration submission, evidence storage,
 real CDAS access, bank statement parsing or financial mutation is enabled.
+
+The branch-review build also provides an isolated, separate
+`payroll-review` Flutter bundle under the explicit review-only compiler option.
+It uses the actual browser staff gateway factory and synthetic payroll adapter
+at the exact canonical HTTPS hostname mapped to loopback. The browser fixture
+runs against the genuine staged multipart and affordability gateway handlers
+using signed mock staff identity, disposable encrypted PostgreSQL sessions,
+synthetic documents and mock-only providers. It checks unauthenticated and
+wrong-company denial, bounded UTF-8 multipart, scope-sealed affordability,
+cookie privacy, durable sign-out and stale login replay. The browser harness
+uses programmatically generated documents; actual picker behavior is exercised
+separately. Neither normal portal packages this rehearsal bundle.

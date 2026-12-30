@@ -20,7 +20,7 @@ import tempfile
 from types import SimpleNamespace
 import time
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 from cryptography.fernet import Fernet
@@ -88,7 +88,7 @@ def browser(app, *, cookies=None):
                              headers=HEADERS, follow_redirects=False, cookies=cookies)
 
 
-async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof):
+async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof, payroll=False):
     """Connect the real compiled UI to the real persistent routes over TLS.
 
     The original LoanHub and IdP transports are mocked by the calling test;
@@ -110,9 +110,14 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
     # actual Caddy/Nginx routing is rehearsed separately with packaged images.
     assert all((build / name / "index.html").is_file() for name in ("company", "borrower"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["batlokoa.co.ls"])
-    app.include_router(staff_login_routes.router)  # Staff login is not enabled here.
-    app.mount("/borrower", StaticFiles(directory=build / "borrower", html=True))
-    app.mount("/", StaticFiles(directory=build / "company", html=True))
+    app.include_router(staff_login_routes.router)
+    if payroll:
+        assert (build / "payroll-review" / "index.html").is_file()
+        app.mount("/__payroll_review__", StaticFiles(directory=build / "payroll-review", html=True))
+    else:
+        # Staff login is not enabled for borrower-only modes.
+        app.mount("/borrower", StaticFiles(directory=build / "borrower", html=True))
+        app.mount("/", StaticFiles(directory=build / "company", html=True))
 
     with tempfile.TemporaryDirectory(prefix="batlokoa-browser-") as home:
         env = {"HOME": home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "GITHUB_ACTIONS": "true"}
@@ -143,7 +148,7 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
                                   env=env, check=False).returncode:
                     node_args.append("--experimental-websocket")
                 process = await asyncio.create_subprocess_exec(*node_args, str(scripts / "browser_review.cjs"),
-                    str(build), str(chrome), "--persistent-gateway", env=env, cwd=home,
+                    str(build), str(chrome), "--payroll-gateway" if payroll else "--persistent-gateway", env=env, cwd=home,
                     stdin=asyncio.subprocess.PIPE, start_new_session=True)
                 payload = json.dumps(dict(credential=credential, proof=proof,
                     foreign=foreign, foreignProof=foreign_proof)).encode()
@@ -800,3 +805,117 @@ async def test_linked_grant_concurrent_callbacks_share_authenticated_slot(local_
     assert not vault().provision_linked(replace(session, central_sid=uuid4()), issue=issue, verify=verify)
     assert await sessions.revoke_central_session(sid) == 1
     assert vault()(session) is None and not provision() and len(issued) == 1
+
+
+@pytest.mark.asyncio
+async def test_synthetic_payroll_browser_transport_and_staff_session_isolation():
+    """Actual staged gateway, compiled synthetic-only adapter, durable staff login.
+    The provider, documents, loan commitments and policy result are synthetic.
+    The exact LoanHub handler is separately checked by payroll_contract_review.
+    """
+    from loanhub.budget import PATH as BUDGET, install as install_budget
+    from loanhub.payroll_review import CAPABILITY, PATH as PAYROLL, PayrollReviewService, install as install_payroll
+
+    schema = "integrated_payroll_" + uuid4().hex
+    with psycopg.connect(URL, autocommit=True) as admin:
+        admin.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            def connect():
+                return psycopg.connect(URL, options=f"-c search_path={schema} -c statement_timeout=5000")
+            with connect() as conn:
+                conn.execute(Path("backend/app/staff_session_schema.sql").read_text())
+            keys = {"review":secrets.token_bytes(32)}
+            store = PostgresStaffSessionStore(connect, keys=keys, active_key_id="review")
+            company, other_company, user, other_user = uuid4(), uuid4(), uuid4(), uuid4()
+            branch = UUID("00000000-0000-4000-8000-000000000001")
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            def token(subject):
+                return jwt.encode(dict(user_id=str(subject), token_type="access", session_jti="review",
+                                       exp=int(time.time())+600),key,algorithm="RS256")
+            access, other_access = token(user), token(other_user)
+            session, csrf = store.issue(access, 600)
+            foreign, foreign_csrf = store.issue(other_access, 600)
+            def auth(request):
+                assert request.method == "GET" and str(request.url) == API + "/api/v1/auth/me"
+                presented = request.headers["authorization"]
+                if presented == "Bearer " + access:
+                    subject, tenant = user, company
+                else:
+                    assert presented == "Bearer " + other_access
+                    subject, tenant = other_user, other_company
+                return httpx.Response(200, json=dict(id=str(subject),role="loan_officer",is_active=True,
+                    is_verified=True,must_change_password=False,memberships=[dict(company_id=str(tenant),
+                    branch_id=str(branch),role="loan_officer",is_active=True)]))
+            calls = []
+            def checked(request):
+                assert request.method == "POST"
+                assert request.headers["authorization"] == "Bearer " + access
+                assert request.headers["x-company-id"] == str(company)
+                assert request.headers["x-active-role"] == "loan_officer" and "cookie" not in request.headers
+                calls.append(request.url.path)
+            def payroll(request):
+                checked(request)
+                assert str(request.url) == API + "/api/v1/company-clients/registration-payroll-check"
+                for expected in ("Sýnthetic Middle".encode(), b"0000421", b"111111111111",
+                                 b"%PDF-1.4\nSYNTHETIC BROWSER ID", b"%PDF-1.4\nSYNTHETIC BROWSER PAY"):
+                    assert expected in request.content
+                assert b'filename="document.pdf"' in request.content
+                expiry = int(time.time())+600
+                receipt=f"{expiry}."+"b"*64
+                return httpx.Response(200,json=dict(ok=True,proof=receipt,expires_at=expiry,
+                    income=dict(gross="4500.01",net="2999.90",deductions="1500.11",
+                                receipt=receipt,signature="a"*64)))
+            def budget(request):
+                checked(request)
+                assert str(request.url) == API + "/api/v1/company-clients/registration-budget"
+                data=json.loads(request.content)
+                assert "review_scope" not in data and "branch_id" not in data and "net" not in data
+                assert data["payroll"]["net"] == "2999.90" and data["tracked"] == "600.00"
+                return httpx.Response(200,json=dict(source="matched_payslip",disposable="1599.90",
+                    estimate="499.95",monthly_commitments="1000.00",outside_payroll="600.00",
+                    allowances="300.00",minimum_remaining="900.00",remaining="1099.95",
+                    limiting_factors=["debt_ratio"],payroll_debt="400.00"))
+            with httpx.Client(transport=httpx.MockTransport(auth),trust_env=False) as client:
+                verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),batlokoa_company_id=company,
+                                                client=client,company_lending=True)
+                app = FastAPI()
+                cfg = staff_login_routes.StaffLoginConfig(PUBLIC,API,verifier,store,client)
+                app.state.staff_login_config = cfg
+                app.state.lending_mode = "read"
+                review = PayrollReviewService(company=company,key=secrets.token_bytes(32),
+                                              transport=httpx.MockTransport(payroll))
+                install_budget(app,cfg,company,transport=httpx.MockTransport(budget),review=review)
+                install_payroll(app,cfg,company,review)
+                if os.environ.get("REVIEW_BROWSER_BUILD"):
+                    await review_compiled_browser(app,credential=session,proof=csrf,foreign=foreign,
+                                                 foreign_proof=foreign_csrf,payroll=True)
+                else:
+                    app.include_router(staff_login_routes.router)
+                    def cookies(s,c):
+                        return {staff_login_routes.COOKIE:s,staff_login_routes.CSRF_COOKIE:c}
+                    async with browser(app,cookies=cookies(foreign,foreign_csrf)) as remote:
+                        response=await remote.post(CAPABILITY,json={"branch_id":str(branch)},
+                                                   headers={"x-csrf-token":foreign_csrf})
+                        assert response.status_code==403 and not calls
+                    async with browser(app,cookies=cookies(session,csrf)) as remote:
+                        headers={"x-csrf-token":csrf}
+                        assert (await remote.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==200
+                        fields=dict(branch_id=str(branch),given_names="Sýnthetic Middle",surname="Borrower",
+                                    date_of_birth="1992-02-29",national_id="111111111111",employee_no="0000421")
+                        files={"identity":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF","application/pdf"),
+                               "payslip":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF","application/pdf")}
+                        result=await remote.post(PAYROLL,data=fields,files=files,headers=headers)
+                        assert result.status_code==200
+                        data=result.json()
+                        estimate=await remote.post(BUDGET,json=dict(branch_id=str(branch),payroll=data["income"],
+                            review_scope=data["review_scope"],tracked="600.00",loanhub="300.00",debt="100.00",
+                            payroll_debt="400.00",living="500.00",dependants=2),headers=headers)
+                        assert estimate.status_code==200 and estimate.json()["estimate"]=="499.95"
+                        assert (await remote.post("/api/v1/staff/logout",headers=headers)).status_code==200
+                    async with browser(app,cookies=cookies(session,csrf)) as replay:
+                        assert (await replay.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==403
+                assert calls==["/api/v1/company-clients/registration-payroll-check",
+                               "/api/v1/company-clients/registration-budget"]
+                assert store.resolve(session) is None and store.resolve(foreign) is not None
+        finally:
+            admin.execute(f'DROP SCHEMA "{schema}" CASCADE')

@@ -92,3 +92,27 @@ build require CI at the new exact commit. The branch-only CI now runs focused
 gateway/budget checks inside the network-isolated job. Readiness is not 99%:
 operational payroll review, regulated evidence retention, real IdP and tenant
 provisioning, approved release controls, and staging sign-off remain unverified.
+
+### Transport browser rehearsal candidate
+
+The immediately preceding transport revision
+`ef4635043ece887beba4a9bce8a6eaf82032a3b3` passed the
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52791618814):
+208 Flutter tests, both release builds, 148 analyzer informational findings
+(no warnings/errors), isolated routing/rollback, native picker and both
+persistent borrower-browser modes. The isolated persistence job passed 23
+focused gateway/budget checks, seven exact-handler synthetic payroll checks,
+five actual-handler opaque grant checks and 30 disposable PostgreSQL tests.
+
+This follow-up introduces an additional **test-only**, separately built Flutter
+entry point, not a third packaged/deployed portal. It uses the real browser staff
+gateway factory, CSRF cookie, UTF-8 multipart adapter, signed synthetic payroll
+and scope seal against the staged ASGI handlers over the exact HTTPS origin
+mapped only to loopback. The test is paired with disposable encrypted
+PostgreSQL staff sessions and signed mocked LoanHub staff identities. It checks
+wrong-company denial, a cent-precise estimate, sign-out and old-cookie denial.
+The provider replies and documents are synthetic; the real handler/formula
+compatibility remains independently tested by the preceding seven-case suite.
+Production entry points, financial guards and live routing are unchanged.
+This candidate needs its own SDK and PostgreSQL CI; do not claim it passed
+merely from source review.

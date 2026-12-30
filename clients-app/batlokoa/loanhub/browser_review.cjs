@@ -13,8 +13,10 @@ const {setTimeout: sleep} = require('node:timers/promises');
 const build = path.resolve(process.argv[2]), chromePath = process.argv[3];
 const home = process.env.HOME;
 assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
-const sessionName = '__Host-batlokoa_session', csrfName = '__Host-batlokoa_csrf';
-const persistent = process.argv[4] === '--persistent-gateway';
+const payroll = process.argv[4] === '--payroll-gateway';
+const sessionName = payroll ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
+const csrfName = payroll ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
+const persistent = process.argv[4] === '--persistent-gateway' || payroll;
 assert(process.argv.length === (persistent ? 5 : 4));
 // Only synthetic opaque credentials, passed on stdin rather than the command
 // line or disk. The Python test verifies their real database lifecycle.
@@ -337,11 +339,52 @@ async function main() {
       if (url.pathname.startsWith('/api/')) {
         const call=[request.method,url.pathname];
         apiCalls.push(call);
-        if (!['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'].includes(call.join(' ')))
+        const allowed = payroll ? ['POST /api/v1/staff/clients/registration-payroll-capability',
+          'POST /api/v1/staff/clients/registration-payroll-check','POST /api/v1/staff/clients/registration-budget',
+          'POST /api/v1/staff/logout'] : ['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'];
+        if (!allowed.includes(call.join(' ')))
           unexpected.push('Unexpected API: '+call.join(' '));
       } else staticCalls.push(url.pathname);
     }
   });
+
+  if (payroll) {
+    const route='/__payroll_review__/';
+    await navigation(pageSocket,route);
+    await waitLabel(pageSocket,'Synthetic payroll review unavailable');
+    assert.equal(apiCalls.length,0);
+    await cookie(pageSocket,sessionName,supplied.foreign,true);
+    await cookie(pageSocket,csrfName,supplied.foreignProof,false);
+    await navigation(pageSocket,route);
+    await waitLabel(pageSocket,'Synthetic payroll review unavailable');
+    assert.equal(apiCalls.length,1);
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
+    await navigation(pageSocket,route);
+    await waitLabel(pageSocket,'Verified synthetic payroll M2999.90 and estimate M499.95');
+    const visible=await evaluate(pageSocket,'document.cookie');
+    assert(!visible.includes(sessionName) && !visible.includes(credential) && visible.includes(csrfName+'='));
+    await clickLabel(pageSocket,'Sign out synthetic staff');
+    await waitLabel(pageSocket,'Synthetic staff signed out');
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
+    await navigation(pageSocket,route);
+    await waitLabel(pageSocket,'Synthetic payroll review unavailable');
+    await noLabels(pageSocket,['M2999.90','M499.95']);
+    assert.deepEqual(apiCalls,[
+      ['POST','/api/v1/staff/clients/registration-payroll-capability'],
+      ['POST','/api/v1/staff/clients/registration-payroll-capability'],
+      ['POST','/api/v1/staff/clients/registration-payroll-check'],
+      ['POST','/api/v1/staff/clients/registration-budget'],
+      ['POST','/api/v1/staff/logout'],
+      ['POST','/api/v1/staff/clients/registration-payroll-capability'],
+    ]);
+    assert(staticCalls.includes('/__payroll_review__/main.dart.js'));
+    assert.deepEqual(crossOrigin,[]);
+    assert.deepEqual(unexpected,[]);
+    console.log('Compiled Flutter payroll browser: exact HTTPS origin, synthetic UTF-8 multipart, scope-sealed estimate, wrong tenant denial and persistent logout/replay passed');
+    return;
+  }
 
   await navigation(pageSocket,'/');
   await waitLabel(pageSocket,'Employee sign in');

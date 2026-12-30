@@ -48,6 +48,7 @@ if test "$#" -eq 6; then
   "$python" -B -m pytest -q -rA \
     test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
     test_persistent_review.py::test_existing_linked_grant_callback_restart_and_isolation \
+    test_persistent_review.py::test_synthetic_payroll_browser_transport_and_staff_session_isolation \
     --junitxml="$cluster/results.xml"
 else
   "$python" -B -m pytest -q -rA \
@@ -62,13 +63,15 @@ from xml.etree import ElementTree as ET
 import sys
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
 if sys.argv[2] == "6":
-    assert len(cases) == 2 and {case.get("name") for case in cases} == {
+    assert len(cases) == 3 and {case.get("name") for case in cases} == {
         "test_customer_callback_restart_tenant_denial_and_revocation",
-        "test_existing_linked_grant_callback_restart_and_isolation"}, "Incomplete browser/persistence cases"
+        "test_existing_linked_grant_callback_restart_and_isolation",
+        "test_synthetic_payroll_browser_transport_and_staff_session_isolation"}, "Incomplete browser/persistence cases"
 else:
-    assert len(cases) >= 30
+    assert len(cases) >= 31
     assert {"test_existing_linked_grant_callback_restart_and_isolation",
-            "test_linked_grant_concurrent_callbacks_share_authenticated_slot"} <= {
+            "test_linked_grant_concurrent_callbacks_share_authenticated_slot",
+            "test_synthetic_payroll_browser_transport_and_staff_session_isolation"} <= {
                 case.get("name") for case in cases}, "Incomplete linked-grant regression cases"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")

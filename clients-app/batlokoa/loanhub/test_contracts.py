@@ -46,7 +46,10 @@ class Contracts(unittest.TestCase):
         image = source("loanhub/package_review.sh")
         build = source("loanhub/compile_web.sh")
         self.assertNotIn("lib/main.dart", build)
-        self.assertEqual(build.count("--no-web-resources-cdn"), 2)
+        normal, review = build.split('if test "${2:-}" = --review-picker;', 1)
+        self.assertEqual(normal.count("--no-web-resources-cdn"), 2)
+        self.assertEqual(review.count("--no-web-resources-cdn"), 1)
+        self.assertIn("--target test/payroll_bridge_browser.dart", review)
         self.assertIn("python3 -B -m loanhub.stage", package)
         self.assertIn('sh loanhub/compile_web.sh "$work"', package)
         self.assertIn("flutter pub get --offline", build)
@@ -237,6 +240,24 @@ class Contracts(unittest.TestCase):
         self.assertIn("await choosePayrollDocument(PayrollDocumentKind.identity)", fixture)
         self.assertNotIn("http.", fixture)
         self.assertNotIn("payroll_picker_browser", source("lib/company_web.dart"))
+
+    def test_compiled_payroll_transport_is_review_only(self):
+        build = source("loanhub/compile_web.sh")
+        package = source("loanhub/package_review.sh")
+        browser = source("loanhub/browser_review.cjs")
+        persistence = source("loanhub/persistent_review_test.py")
+        fixture = source("loanhub/payroll_bridge_browser.dart")
+        self.assertIn("--output build/payroll-review", build)
+        self.assertNotIn("payroll-review", package)
+        self.assertNotIn("payroll_bridge_browser", source("lib/company_web.dart"))
+        self.assertIn("PayrollReviewAccess.discoverSynthetic(gateway, branch)", fixture)
+        self.assertIn("createStaffGateway()", fixture)
+        self.assertIn("SYNTHETIC BROWSER ID", fixture)
+        self.assertIn("--payroll-gateway", browser)
+        self.assertIn("PayrollReviewService(company=company", persistence)
+        self.assertIn("PostgresStaffSessionStore(connect", persistence)
+        self.assertIn("test_synthetic_payroll_browser_transport_and_staff_session_isolation",
+                      source("loanhub/run_persistence_review.sh"))
 
     def test_review_stack_is_private(self):
         spec = yaml.safe_load(source("loanhub/compose.review.yaml"))
