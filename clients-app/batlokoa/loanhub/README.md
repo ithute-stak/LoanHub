@@ -29,3 +29,14 @@ Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/s
 Run `python -B -m unittest discover -s loanhub -p 'test_*.py'` with FastAPI, Pydantic 2 and the packages listed above. These synthetic tests verify the request and response contract with an in-memory upstream. They do not certify credentials, actual payroll, registration approval or deployment readiness.
 
 The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. Flutter compilation and the widget test still require an SDK-equipped runner.
+
+## Integrated compile evidence
+
+See [READINESS.md](READINESS.md) for the blocking gates and actual test evidence. The
+branch-only Batlokoa integrated Flutter review workflow shares
+`loanhub/compile_web.sh` with the offline packaging script. It prepares dependencies
+in a manifest-staged disposable directory, then runs analyzer, widget tests and both
+portal builds in an isolated network namespace. The compiled assets are verified
+without activating or publishing anything. Flutter 3.50.4 is pinned to the version
+used by the original source CI; a green original-repository run is not proof that
+the integration overlay compiles.

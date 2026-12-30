@@ -1,0 +1,76 @@
+name: Batlokoa integrated Flutter review
+# Only this draft's branch, not main or imported upstream workflows.
+on:
+  push:
+    branches: [feat/batlokoa-client-app]
+    paths:
+      - 'clients-app/batlokoa/**'
+      - '.github/workflows/batlokoa-client-review.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlokoa-client-review
+  cancel-in-progress: true
+
+jobs:
+  flutter-review:
+    if: github.ref == 'refs/heads/feat/batlokoa-client-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clients-app/batlokoa
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: false
+      - name: Verify toolchain and prepare disposable source and caches
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version --machine | python3 -c 'import json,sys; assert json.load(sys.stdin)["frameworkVersion"] == "3.50.4"'
+          flutter config --no-analytics
+          flutter precache --web --linux
+          work="$(mktemp -d --tmpdir="$RUNNER_TEMP" batlokoa-review.XXXXXXXX)"
+          python3 -B -m loanhub.stage "$work"
+          (cd "$work" && flutter pub get)
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+      - name: Analyze, widget-test and compile both portals without network access
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          # The isolated network namespace contains only its own loopback.
+          # It is used after SDK/package acquisition, not for deployment.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env PATH="$2" HOME="$3" PUB_CACHE="$4" CI=true FLUTTER_SUPPRESS_ANALYTICS=true sh "$5" "$6"
+          ' _ "$(id -un)" "$PATH" "$HOME" "${PUB_CACHE:-$HOME/.pub-cache}" "$PWD/loanhub/compile_web.sh" "$REVIEW_WORK"
+      - name: Validate compiled portal assets and independent base paths
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          python3 -B -m loanhub.web_build "$REVIEW_WORK/build"
+          python3 -B loanhub/verify_import.py
+      - name: Remove temporary review outputs
+        if: always()
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          if [[ "$REVIEW_WORK" == "$RUNNER_TEMP"/batlokoa-review.* ]]; then
+            rm -rf -- "$REVIEW_WORK"
+          fi

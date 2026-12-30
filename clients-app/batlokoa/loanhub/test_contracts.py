@@ -42,16 +42,21 @@ class Contracts(unittest.TestCase):
         self.assertIn('get("/api/v1/auth/login"', source("backend/app/auth_routes.py"))
 
     def test_no_demo_entry(self):
-        build = source("loanhub/build.sh")
+        package = source("loanhub/build.sh")
+        build = source("loanhub/compile_web.sh")
         self.assertNotIn("lib/main.dart", build)
         self.assertEqual(build.count("--no-web-resources-cdn"), 2)
-        self.assertIn("python3 -B -m loanhub.stage", build)
+        self.assertIn("python3 -B -m loanhub.stage", package)
+        self.assertIn('sh loanhub/compile_web.sh "$work"', package)
+        self.assertIn("flutter pub get --offline", build)
+        self.assertIn("flutter analyze --no-pub --no-fatal-infos", build)
+        self.assertIn("flutter test --no-pub", build)
         for target in ("company_web", "borrower_web"):
             self.assertIn("--target lib/" + target + ".dart", build)
             self.assertIn("void main()", source("lib/" + target + ".dart"))
         self.assertIn("cp borrower-index.html web/index.html", build)
-        self.assertLess(build.index("--output build/borrower"), build.index("-m loanhub.web_build"))
-        self.assertLess(build.index("-m loanhub.web_build"), build.index("docker build"))
+        self.assertLess(package.index("sh loanhub/compile_web.sh"), package.index("-m loanhub.web_build"))
+        self.assertLess(package.index("-m loanhub.web_build"), package.index("docker build"))
         route = source("loanhub/Caddyfile.example")
         self.assertIn("handle_path /borrower/*", route)
         self.assertIn("@api path /api/* /healthz", route)
@@ -65,7 +70,7 @@ class Contracts(unittest.TestCase):
         step = upstream.split("name: Compile production attendance web", 1)[1].split("- name:", 1)[0]
         released = set(re.findall(r"--dart-define=([A-Z_]+)=true", step))
         self.assertEqual(len(released), 6)
-        build = source("loanhub/build.sh")
+        build = source("loanhub/compile_web.sh")
         company = build.split("flutter build web", 2)[1]
         borrower = build.split("flutter build web", 2)[2]
         self.assertEqual(set(re.findall(r"--dart-define=([A-Z_]+)=true", company)),
