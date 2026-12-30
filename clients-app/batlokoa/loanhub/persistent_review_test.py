@@ -125,6 +125,7 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
             access_log=False, proxy_headers=False, log_level="warning")
         service = uvicorn.Server(config)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             listener.bind(("127.0.0.1", 443))
             serving = asyncio.create_task(service.serve(sockets=[listener]))
             process = None
@@ -587,7 +588,7 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         assert base64.urlsafe_b64encode(hashlib.sha256(fields["code_verifier"][0].encode()).digest()
             ).rstrip(b"=").decode() == challenge
         now = int(time.time())
-        claims = dict(iss=issuer, aud=AUDIENCE, sub=str(presented_subject), sid=str(sid), iat=now, nbf=now, exp=now+600)
+        claims = dict(iss=issuer, aud=AUDIENCE, sub=str(presented_subject), sid=str(sid), iat=now, nbf=now, exp=now+1200)
         return httpx.Response(200, json=dict(token_type="Bearer",
             access_token=jwt.encode(dict(claims, token_use="access"), oidc, algorithm="RS256"),
             id_token=jwt.encode(dict(claims, sid=str(uuid4()) if invalid_sid else str(sid), nonce=nonce,
@@ -608,7 +609,7 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
             upstream_writes.append(remote_token)
             return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
                 subject=str(subject), sid=str(uuid4()) if bad_result else str(sid),
-                token=remote_token, expires_in=240))
+                token=remote_token, expires_in=900))
         assert request.method == "GET" and "x-identity" not in request.headers and "x-portal-key" not in request.headers
         if not remote_token or request.headers.get("authorization") != "Bearer " + remote_token:
             return httpx.Response(403)
@@ -618,8 +619,9 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         if revoke_during_read:
             remote_token = ""
         return httpx.Response(200, json=dict(company_id=str(company), borrower_id=str(borrower),
-            product=None, applications=[], loans=[dict(reference="SYNTHETIC-LINKED-GRANT", balance_minor=12001,
-                status="active", schedule=[])]))
+            product=None, applications=[], loans=[dict(reference="SYNTHETIC-PORTFOLIO-REVIEW", balance_minor=12001,
+                status="active", schedule=[dict(number=1, due="2027-01-23", due_minor=12001,
+                                                 paid_minor=0, status="pending")])]))
 
     def vault():
         return PersistentBorrowerVault(lambda: psycopg.connect(URL), company=company, issuer=issuer,
@@ -690,7 +692,10 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     async with browser(app, cookies=first) as client:
         result = await client.get(PORTAL)
         assert result.status_code == 200 and result.json()["loans"][0]["balance_minor"] == 12001
-        assert 0 < result.json()["expires_in"] <= 240
+        # Actual LoanHub opaque grants may last 900 seconds while the
+        # compiled UI rejects a display lease longer than 300 seconds.
+        assert 0 < result.json()["expires_in"] <= 300
+        assert vault()(session).expires_at > datetime.now(timezone.utc)+timedelta(seconds=300)
         assert remote_token not in result.text
         revoke_during_read = True
         assert (await client.get(PORTAL)).status_code == 403
@@ -733,6 +738,26 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     async with browser(app, cookies=latest) as replay:
         assert (await replay.get(PORTAL)).status_code == 401
     assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_links') == 2
+
+    if os.environ.get("REVIEW_BROWSER_BUILD"):
+        # Exercise the actual compiled UI against a fresh OIDC callback-issued
+        # *opaque* grant; do not manually inject a local JWT proof.
+        sid = uuid4()
+        candidate = await callback(worker(pool_b))
+        credential = candidate[auth_routes.SESSION_COOKIE]
+        proof = candidate["__Host-batlokoa_csrf"]
+        sessions = PostgresSessionStore(pool_b, schema=schema)
+        active = await sessions.resolve(credential)
+        assert active is not None and vault()(active).token.startswith("bp1_")
+        stamp = int(time.time())
+        foreign_grant = await sessions.issue(tenant_id=foreign, claims=CentralAccessClaims(
+            iss=issuer, aud=AUDIENCE, sub=str(foreign_subject), sid=str(uuid4()),
+            iat=stamp, exp=stamp+600, token_use="access"))
+        await review_compiled_browser(worker(await make_pool()), credential=credential, proof=proof,
+            foreign=foreign_grant.session_token, foreign_proof=foreign_grant.csrf_token)
+        assert await sessions.resolve(credential) is None and vault()(active) is None
+        assert await sessions.resolve(foreign_grant.session_token) is not None
+        print("Persistent compiled browser: existing-linked opaque callback grant, capped display lease, tenant denial and durable logout/replay passed")
 
 
 @pytest.mark.asyncio

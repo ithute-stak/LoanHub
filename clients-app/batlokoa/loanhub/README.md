@@ -244,3 +244,14 @@ committed exchange. Operator review must cover this failure mode,
 least-privilege secrets, lifecycle/retention, operational issuer settings
 and authorization before any activation. Registration, activation,
 agreement delivery/signing and financial write routes remain disabled.
+
+The opaque grant may last up to 900 seconds. The private portfolio response
+now caps the browser display lease independently at 300 seconds, consistent
+with the reviewed Flutter lease validator; the actual encrypted credential
+and its verified deadline are not rewritten. The integrated borrower home
+offers only linked sign-in and branch assistance, not the disabled
+activation option. The original upstream activation component remains
+preserved and its direct tests still run. The compiled browser gate now
+also exercises a separate callback-issued opaque grant against the real
+persistent ASGI gateway and disposable database, in addition to the
+existing local-JWT credential path.

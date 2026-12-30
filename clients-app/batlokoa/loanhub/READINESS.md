@@ -57,3 +57,16 @@ passed both jobs, 206 Flutter tests, 28 PostgreSQL cases, six payroll
 compatibility cases, compiled browser picker and private routing/rollback.
 [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52772146920)
 also passed that head. The linked-grant change needs its own fresh review.
+
+The [existing-linked grant review CI](https://github.com/ithute-stak/LoanHub/actions/runs/52776743558)
+at `97356364ffdb9ce53d89c554725b991d429f237e` passed both jobs: 206
+Flutter tests, 146 informational analyzer findings (no warnings/errors),
+five actual-source existing-link contract cases, six payroll cases and
+30 PostgreSQL cases without skips. The two new persistent tests verified
+real callback/restart, denial/reuse/renewal, remote and local revocation,
+and concurrent issuance. The compiled UI gate at that head still used
+the local-JWT proof path. A follow-up caps the display lease at 300 seconds
+even for a longer opaque credential, hides the unavailable activation
+entry point from the integrated borrower home and runs the same real
+compiled-browser assertions against an actual synthetic opaque callback
+grant. Fresh exact-head CI required for those changes.

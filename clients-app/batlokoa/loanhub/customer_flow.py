@@ -253,6 +253,16 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("TEST-1", response.text)
         self.assertEqual(self.paths, [])
 
+    async def test_longer_grant_still_caps_browser_display_lease(self):
+        await self.login()
+        self.credential_expiry = datetime.now(timezone.utc) + timedelta(seconds=540)
+        self.store.active = replace(self.store.active, expires_at=datetime.now(timezone.utc)+timedelta(seconds=600))
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["expires_in"], 300)
+        self.assertEqual(response.json()["loans"][0]["balance_minor"], 10001)
+        self.assertGreater(self.credential_expiry, datetime.now(timezone.utc) + timedelta(seconds=300))
+
     async def test_credential_without_authenticated_deadline_is_denied(self):
         await self.login()
         for invalid in (self.token, SessionCredential(self.token, datetime.now())):

@@ -353,7 +353,7 @@ async function main() {
   // content or the previously unseen synthetic loan.
   await navigation(pageSocket,'/borrower/');
   await waitLabel(pageSocket,'Sign in to Batlokoa');
-  await noLabels(pageSocket,['Employee sign in',reference]);
+  await noLabels(pageSocket,['Employee sign in','Activate my account',reference]);
   assert(staticCalls.includes('/borrower/main.dart.js'));
   await cookie(pageSocket,sessionName,persistent ? supplied.foreign : 'unlinked-synthetic-session',true);
   if (persistent) await cookie(pageSocket,csrfName,supplied.foreignProof,false);
@@ -376,7 +376,7 @@ async function main() {
   // and CSRF in persistent mode (fixture enforces them in standalone mode).
   await clickLabel(pageSocket,'Sign out');
   await waitLabel(pageSocket,'Sign in to Batlokoa');
-  await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
+  await noLabels(pageSocket,[reference,'M 120.01 outstanding','Activate my account']);
   assert(revoked && apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/auth/logout').length===1);
   await navigation(pageSocket,'/borrower/');
   await waitLabel(pageSocket,'Sign in to Batlokoa');

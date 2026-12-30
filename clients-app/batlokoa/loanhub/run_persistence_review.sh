@@ -45,7 +45,9 @@ cd "$work/gateway"
 # No preconfigured external schema or provisioned service. All migrations are
 # executed inside the self-created cluster; no TCP listener is opened.
 if test "$#" -eq 6; then
-  "$python" -B -m pytest -q -rA test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
+  "$python" -B -m pytest -q -rA \
+    test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
+    test_persistent_review.py::test_existing_linked_grant_callback_restart_and_isolation \
     --junitxml="$cluster/results.xml"
 else
   "$python" -B -m pytest -q -rA \
@@ -60,7 +62,9 @@ from xml.etree import ElementTree as ET
 import sys
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
 if sys.argv[2] == "6":
-    assert len(cases) == 1 and cases[0].get("name") == "test_customer_callback_restart_tenant_denial_and_revocation", "Incomplete browser/persistence case"
+    assert len(cases) == 2 and {case.get("name") for case in cases} == {
+        "test_customer_callback_restart_tenant_denial_and_revocation",
+        "test_existing_linked_grant_callback_restart_and_isolation"}, "Incomplete browser/persistence cases"
 else:
     assert len(cases) >= 30
     assert {"test_existing_linked_grant_callback_restart_and_isolation",

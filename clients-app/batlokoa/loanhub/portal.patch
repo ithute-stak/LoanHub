@@ -26,11 +26,15 @@
   const items=[details(r),details(review)];
 --- a/backend/app/auth_routes.py
 +++ b/backend/app/auth_routes.py
-@@ -108,11 +108,16 @@
+@@ -106,13 +106,18 @@
+             response = HTMLResponse(
+                 '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
                  '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
-                 '<p>Use your verified phone number. For first-time access, enter the latest code '
-                 'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
+-                '<p>Use your verified phone number. For first-time access, enter the latest code '
+-                'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
 -                '<a href="/">Return to Batlokoa</a></main></html>',
++                '<p>Use your verified phone number and existing linked account. '
++                'If you need to link an account or the problem continues, contact your branch.</p>'
 +                '<a href="/borrower/">Return to borrower sign-in</a></main></html>',
                  status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
                                            "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
@@ -231,7 +235,7 @@
          public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
          if agreement:
              if data.agreement.id != item.id:
-@@ -214,14 +285,24 @@
+@@ -214,14 +285,28 @@
              if config.signing is not True:
                  public["agreement"]["can_sign"] = False
          if not write:
@@ -252,13 +256,17 @@
 +                expiry = min(expiry, credential.expires_at)
 +            lifetime = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
 +                        if expiry is not None else 60)
-+            if credential is not None and lifetime < 1:
-+                return reply(403, {"code": "FORBIDDEN"})
++            if credential is not None:
++                # The opaque LoanHub grant can last up to 15 minutes, but
++                # the private Flutter view only accepts a five-minute lease.
++                lifetime = min(lifetime, 300)
++                if lifetime < 1:
++                    return reply(403, {"code": "FORBIDDEN"})
 +            public["expires_in"] = lifetime
              public["csrf"] = csrf
          return reply(200, public)
      except Exception:
-@@ -229,7 +310,8 @@
+@@ -229,7 +314,8 @@
  
  
  def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
@@ -268,7 +276,7 @@
      """Install at startup with an existing OIDC session store and borrower token vault."""
      from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
      from .loanhub_identity_verifier import LoanHubIdentityVerifier
-@@ -249,6 +331,33 @@
+@@ -249,6 +335,33 @@
  
      verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
                                        resolve_remote_borrower_context=account_context)
