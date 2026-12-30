@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
+import * as validation from "../lib/registration-validation.ts";
 import { registrationFileError } from "../lib/registration-documents.ts";
 
 const pdf = () => new File(["%PDF-1.7\n%%EOF"], "sample.pdf", {type:"application/pdf"});
@@ -132,6 +133,24 @@ test("manual payroll corrections survive replacement and need fresh verification
   assert.equal(w.info,undefined);
 });
 
+test("existing borrower employee correction survives a payslip change but requires fresh CDAS proof",async()=>{
+  const edit=page.split("value={governmentEmployeeNumber} onChange={event => {")[1].split("}} />")[0];
+  for (const action of ["remove","replace"]) {
+    const w=payrollDraft();
+    w.fromPayslip.current.income=false;
+    runInNewContext(stripTypeScriptTypes(edit),{...w,event:{target:{value:"0000987"}}});
+    assert.equal(w.verified,null);
+    assert.equal(w.clientForm.cdas_employee_number,"0000987");
+    w.verifyPayroll("0000987");
+    if (action==="replace") await w.selectAttachment("payslip",jpg(),"Payslip");
+    else w.changeAttachment("payslip");
+    assert.equal(w.clientForm.cdas_employee_number,"0000987");
+    assert.equal(w.verified,null);
+    assert.equal(w.clientForm.consent_to_credit_checks,false);
+    assert.equal(w.clientForm.consent_to_share_profile,false);
+  }
+});
+
 test("manual income and copied employee number have independent sources",()=>{
   const w=payrollDraft();
   w.editMonthlyIncome(6000);
@@ -197,11 +216,16 @@ test("Step 6 keeps the estimate across navigation but rejects stale and late res
   const state={scopeKey:"staff",scanGeneration:1,payRevision:1,debtRevision:1,clientForm:{branch_id:"A",monthly_income:6000,
     employment_status:"employed",employment_type:"government"},existingBorrowerFound:false,externalDebtMonthlyCommitment:400,
     externalDebtBalanceTotal:4000,loanHubOutstandingTotal:0,hasLoanHubPayments:false,missingInstalments:false,payslipRequired:true,
-    cdasVerificationBlocked:false,cdasVerification:{expiresAt:123},existingLoanCheck:{checked_at:"now"},budgetReview:null,
+    cdasVerificationBlocked:false,cdasVerification:{expiresAt:123,proof:"synthetic-proof-a",income:{signature:"synthetic-income-a"}},existingLoanCheck:{checked_at:"now"},budgetReview:null,
     useMemo:(fn,deps)=>{if(!prev || deps.some((v,i)=>v!==prev[i])) memo=fn();prev=deps;return memo;}};
   for(const changed of [{scopeKey:"other"},{scanGeneration:2},{payRevision:2},{debtRevision:2},
     {clientForm:{...state.clientForm,monthly_income:4200}},{clientForm:{...state.clientForm,branch_id:"B"}},
     {externalDebtMonthlyCommitment:800},{loanHubOutstandingTotal:200},{cdasVerificationBlocked:true},
+    // A new match within the same second can have the same expiry. Replaced
+    // evidence, changed totals or a missing signed income must discard the old estimate.
+    {cdasVerification:{...state.cdasVerification,proof:"synthetic-proof-b"}},
+    {cdasVerification:{...state.cdasVerification,income:{signature:"synthetic-income-b"}}},
+    {cdasVerification:{...state.cdasVerification,income:null}},
     {cdasVerification:{}},{existingLoanCheck:{checked_at:"later"}}]){
     const context=render(state).budgetContext;
     const inputs={net:"",living:"800.50",debt:"0",dependants:"2",loanhub:"",payroll_debt:"0"};
@@ -266,4 +290,160 @@ test("editing a restored budget removes the prior estimate and recalculates with
   assert.equal(request.living,"625.50");
   assert.equal(request.payroll,matched);
   assert.equal("payroll" in state.draft.inputs,false);
+});
+
+const validateBudget=runInNewContext(stripTypeScriptTypes(incomeSource.slice(
+  incomeSource.indexOf("function budgetErrors("),incomeSource.indexOf("function reviewSummary(")))+"\nbudgetErrors");
+
+test("invalid amounts and dependant counts identify the field before sending an estimate",()=>{
+  for (const [key,value] of [["living","-1"],["debt","0.001"],["dependants","1.5"],["dependants","1000"],
+    ["dependants","-1"],["loanhub","0"],["payroll_debt","1e2"],["living","1000000000000"],["net","0"],["net",""]]) {
+    const args=[{...amounts,[key]:value},false,null,600,true,false];
+    assert.ok(validateBudget(...args)[key],key);
+    assert.equal(requestBudget(...args),null);
+  }
+  assert.ok(requestBudget({...amounts,dependants:"999",living:"999999999999.99"},false,null,600,true,false));
+  assert.equal(requestBudget(amounts,true,{...matched,net:"0"},600,true,false),null);
+  assert.equal(requestBudget(amounts,true,matched,NaN,true,false),null);
+});
+
+test("simulated payroll compares payments in cents and distinguishes the two limits",()=>{
+  const tiny={...amounts,net:"-20",debt:"0.10",loanhub:"-1",payroll_debt:"0.30"};
+  const slip={...matched,gross:"4000.30",deductions:"0.30"};
+  assert.ok(requestBudget(tiny,true,slip,0.20,false,false));
+  const excess={...tiny,payroll_debt:"0.31"};
+  assert.match(validateBudget(excess,true,slip,0.21,false,false).payroll_debt,/payslip deductions/);
+  assert.match(validateBudget(excess,true,matched,0.20,false,false).payroll_debt,/listed monthly/);
+  assert.equal(requestBudget(excess,true,matched,0.20,false,false),null);
+  assert.ok(requestBudget({...excess,net:"4000"},false,slip,0.21,false,false));
+});
+
+test("a malformed tracked instalment cannot silently count as zero in an estimate", () => {
+  const tracker = readFileSync(new URL("../components/clients/external-debt-registration-fields.tsx",import.meta.url),"utf8");
+  const code = tracker.slice(tracker.indexOf("const ACTIVE_STATUSES"),tracker.indexOf("function setDebtField"));
+  const total = runInNewContext(stripTypeScriptTypes(code.replaceAll("export function","function")) +
+    "\nmonthlyExternalDebtCommitment",validation);
+  const row = {status:"active",current_balance:300,installment_amount:120.01};
+  const inputs = {...amounts,debt:"0",payroll_debt:"0"};
+  for (const invalid of [{installment_amount:120.001},{installment_amount:1e13},{current_balance:-1}]) {
+    const debts = [row,{...row,...invalid}];
+    const issue = validation.registrationTrackerError(debts);
+    assert.match(issue,/Existing loan 2/);
+    for (const government of [true,false]) {
+      const args = [inputs,government,government ? matched : null,total(debts),false,false];
+      const errors = validateBudget(...args,issue);
+      assert.equal(errors.tracked,issue);
+      assert.equal(requestBudget(...args,errors),null);
+    }
+  }
+  const valid = [row,{...row,status:"settled",current_balance:0},{...row,installment_amount:0.02}];
+  assert.equal(validation.registrationTrackerError(valid),undefined);
+  assert.equal(requestBudget(inputs,false,null,total(valid),false,false).tracked,"120.03");
+  assert.match(page,/trackerError=\{existingBorrowerFound \? undefined : registrationTrackerError\(clientForm.external_debts\)\}/);
+});
+
+test("an open loan with a missing balance cannot disappear from an estimate", () => {
+  const tracker = readFileSync(new URL("../components/clients/external-debt-registration-fields.tsx", import.meta.url),"utf8");
+  const code = tracker.slice(tracker.indexOf("const ACTIVE_STATUSES"),tracker.indexOf("function setDebtField"));
+  const total = runInNewContext(stripTypeScriptTypes(code.replaceAll("export function","function")) +
+    "\nmonthlyExternalDebtCommitment",{...validation});
+  const inputs = {...amounts,debt:"0",payroll_debt:"0"};
+  const valid = {status:"active",current_balance:300,installment_amount:120.01};
+  for (const status of ["active","defaulted","restructured","unknown",undefined]) {
+    const debts = [valid,{status,current_balance:0,installment_amount:75.25}];
+    const issue = validation.registrationTrackerError(debts);
+    assert.match(issue,/Existing loan 2.*positive balance/);
+    for (const government of [true,false]) {
+      const args = [inputs,government,government ? matched : null,total(debts),false,false];
+      const errors = validateBudget(...args,issue);
+      assert.equal(errors.tracked,issue);
+      assert.equal(requestBudget(...args,errors),null);
+    }
+  }
+  // Corrected open balances and closed loans remain eligible. A positive
+  // balance with missing instalments still uses the additional-payment field.
+  const corrected = [valid,{...valid,current_balance:100,installment_amount:75.25}];
+  assert.equal(validation.registrationTrackerError(corrected),undefined);
+  assert.equal(requestBudget(inputs,false,null,total(corrected),false,false).tracked,"195.26");
+  for (const status of ["settled","written_off"]) {
+    const closed = [valid,{status,current_balance:0,installment_amount:75.25}];
+    assert.equal(validation.registrationTrackerError(closed),undefined);
+    assert.equal(requestBudget(inputs,false,null,total(closed),false,false).tracked,"120.01");
+  }
+  assert.equal(validation.registrationTrackerError([{...valid,installment_amount:0}]),undefined);
+  assert.equal(requestBudget({...inputs,debt:"75.25"},false,null,0,false,true).debt,"75.25");
+});
+
+// Execute the actual preview handler with a controlled clock and no network.
+// A delayed browser timeout must not let a stale match produce an estimate.
+function budgetPreview(government = true) {
+  let now = 999;
+  let calls = 0;
+  let resolve;
+  const state = {
+    government, payrollExpiresAt: 1000, Date: {now: () => now}, AbortController,
+    inputs: amounts, requestBody: requestBudget(amounts, government, matched, 0, true, false),
+    pending: {current: null}, reviewSummary: data => data,
+    setBusy: value => state.busy = value, setError: value => state.error = value,
+    setBudget: (inputs, summary) => state.summary = summary,
+    api: {post: (url, data, config) => {
+      assert.equal(url, "/company-clients/registration-budget");
+      assert.ok(config.signal);
+      calls++;
+      return new Promise(done => { resolve = done; });
+    }},
+    complete: () => resolve({data: {estimate:"500.00"}}),
+    expire: () => { now = 1000; },
+    calls: () => calls,
+  };
+  const code = incomeSource.slice(incomeSource.indexOf("async function preview(scan:"), incomeSource.indexOf("  return <fieldset"));
+  return Object.assign(state, runInNewContext(stripTypeScriptTypes(code) + "\n({preview})", state));
+}
+
+test("an expired or missing CDAS expiry cannot request a new estimate before the browser timer runs", async () => {
+  for (const expiresAt of [1000, undefined]) {
+    const state = budgetPreview();
+    state.payrollExpiresAt = expiresAt;
+    state.summary = {estimate:"200.00"};
+    state.expire();
+    const pending = state.preview(false);
+    // A mistakenly allowed mocked request must finish so the assertion fails
+    // deterministically rather than waiting forever.
+    if (state.calls()) state.complete();
+    await pending;
+    assert.equal(state.calls(), 0);
+    assert.equal(state.summary, undefined);
+    assert.match(state.error, /expired/i);
+  }
+});
+
+test("a matched estimate arriving before expiry is available for review", async () => {
+  const state = budgetPreview();
+  const pending = state.preview(false);
+  assert.equal(state.calls(), 1);
+  state.complete();
+  await pending;
+  assert.equal(state.summary.estimate, "500.00");
+  assert.equal(state.error, "");
+  assert.equal(state.busy, false);
+});
+
+test("an estimate arriving at CDAS expiry is discarded, without restricting manual income", async () => {
+  for (const government of [true, false]) {
+    const state = budgetPreview(government);
+    const pending = state.preview(false);
+    assert.equal(state.calls(), 1);
+    state.expire();
+    state.complete();
+    await pending;
+    if (government) {
+      assert.equal(state.summary, undefined);
+      assert.match(state.error, /expired/i);
+    } else {
+      assert.equal(state.summary.estimate, "500.00");
+      assert.equal(state.error, "");
+    }
+    assert.equal(state.busy, false);
+  }
+  assert.match(page, /payrollExpiresAt=\{cdasVerification\.expiresAt\}/);
 });

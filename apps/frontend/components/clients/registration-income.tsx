@@ -21,17 +21,49 @@ export type Budget = {
 export type BudgetInputs = Record<"net" | "living" | "debt" | "dependants" | "loanhub" | "payroll_debt", string>;
 
 function budgetRequest(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
-                       commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean) {
-  if (government && !matched) return null;
+                       commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean,
+                       errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments)) {
+  if (Object.keys(errors).length || (government && (!matched || !(Number(matched.net) > 0)))) return null;
   const { net, living, debt, dependants, loanhub, payroll_debt } = inputs;
-  if (!living || !debt || !dependants || !payroll_debt || (!government && !net)) return null;
-  if (hasLoanHubPayments && !(Number(loanhub) > 0)) return null;
-  if (missingInstalments && !(Number(debt) > 0)) return null;
   return {
     ...(government ? {payroll: matched} : {net}),
     living, debt, dependants, payroll_debt, tracked: commitment.toFixed(2),
     loanhub: hasLoanHubPayments ? loanhub : "0",
   };
+}
+
+function budgetErrors(inputs: BudgetInputs, government: boolean, matched: MatchedIncome | null | undefined,
+                      commitment: number, hasLoanHubPayments: boolean, missingInstalments: boolean, trackerError?: string) {
+  const errors: Partial<Record<keyof BudgetInputs | "tracked", string>> = {};
+  // The API accepts twelve whole digits and two decimal places. Compare totals in cents.
+  function cents(key: Exclude<keyof BudgetInputs, "dependants">) {
+    const value = inputs[key];
+    if (!value) errors[key] = "Enter an amount.";
+    else if (!/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/.test(value) || Number(value) >= 1e12)
+      errors[key] = "Use a non-negative amount with up to 12 whole digits and 2 decimal places.";
+    return Math.round(Number(value) * 100);
+  }
+
+  if (!government && cents("net") === 0 && !errors.net) errors.net = "Enter positive take-home pay.";
+  cents("living");
+  if (!/^\d+$/.test(inputs.dependants) || Number(inputs.dependants) > 999)
+    errors.dependants = "Enter a whole number from 0 to 999.";
+  const additional = cents("debt");
+  const internal = hasLoanHubPayments ? cents("loanhub") : 0;
+  if (missingInstalments && !errors.debt && !additional) errors.debt = "Include the missing monthly instalments.";
+  if (hasLoanHubPayments && !errors.loanhub && !internal) errors.loanhub = "Enter the monthly payment for open LoanHub loans.";
+  const deducted = cents("payroll_debt");
+  const tracked = Math.round(commitment * 100);
+  if (trackerError) errors.tracked = trackerError;
+  else if (!Number.isSafeInteger(tracked) || tracked < 0 || tracked >= 1e14)
+    errors.tracked = "Check the tracked instalments in the external loan tracker.";
+  if (!errors.payroll_debt) {
+    if (government && matched && deducted > Math.round(Number(matched.deductions) * 100))
+      errors.payroll_debt = "Payroll loan payments exceed total payslip deductions.";
+    else if (!errors.debt && !errors.loanhub && !errors.tracked && deducted > tracked + additional + internal)
+      errors.payroll_debt = "Payroll loan payments exceed all listed monthly loan payments.";
+  }
+  return errors;
 }
 
 // Retain only the calculated amounts and source for the current registration.
@@ -78,13 +110,14 @@ function incomeDiscrepancy(declared: number | null | undefined, matched?: Matche
 
 const emptyInputs: BudgetInputs = { net: "", living: "", debt: "", dependants: "", loanhub: "", payroll_debt: "" };
 
-export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments }: {
+export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, file, government, verified, payrollExpiresAt, checking, commitment, employee, verify, applyGross, matched, incomeWarning, hasLoanHubPayments, missingInstalments, trackerError }: {
   budget?: Budget;
   inputs?: BudgetInputs;
   setBudget: (inputs: BudgetInputs, value?: Budget) => void;
   file?: File;
   government: boolean;
   verified: boolean;
+  payrollExpiresAt?: number;
   checking: boolean;
   commitment: number;
   employee: string;
@@ -93,21 +126,30 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
   incomeWarning?: string | null;
   hasLoanHubPayments: boolean;
   missingInstalments: boolean;
+  trackerError?: string;
   applyGross?: (amount: number) => void;
 }) {
   const pending = useRef<AbortController | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pay, setPay] = useState<Payroll>();
-  const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments);
-  const overlap = Number(inputs.payroll_debt);
-  const total = commitment + Number(inputs.debt) + (hasLoanHubPayments ? Number(inputs.loanhub) : 0);
-  const invalidOverlap = Math.round(overlap * 100) > Math.round(total * 100) || (matched && overlap > Number(matched.deductions));
+  const errors = budgetErrors(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments, trackerError);
+  const requestBody = budgetRequest(inputs, government, matched, commitment, hasLoanHubPayments, missingInstalments, errors);
+  const [visited, setVisited] = useState<Partial<Record<keyof BudgetInputs, boolean>>>({});
 
   useEffect(() => () => pending.current?.abort(), []);
 
   async function preview(scan: boolean) {
-    if (pending.current || (!scan && (!requestBody || invalidOverlap))) return;
+    if (pending.current || (!scan && !requestBody)) return;
+    // A sleeping tab can delay the parent's expiry timer. Check the clock
+    // at both ends of the read-only request, not just on registration review.
+    const payrollCurrent = () => !government || (payrollExpiresAt !== undefined && payrollExpiresAt > Date.now());
+    const expiredMessage = "CDAS confirmation expired. Verify the payslip again.";
+    if (!scan && !payrollCurrent()) {
+      setBudget(inputs);
+      setError(expiredMessage);
+      return;
+    }
     const request = new AbortController();
     pending.current = request;
     setBusy(true);
@@ -122,7 +164,10 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
         if (!request.signal.aborted) setPay(data);
       } else {
         const { data } = await api.post<Budget>("/company-clients/registration-budget", requestBody, config);
-        if (!request.signal.aborted) setBudget(inputs, reviewSummary(data));
+        if (!request.signal.aborted) {
+          if (payrollCurrent()) setBudget(inputs, reviewSummary(data));
+          else setError(expiredMessage);
+        }
       }
     } catch {
       if (!request.signal.aborted) setError(scan
@@ -167,8 +212,8 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
       {Number(matched.net) <= 0 && <p role="alert">No positive take-home pay available.</p>}
     </>}
     {(!government || matched) && <>
-      <p>Tracked external instalments of <strong>M{commitment.toFixed(2)}</strong> are included automatically.
-        Enter only additional payments below. Enter zero where none apply.</p>
+      {errors.tracked ? <p role="alert">{errors.tracked}</p> : <p>Tracked external instalments of <strong>M{commitment.toFixed(2)}</strong> are included automatically.
+        Enter only additional payments below. Enter zero where none apply.</p>}
       {missingInstalments && <p role="alert">Some balances have no monthly payment. Include their instalments under additional loans.</p>}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {([["net", "Take-home pay (M)"], ["living", "Living expenses (M)"], ["dependants", "Dependants"],
@@ -176,13 +221,14 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
           ["payroll_debt", "Of all loan payments, already deducted from pay (M)"]] as const).map(([key, label]) =>
           (key === "net" && government) || (key === "loanhub" && !hasLoanHubPayments) ? null :
             <label key={key}>{label}
-              <Input type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
+              <Input aria-invalid={Boolean((visited[key] || inputs[key]) && errors[key])} type="number" min="0" step={key === "dependants" ? "1" : "0.01"} value={inputs[key]}
+                onBlur={() => setVisited(current => ({...current, [key]: true}))}
                 onChange={event => { setBudget({ ...inputs, [key]: event.target.value }); setError(""); }} />
+              {(visited[key] || inputs[key]) && errors[key] && <span role="status" className="block text-sm text-destructive">{errors[key]}</span>}
             </label>)}
       </div>
       <p className="text-xs text-muted-foreground">Include payroll loans in the loan totals. Only enter the loan portion of payroll deductions in the last field. Exclude tax, pension and insurance.</p>
-      {invalidOverlap && <p role="alert">Payroll loan payments cannot exceed total loan payments or payslip deductions.</p>}
-      <Button type="button" variant="outline" disabled={!requestBody || !!invalidOverlap || checking || Number(matched?.net) <= 0}
+      <Button type="button" variant="outline" disabled={!requestBody || checking}
         onClick={() => void preview(false)}>Estimate monthly capacity</Button>
     </>}
     <div role="status">
@@ -196,7 +242,7 @@ export function RegistrationIncome({ budget, inputs = emptyInputs, setBudget, fi
         <p>Remaining after that instalment M{budget.remaining}</p>
       </div>)}
     </div>
-    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs clear when you leave this step. The estimate stays in this registration for review.</p>
+    <p className="text-xs text-muted-foreground">Indicative only, based on the amounts above and company policy. No CDAS affordability enquiry or loan approval. Inputs and estimates stay in this draft for review. Cancelling registration clears them.</p>
   </fieldset>;
 }
 

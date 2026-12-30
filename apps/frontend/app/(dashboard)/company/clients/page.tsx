@@ -2,7 +2,7 @@
 
 import {
   hasLetters, incomeIssues, needsRegularIncome, pastBirthDate, registrationDebtErrors,
-  registrationPhoneKey, validDocumentNumber, validRegistrationEmail,
+  registrationPhoneKey, registrationTrackerError, validDocumentNumber, validRegistrationEmail,
 } from "@/lib/registration-validation";
 import { forgetSubmission, rememberSubmission } from "@/lib/registration-recovery";
 import { RegistrationRecoveryNotice } from "@/components/clients/registration-recovery-notice";
@@ -420,8 +420,10 @@ export default function CompanyClientsPage() {
       }
       changeAttachment(key, file);
     } finally {
-      documentRequest.current = null;
-      setCheckingDocument(false);
+      if (documentRequest.current === controller) {
+        documentRequest.current = null;
+        setCheckingDocument(false);
+      }
     }
   }
 
@@ -437,12 +439,24 @@ export default function CompanyClientsPage() {
   useEffect(() => {
     const {proof, expiresAt} = cdasVerification;
     if (!proof || !expiresAt) return;
-    const timer = window.setTimeout(() => {
+    function expire() {
       setCdasVerification(current => current.proof === proof
         ? {number: current.number, status: "invalid", message: "CDAS confirmation expired. Verify the payslip again."}
         : current);
-    }, Math.max(0, expiresAt - Date.now()));
-    return () => window.clearTimeout(timer);
+    }
+    // Suspended tabs can defer their timers. Check the deadline again when
+    // staff return so Step 3 and Step 6 cannot keep showing expired evidence.
+    const recheckExpiry = () => {
+      if (expiresAt <= Date.now()) expire();
+    };
+    const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+    window.addEventListener("focus", recheckExpiry);
+    document.addEventListener("visibilitychange", recheckExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", recheckExpiry);
+      document.removeEventListener("visibilitychange", recheckExpiry);
+    };
   }, [cdasVerification]);
 
   function invalidateCdasVerification() {
@@ -501,6 +515,13 @@ export default function CompanyClientsPage() {
     registrationAttempt.current = null;
     setRecovery(null);
     lookupRequest.current?.abort();
+    // A discarded draft must not block the next borrower while an old check settles.
+    contactRequest.current?.abort();
+    contactRequest.current = null;
+    setCheckingContacts(false);
+    documentRequest.current?.abort();
+    documentRequest.current = null;
+    setCheckingDocument(false);
     editingIdentity.current = null;
     setScanGeneration(value => value + 1);
     cdasVerificationSequence.current += 1;
@@ -902,6 +923,7 @@ export default function CompanyClientsPage() {
   const matchedIncome = cdasVerificationBlocked || !payslipRequired ? undefined : cdasVerification.income;
   const incomeWarning = existingBorrowerFound ? null : incomeDiscrepancy(clientForm.monthly_income, matchedIncome);
   // A new context makes late results and reverted edits ineligible for review.
+  // A refreshed CDAS response can have the same expiry but different evidence.
   const budgetContext = useMemo(() => ({
     scopeKey, scanGeneration, payRevision, debtRevision, branch: clientForm.branch_id, income: clientForm.monthly_income,
     status: clientForm.employment_status, sector: clientForm.employment_type, existingBorrowerFound,
@@ -912,7 +934,7 @@ export default function CompanyClientsPage() {
     clientForm.employment_status, clientForm.employment_type, existingBorrowerFound,
     externalDebtMonthlyCommitment, externalDebtBalanceTotal, loanHubOutstandingTotal,
     hasLoanHubPayments, missingInstalments, payslipRequired, cdasVerificationBlocked,
-    cdasVerification.expiresAt, existingLoanCheck?.checked_at]);
+    cdasVerification, existingLoanCheck?.checked_at]);
   // Keep amounts in this draft only. A field edit replaces the estimate until recalculated.
   const activeBudget = budgetReview?.context === budgetContext ? budgetReview : undefined;
   const reviewedBudget = activeBudget?.summary;
@@ -1046,7 +1068,8 @@ export default function CompanyClientsPage() {
 
     if (step === 2 && payslipRequired && !registrationFiles.payslip) {
       report("documents", "Attach the government employee’s payslip.");
-    } else if (step === 2 && payslipRequired && cdasVerificationBlocked) {
+    } else if (step === 2 && payslipRequired && (cdasVerificationBlocked ||
+        !cdasVerification.expiresAt || cdasVerification.expiresAt <= Date.now())) {
       report("documents", "Check the employee number, names and date of birth with CDAS in Step 3 before continuing.");
     }
     if (step === 3 && !existingBorrowerFound) {
@@ -1092,6 +1115,16 @@ export default function CompanyClientsPage() {
     }
 
     return errors;
+  }
+
+  // Browser timers can be delayed while a tab sleeps or a preflight is pending.
+  function recheckPayroll() {
+    const errors = validateClientStep(2);
+    if (!errors.length) return true;
+    if (clientStep === LAST_CLIENT_STEP) leaveReview();
+    setClientStep(2);
+    setClientStepErrors(errors);
+    return false;
   }
 
   function leaveReview() {
@@ -1160,11 +1193,14 @@ export default function CompanyClientsPage() {
         if (!controller.signal.aborted) setClientStepErrors([{message: "Duplicate check unavailable. Try Continue again."}]);
         return;
       } finally {
-        contactRequest.current = null;
-        setCheckingContacts(false);
+        if (contactRequest.current === controller) {
+          contactRequest.current = null;
+          setCheckingContacts(false);
+        }
       }
     }
 
+    if (target === LAST_CLIENT_STEP && payslipRequired && !recheckPayroll()) return;
     if (returning) setEditingReview(false);
     setClientStepErrors([]);
     setClientStep(target);
@@ -1314,6 +1350,7 @@ export default function CompanyClientsPage() {
           }
         : null;
       if (loadedScopeRef.current !== scopeKey) return;
+      if (payslipRequired && !recheckPayroll()) return;
       requestId = registrationAttempt.current ?? crypto.randomUUID();
       registrationAttempt.current = requestId;
       setRecovery(null);
@@ -2160,6 +2197,7 @@ export default function CompanyClientsPage() {
                       {clientStep === 2 && payslipRequired && <div className="space-y-2">
                         {existingBorrowerFound && <Field label="Employee number for payslip verification" required>
                           <Input value={governmentEmployeeNumber} onChange={event => {
+                            fromPayslip.current.employee = false;
                             invalidateCdasVerification();
                             updateClient("cdas_employee_number", event.target.value);
                           }} />
@@ -2181,8 +2219,9 @@ export default function CompanyClientsPage() {
                         setBudget={(inputs, summary) => setBudgetReview({context: budgetContext, inputs, summary})}
                         matched={matchedIncome} incomeWarning={incomeWarning}
                         hasLoanHubPayments={hasLoanHubPayments} missingInstalments={missingInstalments}
+                        trackerError={existingBorrowerFound ? undefined : registrationTrackerError(clientForm.external_debts)}
                         commitment={externalDebtMonthlyCommitment} file={registrationFiles.payslip} government={payslipRequired}
-                        verified={!cdasVerificationBlocked} checking={cdasVerification.status === "checking"}
+                        verified={!cdasVerificationBlocked} payrollExpiresAt={cdasVerification.expiresAt} checking={cdasVerification.status === "checking"}
                         employee={governmentEmployeeNumber} applyGross={existingBorrowerFound ? undefined : applyPayslipIncome}
                         verify={applyPayslipEmployee} />}
                     </fieldset>

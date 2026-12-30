@@ -19,7 +19,9 @@ function draft(initial = {}) {
     budgetReview:{summary:{estimate:"200.00"}}, setBudgetReview:value=>state.budgetReview=value,
     editingReview:false, setEditingReview:v=>state.editingReview=v,
     clientDialog: true, scopeKey:"staff-a", discardRequest:null, scanPending:false,
-    submissionPending:{current:false}, documentRequest:{current:null}, useEffectEvent:fn=>fn,
+    submissionPending:{current:false}, documentRequest:{current:null}, contactRequest:{current:null}, useEffectEvent:fn=>fn,
+    recoveryLocked:false, existingBorrowerFound:false, clientStep:0, LAST_CLIENT_STEP:5,
+    validateClientStep:()=>[], optional:v=>v?.trim() || null,
     setDiscardRequest:value=>state.discardRequest=value, setScanPending:value=>state.scanPending=value,
     registrationAttempt:{current:null}, setRecovery(){}, fromPayslip:{current:{income:true, employee:true}},
     editingIdentity: {current: null}, lookupRequest: {current: null},
@@ -33,13 +35,15 @@ function draft(initial = {}) {
   };
   for (const k of ["clientDialog","clientForm","identityChoice","registrationFiles","scanGeneration",
     "cdasVerification","existingLoanCheck","existingLoanCheckStatus","existingLoanCheckError",
-    "existingLoanCheckNonce","clientStep","clientStepErrors"]) {
+    "existingLoanCheckNonce","clientStep","clientStepErrors","checkingDocument","checkingContacts"]) {
     state["set" + k[0].toUpperCase() + k.slice(1)] = value => {
       state[k] = typeof value === "function" ? value(state[k]) : value;
     };
   }
   const code = [
     block("const emptyClient:", "const emptyLoan:"),
+    block("function changeAttachment(", "const cdasVerificationSequence"),
+    block("async function moveToClientStep(", "function nextClientStep("),
     block("const clearBorrowerDraft =", "useEffect(() => {"),
     block("function updateClient<", "function updateExternalDebts"),
     "function lookup() {",
@@ -48,7 +52,7 @@ function draft(initial = {}) {
     "function apply(details, file) {",
     block("onApply={(details, file) => {", "}}").split("=> {")[1],
     "}",
-    "({emptyClient, updateClient, resetClientDialog, requestDraftExit, confirmDraftExit, applyGlobalBorrowerLookup, lookup, apply})",
+    "({emptyClient, updateClient, selectAttachment, moveToClientStep, resetClientDialog, requestDraftExit, confirmDraftExit, applyGlobalBorrowerLookup, lookup, apply})",
   ].join("\n");
   Object.assign(state, runInNewContext(stripTypeScriptTypes(code), state));
   state.clientForm = {...state.emptyClient, ...initial};
@@ -178,4 +182,57 @@ test("in-flight save, repeated switches and stale scope cannot replace a borrowe
   s.resetClientDialog();
   assert.equal(s.discardRequest,null);
   assert.equal(s.clientForm,s.emptyClient);
+});
+
+test("confirmed cancellation releases a slow file check without affecting the next attachment", async () => {
+  const s = draft(old);
+  const reads = [];
+  s.registrationFileError = () => new Promise(resolve => reads.push(resolve));
+  const first = s.selectAttachment("identity", "old-id", "ID");
+  const previous = s.documentRequest.current;
+  s.requestDraftExit(null);
+  assert.equal(previous.signal.aborted, false);
+  s.confirmDraftExit();
+  // Even after the effect cleanup, the previous file read can stay unresolved.
+  previous.abort();
+  assert.equal(s.checkingDocument, false);
+  s.setClientDialog(true);
+  const second = s.selectAttachment("identity", "new-id", "ID");
+  const next = s.documentRequest.current;
+  assert.ok(next && next !== previous);
+  reads[0](null);
+  await first;
+  assert.equal(s.registrationFiles.identity, undefined);
+  assert.equal(s.documentRequest.current, next);
+  assert.equal(s.checkingDocument, true);
+  reads[1](null);
+  await second;
+  assert.equal(s.registrationFiles.identity, "new-id");
+  assert.equal(s.checkingDocument, false);
+});
+
+test("a borrower switch releases the contact check and ignores its late result", async () => {
+  const s = draft(old);
+  const checks = [];
+  s.checkRegistrationContacts = () => new Promise(resolve => checks.push(resolve));
+  const first = s.moveToClientStep(1);
+  const previous = s.contactRequest.current;
+  s.requestDraftExit("22222222");
+  assert.equal(previous.signal.aborted, false);
+  s.confirmDraftExit();
+  assert.equal(previous.signal.aborted, true);
+  assert.equal(s.checkingContacts, false);
+  s.updateClient("phone", "22222222");
+  const second = s.moveToClientStep(1);
+  const next = s.contactRequest.current;
+  assert.ok(next && next !== previous);
+  checks[0]([]);
+  await first;
+  assert.equal(s.clientStep, 0);
+  assert.equal(s.contactRequest.current, next);
+  assert.equal(s.checkingContacts, true);
+  checks[1]([]);
+  await second;
+  assert.equal(s.clientStep, 1);
+  assert.equal(s.checkingContacts, false);
 });
