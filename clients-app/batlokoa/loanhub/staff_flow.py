@@ -28,15 +28,27 @@ from loanhub.gateway import API, PUBLIC
 login = ModuleType("backend.app.staff_login_routes")
 login.COOKIE = "__Host-batlokoa_staff_session"
 login.CSRF_COOKIE = "__Host-batlokoa_staff_csrf"
+login.StaffLoginConfig = SimpleNamespace
 login.NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 login._config = lambda request: request.app.state.staff_login_config
 login._same_origin = lambda request, origin: request.headers.get("origin") == origin
 with patch.dict(sys.modules, {login.__name__: login}):
     from backend.app import (company_lending, staff_clients_routes,
-                             staff_national_id_check_routes, staff_registration_preflight_routes)
+                             staff_national_id_check_routes, staff_registration_preflight_routes,
+                             staff_registration_branches_routes, staff_registration_employer_routes,
+                             staff_registration_readiness_routes)
 
 DIRECTORY = "/api/v1/staff/clients"
 DESK = "/api/v1/staff/lending/"
+METADATA = {
+    "branches": ("registration-branches", b"Fixture Branch"),
+    "employers": ("registration-employers", b"Fixture Employer"),
+    "readiness": ("registration-readiness", b"NEW_ONLY_REGISTRATION_NOT_RELEASED"),
+}
+REGISTRATION_READS = ("identity", "preflight", *METADATA)
+ALL_READS = ("directory", "kyc", "document", *REGISTRATION_READS)
+PRIVATE_MARKERS = (b"TEST-CLIENT", b"synthetic-kyc", b"%PDF", b"existing_or_review",
+                   b"advisory_review_completed", *(value[1] for value in METADATA.values()))
 
 
 @dataclass(frozen=True)
@@ -78,6 +90,9 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
         app.state.staff_registration_identity_review = LoanHubRegistrationReview(origin=API, client=self.upstream)
         app.include_router(staff_national_id_check_routes.router)
         app.include_router(staff_registration_preflight_routes.router)
+        app.include_router(staff_registration_branches_routes.router)
+        app.include_router(staff_registration_employer_routes.router)
+        app.include_router(staff_registration_readiness_routes.router)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=PUBLIC,
             headers={"origin": PUBLIC, "sec-fetch-site": "same-origin", "x-csrf-token": self.original.csrf_token},
             cookies={login.COOKIE: "fixture", login.CSRF_COOKIE: self.original.csrf_token})
@@ -103,6 +118,8 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
         self.reads.append(path)
         if path == "/api/v1/auth/me":
             self.assertEqual(request.method, "GET")
+            if getattr(self, "verification_unavailable", False):
+                return httpx.Response(503)
             return httpx.Response(200, json=dict(id=str(self.user), role="loan_officer",
                 is_active=True, is_verified=True, must_change_password=False, memberships=[
                     dict(company_id=str(self.company), branch_id=str(self.branch), role="loan_officer", is_active=True)]))
@@ -116,6 +133,23 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=dict(decision="manual_review_required", identity_match_found=True,
                 legacy_capture_found=False, requires_human_review=True, can_commit=False))
         self.assertEqual(request.method, "GET")
+        if path == "/api/v1/branches/":
+            self.assertEqual(request.url.params["limit"], "100")
+            self.finish()
+            return httpx.Response(200, json=[
+                dict(id=str(self.branch), company_id=str(self.company), name="Fixture Branch", is_active=True),
+                dict(id=str(uuid4()), company_id=str(self.company), name="Other Branch", is_active=True),
+            ])
+        if path == "/api/v1/employer-groups":
+            self.assertEqual(request.url.params["limit"], "500")
+            self.finish()
+            return httpx.Response(200, json=[dict(id=str(uuid4()), code="FIXTURE",
+                name="Fixture Employer", is_active=True)])
+        if path == "/api/v1/batlokoa/registration/availability":
+            self.finish()
+            return httpx.Response(200, json=dict(new_only_registration_available=False,
+                can_submit_new_only_registration=False, requires_identity_migration_approval=True,
+                requires_independent_release_approval=True, reason_code="NEW_ONLY_REGISTRATION_NOT_RELEASED"))
         row = dict(id=str(self.account), account_reference="TEST-CLIENT", full_name="Synthetic Client",
                    company_id=str(self.company), branch_id=str(self.branch), status="active")
         base = "/api/v1/company-clients"
@@ -144,6 +178,13 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
             self.session = self.replacement
 
     async def request(self, name):
+        if name in METADATA:
+            # These upstream routes construct their own HTTP client. Inject
+            # only its transport, not the handler or verification logic.
+            real_client = httpx.Client
+            with patch.object(httpx, "Client", side_effect=lambda **options: real_client(
+                    transport=httpx.MockTransport(self.respond), **options)):
+                return await self.client.get(DIRECTORY + "/" + METADATA[name][0])
         if name == "directory":
             return await self.client.get(DIRECTORY)
         if name == "kyc":
@@ -162,7 +203,8 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
     async def test_current_session_can_read(self):
         for name, expected in (("directory", b"TEST-CLIENT"), ("kyc", b"synthetic-kyc"),
                                ("document", b"%PDF-synthetic-only"), ("identity", b"existing_or_review"),
-                               ("preflight", b"advisory_review_completed")):
+                               ("preflight", b"advisory_review_completed"),
+                               *((name, info[1]) for name, info in METADATA.items())):
             response = await self.request(name)
             self.assertEqual(response.status_code, 200)
             self.assertIn(expected, response.content)
@@ -171,9 +213,13 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
             if name in ("identity", "preflight"):
                 data = response.json()
                 self.assertFalse(data["registration_authorized"] if name == "identity" else data["can_submit"])
+            if name == "branches":
+                self.assertEqual(response.json()["branches"], [{"id": str(self.branch), "name": "Fixture Branch"}])
+            if name == "readiness":
+                self.assertFalse(response.json()["can_create_client"])
 
     async def test_late_staff_reads_are_discarded(self):
-        for name in ("directory", "kyc", "document", "identity", "preflight"):
+        for name in ALL_READS:
             for replacement in (None, replace(self.original, access_token="other"),
                     replace(self.original, csrf_token="rotated"), replace(self.original, logout_event_id=uuid4()),
                     replace(self.original, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1))):
@@ -182,27 +228,35 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
                     self.replacement = replacement
                     response = await self.request(name)
                     self.assertEqual(response.status_code, 401)
-                    self.assertNotIn(b"TEST-CLIENT", response.content)
-                    self.assertNotIn(b"synthetic-kyc", response.content)
-                    self.assertNotIn(b"%PDF", response.content)
-                    self.assertNotIn(b"existing_or_review", response.content)
-                    self.assertNotIn(b"advisory_review_completed", response.content)
+                    for marker in PRIVATE_MARKERS:
+                        self.assertNotIn(marker, response.content)
                     self.assertIn("no-store", response.headers["cache-control"])
             self.assertEqual(self.revocations, 0)
 
     async def test_store_outage_while_reading_does_not_revoke(self):
-        for name in ("directory", "kyc", "document", "identity", "preflight"):
+        for name in ALL_READS:
             self.session = self.original
             self.replacement = "unavailable"
             response = await self.request(name)
             self.assertEqual(response.status_code, 503)
             self.assertIn("no-store", response.headers["cache-control"])
-            self.assertNotIn(b"TEST-CLIENT", response.content)
-            self.assertNotIn(b"synthetic-kyc", response.content)
-            self.assertNotIn(b"%PDF", response.content)
-            self.assertNotIn(b"existing_or_review", response.content)
-            self.assertNotIn(b"advisory_review_completed", response.content)
+            for marker in PRIVATE_MARKERS:
+                self.assertNotIn(marker, response.content)
         self.assertEqual(self.revocations, 0)
+
+
+    async def test_registration_verification_outage_does_not_revoke(self):
+        self.verification_unavailable = True
+        for name in REGISTRATION_READS:
+            with self.subTest(name=name):
+                self.session = self.original
+                self.reads.clear()
+                response = await self.request(name)
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertEqual(self.reads, ["/api/v1/auth/me"])
+                self.assertEqual(self.session, self.original)
+                self.assertEqual(self.revocations, 0)
 
 
 if __name__ == "__main__":
