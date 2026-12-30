@@ -144,6 +144,15 @@ read-only and carries only the signed envelope, never a manual net amount or
 document bytes. A changed identity, branch, employer, debt declaration,
 session or expired proof cannot carry a result into another review.
 
+The branch-only compiler also stages a tiny independent **test-only** Dart
+entry point for the real web file picker. In the loopback trusted-TLS browser
+review, DevTools selects a generated synthetic PDF through the native file
+input, verifies the accepted type, clears the owned buffer and rejects a
+disguised invalid PDF. The harness checks that the inputs are removed and no
+API request occurs. The extra build is never copied into either packaged
+portal or the gateway. This separate browser check does not execute CDAS or
+verify documents in the normal staff portal.
+
 Normal staff entry points **do not inject** the required verification
 capability. No browser or gateway payroll-verification route is enabled in
 the review build and no synthetic proof or credentials exist in the runtime

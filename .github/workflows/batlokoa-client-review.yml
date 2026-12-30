@@ -55,7 +55,7 @@ jobs:
             ip link set lo up
             test -z "$(ip route show default)"
             test -z "$(ip -6 route show default)"
-            exec runuser -u "$1" -- env PATH="$2" HOME="$3" PUB_CACHE="$4" CI=true FLUTTER_SUPPRESS_ANALYTICS=true sh "$5" "$6"
+            exec runuser -u "$1" -- env PATH="$2" HOME="$3" PUB_CACHE="$4" CI=true FLUTTER_SUPPRESS_ANALYTICS=true sh "$5" "$6" --review-picker
           ' _ "$(id -un)" "$PATH" "$HOME" "${PUB_CACHE:-$HOME/.pub-cache}" "$PWD/loanhub/compile_web.sh" "$REVIEW_WORK"
       - name: Validate compiled portal assets and independent base paths
         shell: bash

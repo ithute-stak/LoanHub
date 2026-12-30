@@ -83,9 +83,11 @@ const server = https.createServer({
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       unexpected.push('Unexpected static method'); return json(res,405,{code:'DENIED'});
     }
-    const app = route.startsWith('/borrower/') ? 'borrower' : 'company';
+    const app = route.startsWith('/__picker_review__/') ? 'picker-review' :
+      route.startsWith('/borrower/') ? 'borrower' : 'company';
     const root = path.join(build,app);
-    const relative = decodeURIComponent(app === 'borrower' ? route.slice('/borrower/'.length) : route.slice(1));
+    const relative = decodeURIComponent(app === 'picker-review' ? route.slice('/__picker_review__/'.length)
+      : app === 'borrower' ? route.slice('/borrower/'.length) : route.slice(1));
     const file = path.resolve(root,relative || 'index.html');
     if (!file.startsWith(root+path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
       res.writeHead(404); return res.end();
@@ -241,6 +243,44 @@ async function cookie(socket,name,value,httpOnly) {
   assert(result.success,'Could not install synthetic secure cookie');
 }
 
+// Real browser file-input and arrayBuffer implementation, on a separate
+// test-only page generated offline. Only these generated fixtures may be
+// supplied via the DevTools file chooser. No data leaves the local picker.
+async function pickerReview(socket) {
+  const root=path.join(build,'picker-review');
+  assert(fs.existsSync(path.join(root,'index.html')),'Missing test-only picker build');
+  const pdf=path.join(home,'synthetic-picker.pdf');
+  const invalid=path.join(home,'synthetic-picker-invalid.pdf');
+  fs.writeFileSync(pdf,'%PDF-1.4\nSYNTHETIC PICKER ONLY\n%%EOF',{mode:0o600});
+  fs.writeFileSync(invalid,'SYNTHETIC NOT A PDF',{mode:0o600});
+  const callsBefore=apiCalls.length;
+  const events=[];
+  socket.on('Page.fileChooserOpened',event=>events.push(event));
+  await socket.send('Page.setInterceptFileChooserDialog',{enabled:true});
+  try {
+    await navigation(socket,'/__picker_review__/');
+    const status=()=>evaluate(socket,'document.getElementById("picker-status")?.textContent');
+    await until(async()=> (await status())==='ready','real picker test page');
+    async function select(file, expected) {
+      await clickLabel(socket,'Choose fixture document');
+      const opened=await until(()=>events.shift(),'browser file chooser',10);
+      assert(opened.backendNodeId,'File chooser input not identified');
+      await socket.send('DOM.setFileInputFiles',{files:[file],backendNodeId:opened.backendNodeId});
+      await until(async()=> (await status())===expected,'picker '+expected,15);
+      assert.equal(await evaluate(socket,'document.querySelectorAll("input[type=file]").length'),0);
+    }
+    await select(pdf,'selected application/pdf');
+    await clickLabel(socket,'Clear fixture document');
+    await until(async()=> (await status())==='cleared','cleared owned picker bytes');
+    await select(invalid,'rejected');
+    assert.equal(apiCalls.length,callsBefore,'Picker review made an API request');
+    console.log('Real Chromium file chooser accepted bounded synthetic PDF, cleared its buffer, rejected disguised invalid PDF, and removed both inputs without API requests');
+  } finally {
+    await socket.send('Page.setInterceptFileChooserDialog',{enabled:false});
+    fs.unlinkSync(pdf); fs.unlinkSync(invalid);
+  }
+}
+
 async function main() {
   if (persistent) {
     // No fixture server or request rewriting: keep the exact configured
@@ -350,6 +390,7 @@ async function main() {
     await waitLabel(pageSocket,'Sign in to Batlokoa');
     await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
   }
+  if (!persistent) await pickerReview(pageSocket);
   assert.deepEqual(crossOrigin,[]);
   assert.deepEqual(unexpected,[]);
   console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));

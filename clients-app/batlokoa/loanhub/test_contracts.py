@@ -209,6 +209,24 @@ class Contracts(unittest.TestCase):
             self.assertIn("PayrollDocument.maxBytes", (lib / "payroll_file_picker_web.dart").read_text())
             self.assertTrue((Path(work) / "test/government_payroll_review_test.dart").is_file())
 
+    def test_native_picker_rehearsal_is_test_only(self):
+        build = source("loanhub/compile_web.sh")
+        browser = source("loanhub/browser_review.cjs")
+        fixture = source("loanhub/payroll_picker_browser.dart")
+        package = source("loanhub/package_review.sh")
+        self.assertIn('if test "${2:-}" = --review-picker;', build)
+        self.assertIn("dart compile js -O2 test/payroll_picker_browser.dart", build)
+        self.assertIn("build/picker-review/main.js", build)
+        self.assertIn("for app in company borrower;", package)
+        self.assertNotIn("picker-review", package)
+        self.assertIn("Page.setInterceptFileChooserDialog", browser)
+        self.assertIn("DOM.setFileInputFiles", browser)
+        self.assertIn("if (!persistent) await pickerReview(pageSocket)", browser)
+        self.assertIn("Picker review made an API request", browser)
+        self.assertIn("await choosePayrollDocument(PayrollDocumentKind.identity)", fixture)
+        self.assertNotIn("http.", fixture)
+        self.assertNotIn("payroll_picker_browser", source("lib/company_web.dart"))
+
     def test_review_stack_is_private(self):
         spec = yaml.safe_load(source("loanhub/compose.review.yaml"))
         self.assertEqual(spec["networks"], {"isolated": {"internal": True}})

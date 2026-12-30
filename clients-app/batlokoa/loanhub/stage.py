@@ -39,7 +39,7 @@ def stage(work):
     for name in ("budget_preview.dart", "government_payroll_review.dart", "payroll_document.dart",
                  "payroll_file_picker.dart", "payroll_file_picker_stub.dart", "payroll_file_picker_web.dart"):
         shutil.copyfile(overlay / name, work / "lib" / name)
-    for name in ("budget_preview_test.dart", "government_payroll_review_test.dart"):
+    for name in ("budget_preview_test.dart", "government_payroll_review_test.dart", "payroll_picker_browser.dart"):
         shutil.copyfile(overlay / name, work / "test" / name)
     for root, patch in ((work, "registration.patch"), (gateway, "portal.patch")):
         subprocess.run(["git", "apply", "-"], cwd=root, check=True, input=(overlay / patch).read_bytes())

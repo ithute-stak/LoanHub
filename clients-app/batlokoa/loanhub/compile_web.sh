@@ -16,3 +16,12 @@ flutter build web --release --no-pub --no-web-resources-cdn --target lib/company
   --dart-define=OWNER_ATTENDANCE_ALERTS_ENABLED=true --output build/company
 cp borrower-index.html web/index.html
 flutter build web --release --no-pub --no-web-resources-cdn --target lib/borrower_web.dart --output build/borrower
+
+
+# Disposable branch-review entry point, deliberately outside both app bundles.
+# Never enabled by the shared normal build/package command.
+if test "${2:-}" = --review-picker; then
+  mkdir -p build/picker-review
+  dart compile js -O2 test/payroll_picker_browser.dart -o build/picker-review/main.js
+  printf '%s\n' '<!doctype html><html lang="en"><meta charset="utf-8"><title>Synthetic payroll picker review</title><body><script defer src="main.js"></script></body></html>' > build/picker-review/index.html
+fi
