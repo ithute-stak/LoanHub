@@ -19,6 +19,7 @@ const credential = randomBytes(48).toString('base64url');
 const reference = 'SYNTHETIC-PORTFOLIO-REVIEW';
 const apiCalls = [], staticCalls = [], unexpected = [];
 let origin, revoked = false, browser, browserSocket, pageSocket;
+const chromeErrors=[], pageErrors=[], responseErrors=[];
 
 function json(res, status, body, headers = {}) {
   res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store',...headers});
@@ -158,7 +159,10 @@ const findPlaceholder = `(() => {
     for (const e of root.querySelectorAll('*')) {
       if (e.localName === 'flt-semantics-placeholder' || e.getAttribute('aria-label') === 'Enable accessibility') {
         const r=e.getBoundingClientRect();
-        if (r.width && r.height) return {x:r.left+r.width/2,y:r.top+r.height/2};
+        // Flutter's accessibility activation may be visually hidden. The
+        // same semantic button supports keyboard/click activation.
+        e.focus(); e.click();
+        return {found:true,x:r.left+r.width/2,y:r.top+r.height/2};
       }
       if (e.shadowRoot) { const result=search(e.shadowRoot); if (result) return result; }
     }
@@ -175,16 +179,24 @@ async function tree(socket) {
   return result.nodes.filter(n => !n.ignored);
 }
 async function waitLabel(socket,label) {
-  let activated=false;
+  let lastActivation=0;
   return until(async () => {
     const nodes=await tree(socket);
     const found=nodes.find(n => String(n.name?.value||'').includes(label));
     if (found) return found;
-    if (!activated) {
+    if (Date.now()-lastActivation>2000) {
       const point=await evaluate(socket,findPlaceholder);
-      if (point && point.x >= 0 && point.y >= 0) {
-        await clickPoint(socket,point);
-        activated=true;
+      if (point?.found) {
+        lastActivation=Date.now();
+        // First give the accessible button's normal click time to activate.
+        await sleep(300);
+        const after=(await tree(socket)).find(n=>String(n.name?.value||'').includes(label));
+        if(after) return after;
+        if (point.x>=0 && point.y>=0) await clickPoint(socket,point);
+        else {
+          await socket.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+          await socket.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
+        }
       }
     }
     return false;
@@ -225,19 +237,18 @@ async function main() {
   });
   origin='https://batlokoa.co.ls:'+server.address().port;
   const profile=path.join(home,'chrome-profile');
-  const errors=[];
   browser=spawn(chromePath, ['--headless=new','--no-first-run','--no-default-browser-check',
     '--disable-background-networking','--disable-component-update','--disable-sync',
     '--no-proxy-server','--force-renderer-accessibility','--window-size=1280,1000',
     '--host-resolver-rules=MAP batlokoa.co.ls 127.0.0.1, MAP * ~NOTFOUND',
     '--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],
     {stdio:['ignore','ignore','pipe']});
-  browser.stderr.on('data',chunk => { errors.push(chunk.toString()); if(errors.length>30)errors.shift(); });
+  browser.stderr.on('data',chunk => { chromeErrors.push(chunk.toString()); if(chromeErrors.length>30)chromeErrors.shift(); });
   let browserExit;
   browser.once('exit',code=>{browserExit=code??-1;});
   const portFile=path.join(profile,'DevToolsActivePort');
   await until(() => {
-    if (browserExit!==undefined) throw new Error('Chrome exited before DevTools: '+errors.join('').slice(-1800));
+    if (browserExit!==undefined) throw new Error('Chrome exited before DevTools: '+chromeErrors.join('').slice(-1800));
     return fs.existsSync(portFile);
   },'sandboxed Chrome startup',25);
   const [port, socketPath]=fs.readFileSync(portFile,'utf8').trim().split('\n');
@@ -247,6 +258,17 @@ async function main() {
   pageSocket=new CDP('ws://127.0.0.1:'+port+'/devtools/page/'+targetId);
   for(const domain of ['Page','Network','DOM','Accessibility','Runtime']) await pageSocket.send(domain+'.enable');
   await pageSocket.send('Network.setCacheDisabled',{cacheDisabled:true});
+  pageSocket.on('Runtime.exceptionThrown',({exceptionDetails})=>{
+    pageErrors.push(String(exceptionDetails.exception?.description||exceptionDetails.text).slice(0,400));
+  });
+  pageSocket.on('Runtime.consoleAPICalled',({type,args})=>{
+    if(type==='error'||type==='warning') pageErrors.push(args.map(a=>String(a.value||a.description||'')).join(' ').slice(0,400));
+  });
+  pageSocket.on('Network.responseReceived',({response})=>{
+    if(response.status>=400) responseErrors.push([new URL(response.url).pathname,response.status]);
+  });
+  pageSocket.on('Network.loadingFailed',({errorText,type})=>responseErrors.push([type,errorText]));
+
   // Every page HTTP(S) request must remain on the isolated fixture origin.
   const crossOrigin=[];
   pageSocket.on('Network.requestWillBeSent',({request})=>{
@@ -295,7 +317,26 @@ async function main() {
   console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed');
 }
 
-main().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{
+function safeDiagnostic(value) {
+  return JSON.stringify(value).replaceAll(credential,'[synthetic session]').replaceAll(proof,'[synthetic csrf]').slice(0,5000);
+}
+main().catch(async error=>{
+  console.error(error.message);
+  console.error('Browser review API and asset request paths:',safeDiagnostic({apiCalls,staticCalls:staticCalls.slice(-30),unexpected,responseErrors}));
+  console.error('Browser review renderer errors:',safeDiagnostic(pageErrors.slice(-12)));
+  console.error('Browser review Chrome diagnostics:',safeDiagnostic(chromeErrors.join('').slice(-1800)));
+  try {
+    if(pageSocket) {
+      console.error('Browser review accessible nodes:',safeDiagnostic((await tree(pageSocket)).slice(0,50).map(n=>[n.role?.value,n.name?.value])));
+      console.error('Browser review surface:',safeDiagnostic(await evaluate(pageSocket,`(() => {
+        const summary={title:document.title,ready:document.readyState,text:document.body?.innerText?.slice(0,400),tags:{}};
+        const visit=root=>{for(const e of root.querySelectorAll('*')){if(e.localName.startsWith('flt-')||e.localName==='canvas')summary.tags[e.localName]=(summary.tags[e.localName]||0)+1;if(e.shadowRoot)visit(e.shadowRoot);}};
+        visit(document);return summary;
+      })()`)));
+    }
+  } catch(_) {}
+  process.exitCode=1;
+}).finally(async()=>{
   try { if(pageSocket)pageSocket.close(); if(browserSocket)await browserSocket.send('Browser.close'); }catch(_){}
   try { if(browserSocket)browserSocket.close(); }catch(_){}
   if(browser)browser.kill('SIGTERM');
