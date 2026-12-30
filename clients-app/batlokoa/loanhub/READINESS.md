@@ -480,3 +480,26 @@ identity provider, database identities/roles, latest revocation and evidence
 retention, managed keys and real payroll/document integration and
 controlled staging/cutover remain unverified; point-in-time synthetic
 attestation is not release approval or a 99% claim.
+
+### Exact reviewed OIDC runtime configuration
+
+The public factory now requires the original explicitly operator-reviewed
+registration, issuer metadata and pinned offline signing-key snapshot for
+persistent customer login. It checks the actual exchanger's endpoint, client
+and callback, rather than relying on the separately declared service token
+endpoint; the two real verifier configurations and linked-grant client must
+also match, with no synthetic transport or arbitrary key source. Only the
+approved public PKCE contract is supported and endpoint paths are never
+inferred. Missing or inconsistent review configuration fails closed.
+The unchanged private synthetic path exercises the original offline JWKS
+snapshot with signed tokens and rejects an unknown key ID before grant exchange.
+The isolated persistent test additionally denies foreign or different
+backchannel endpoints, incorrect client/callback, missing registration or
+link approval, invalid or confidential-client metadata, wrong key URL/source,
+and injected mock transports. No real provider requests are made by the gate
+or the review. Local evidence: 63 discovered Python tests, 362 upstream hashes
+and staged syntax checks; fresh exact-candidate isolated and full CI required.
+Actual operator-approved issuer, credentials, key-rotation and tenant/link
+evidence, payroll/document interfaces, and controlled staging/cutover remain
+unverified. No live activation, lending writes or readiness percentage is
+implied by these configuration checks.

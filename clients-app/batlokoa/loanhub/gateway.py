@@ -86,7 +86,25 @@ def check_startup(state, company, auth):
     return staff if mode == "read" else None
 
 
-def check_public_binding(company, auth, public_key, session_token_for, payroll_review):
+def _reviewed_issuer_endpoint(issuer, value):
+    """Exact HTTPS issuer origin, canonical unencoded endpoint path; no URL discovery."""
+    import re
+    from urllib.parse import urlsplit
+
+    if not isinstance(value, str) or not 1 <= len(value) <= 1024 or not value.isascii():
+        return False
+    try:
+        parts = urlsplit(value)
+        canonical = f"{parts.scheme}://{parts.netloc}{parts.path}"
+        return (value == canonical and f"{parts.scheme}://{parts.netloc}" == issuer
+                and re.fullmatch(r"/[A-Za-z0-9._~/-]+", parts.path) is not None
+                and all(segment not in ("", ".", "..") for segment in parts.path.split("/")[1:]))
+    except ValueError:
+        return False
+
+
+def check_public_binding(company, auth, public_key, session_token_for, payroll_review, *,
+                         registration=None, issuer_metadata=None, signing_keys=None):
     """Reject accidental use of synthetic or nonpersistent adapters at startup.
 
     This is a configuration-only guard: it creates no connections, fetches no
@@ -96,21 +114,32 @@ def check_public_binding(company, auth, public_key, session_token_for, payroll_r
     if payroll_review is not None:
         raise ValueError("Synthetic payroll review cannot be installed by the public factory")
     if auth is None:
-        if public_key is not None or session_token_for is not None:
+        if any(x is not None for x in (public_key, session_token_for, registration,
+                                       issuer_metadata, signing_keys)):
             raise ValueError("Partial customer configuration")
         return
 
     from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
     from backend.app.auth_routes import AuthRouteConfig
+    from backend.app.auth_verification import CentralAuthVerifier
+    from backend.app.oidc_id_token import OidcIdTokenVerifier
+    from backend.app.oidc_token_exchange import BackchannelCodeExchanger
+    from backend.app.oidc_discovery import VerifiedOidcMetadata
+    from backend.app.staging_oidc import ApprovedStagingRegistration, StagingNotReady, validate_staging_registration
+    from backend.app.staging_auth_assembly import PinnedSigningKeys
+    from backend.app.approved_jwks import ApprovedJwksSnapshot
     from backend.app.oidc_login import OidcLoginService
     from backend.app.oidc_transaction_store import PostgresOidcTransactionStore
     from backend.app.sessions import PostgresSessionStore
     from .borrower_vault import PersistentBorrowerVault
-    from .linked_grant import ExistingLinkedGrantService, ISSUER, AUDIENCE
+    from .linked_grant import ExistingLinkedGrantService, ISSUER, AUDIENCE, approved_link_transport
 
     if (type(auth) is not AuthRouteConfig or type(auth.login) is not OidcLoginService
             or type(auth.sessions) is not PostgresSessionStore
             or type(auth.login.transactions) is not PostgresOidcTransactionStore
+            or type(auth.login.verifier) is not CentralAuthVerifier
+            or type(auth.login.id_token_verifier) is not OidcIdTokenVerifier
+            or type(auth.login.exchanger) is not BackchannelCodeExchanger
             or type(session_token_for) is not PersistentBorrowerVault
             or not isinstance(public_key, RSAPublicKey) or public_key.key_size < 2048):
         raise ValueError("Persistent existing-link customer configuration required")
@@ -125,6 +154,46 @@ def check_public_binding(company, auth, public_key, session_token_for, payroll_r
             or login.verifier.keys is not linked.keys
             or getattr(login.id_token_verifier, "keys", None) is not linked.keys):
         raise ValueError("Approved existing-link borrower binding required")
+    # An independently reviewed provider registration/metadata must describe
+    # the exact components being installed. A declared correct token endpoint
+    # alone does not constrain a separately injected exchanger's actual URL.
+    if (type(registration) is not ApprovedStagingRegistration
+            or type(issuer_metadata) is not VerifiedOidcMetadata
+            or type(signing_keys) is not PinnedSigningKeys
+            or registration.registered_by_operator is not True
+            or registration.issuer_metadata_reviewed is not True
+            or registration.proof_of_borrower_link_reviewed is not True
+            or type(issuer_metadata.token_endpoint_auth_methods_supported) is not tuple
+            or not all(type(method) is str for method in
+                       issuer_metadata.token_endpoint_auth_methods_supported)):
+        raise ValueError("Operator-reviewed linked OIDC registration required")
+    try:
+        plan = validate_staging_registration(registration, issuer_metadata)
+    except (StagingNotReady, ValueError, TypeError, AttributeError):
+        raise ValueError("Unapproved OIDC registration") from None
+    if (plan.issuer != ISSUER or plan.client_id != AUDIENCE or plan.tenant_id != company
+            or plan.redirect_uri != login.redirect_uri or registration.public_origin != PUBLIC
+            or plan.financial_access_enabled is not False
+            or not all(_reviewed_issuer_endpoint(ISSUER, endpoint) for endpoint in
+                       (plan.authorization_endpoint, plan.token_endpoint, plan.jwks_uri))
+            or login.authorization_endpoint != plan.authorization_endpoint
+            or login.token_endpoint != plan.token_endpoint
+            or signing_keys.jwks_uri != plan.jwks_uri
+            or type(signing_keys.source) is not ApprovedJwksSnapshot
+            or signing_keys.source is not linked.keys
+            or not 1 <= len(signing_keys.source._approved) <= 16
+            or not all(isinstance(key, RSAPublicKey) and key.key_size >= 2048
+                       for key in signing_keys.source._approved.values())):
+        raise ValueError("Reviewed OIDC provider or signing-key binding mismatch")
+    if (login.verifier.issuer != plan.issuer or login.verifier.audience != plan.client_id
+            or login.id_token_verifier.issuer != plan.issuer
+            or login.id_token_verifier.client_id != plan.client_id
+            or login.exchanger.token_endpoint != plan.token_endpoint
+            or login.exchanger.client_id != plan.client_id
+            or login.exchanger.expected_redirect_uri != plan.redirect_uri
+            or login.exchanger.transport is not None
+            or linked._transport_factory is not approved_link_transport):
+        raise ValueError("Unreviewed OIDC verifier or backchannel adapter")
     # The reviewed persistent login model uses the same async pool and schema
     # for single-use login state and customer sessions. The synchronous grant
     # factory remains separately managed; matching table identifiers here
@@ -141,10 +210,13 @@ def check_public_binding(company, auth, public_key, session_token_for, payroll_r
         raise ValueError("Persistent customer storage binding mismatch")
 
 
-def create_app(*, auth=None, public_key=None, session_token_for=None, payroll_review=None):
+def create_app(*, auth=None, public_key=None, session_token_for=None, payroll_review=None,
+               registration=None, issuer_metadata=None, signing_keys=None):
     """Keep upstream login gates; refuse review-only paths in the public factory."""
     company = tenant(os.environ)
-    check_public_binding(company, auth, public_key, session_token_for, payroll_review)
+    check_public_binding(company, auth, public_key, session_token_for, payroll_review,
+                         registration=registration, issuer_metadata=issuer_metadata,
+                         signing_keys=signing_keys)
     from backend.app.main import app
     return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for)
 

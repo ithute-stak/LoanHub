@@ -858,7 +858,11 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
 @pytest.mark.asyncio
 async def test_existing_linked_grant_callback_restart_and_isolation(local_database, restricted_runtime):
     """Real persistent callback and vault with the actual opaque API contract."""
-    from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE
+    from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE, approved_link_transport
+    from backend.app.approved_jwks import ApprovedJwksSnapshot
+    from backend.app.oidc_discovery import parse_discovery
+    from backend.app.staging_auth_assembly import PinnedSigningKeys
+    from backend.app.staging_oidc import ApprovedStagingRegistration
     schema, make_pool, admin = local_database
     pool_a, pool_b = await restricted_runtime.make_pool(), await restricted_runtime.make_pool()
     from loanhub.persistence_preflight import (
@@ -880,11 +884,24 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     await links.bind_once(issuer=issuer, subject=str(foreign_subject), tenant_id=foreign, borrower_id=uuid4(),
                           proof_id="synthetic-foreign", consent_reference="synthetic-foreign")
     oidc, hub = (rsa.generate_private_key(public_exponent=65537, key_size=2048) for _ in range(2))
-    keys = SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=oidc.public_key()))
+    # Use the original offline operator-approved public-key snapshot even
+    # in the actual synthetic callbacks. No dynamic JWKS source or network.
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(oidc.public_key()))
+    jwk.update(kid="fixture-approved", alg="RS256", use="sig")
+    keys = ApprovedJwksSnapshot({"keys": [jwk]})
+    registration = ApprovedStagingRegistration(issuer, AUDIENCE, PUBLIC, CALLBACK,
+        company, True, True, True)
+    metadata = parse_discovery(dict(issuer=issuer, authorization_endpoint=issuer+"/authorize",
+        token_endpoint=issuer+"/token", jwks_uri=issuer+"/fixture-keys",
+        id_token_signing_alg_values_supported=["RS256"], response_types_supported=["code"],
+        grant_types_supported=["authorization_code"], code_challenge_methods_supported=["S256"],
+        token_endpoint_auth_methods_supported=["none"]), expected_issuer=issuer)
+    signing = PinnedSigningKeys(metadata.jwks_uri, keys)
+    approval = dict(registration=registration, issuer_metadata=metadata, signing_keys=signing)
     vault_keys, encryption, exchange_key = {"review": secrets.token_bytes(32)}, Fernet.generate_key(), secrets.token_urlsafe(48)
     remote_token, nonce, challenge = "", "", ""
     request_log, upstream_writes = [], []
-    invalid_sid, bad_result, revoke_during_read = False, False, False
+    invalid_sid, bad_result, revoke_during_read, unknown_kid = False, False, False, False
     presented_subject = subject
 
     async def provider(request):
@@ -894,10 +911,13 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
             ).rstrip(b"=").decode() == challenge
         now = int(time.time())
         claims = dict(iss=issuer, aud=AUDIENCE, sub=str(presented_subject), sid=str(sid), iat=now, nbf=now, exp=now+1200)
+        signed_headers = {"kid": "unknown-fixture" if unknown_kid else "fixture-approved"}
         return httpx.Response(200, json=dict(token_type="Bearer",
-            access_token=jwt.encode(dict(claims, token_use="access"), oidc, algorithm="RS256"),
+            access_token=jwt.encode(dict(claims, token_use="access"), oidc, algorithm="RS256",
+                                    headers=signed_headers),
             id_token=jwt.encode(dict(claims, sid=str(uuid4()) if invalid_sid else str(sid), nonce=nonce,
-                token_use="id", phone_number_verified=True, phone_number="50000000"), oidc, algorithm="RS256")))
+                token_use="id", phone_number_verified=True, phone_number="50000000"), oidc,
+                algorithm="RS256", headers=signed_headers)))
 
     def upstream(request):
         nonlocal remote_token
@@ -947,31 +967,70 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         app.include_router(borrower_portal.router)
         from loanhub.gateway import check_public_binding
         auth = auth_routes.AuthRouteConfig(login, sessions, PUBLIC)
-        # Exercise the actual configuration guard before the same private
-        # binding used by the browser test. This never imports the public app or
-        # configures a provider, and the guard must not send a request.
-        check_public_binding(company, auth, hub.public_key(), storage, None)
+        # Admission is tested against an inert public-shaped configuration,
+        # NOT the private MockTransport setup actually used for callbacks.
+        # No network transport is opened or invoked by the guard.
+        public_linked = ExistingLinkedGrantService(company=company, vault=storage, keys=keys,
+            exchange_key=exchange_key, transport_factory=approved_link_transport)
+        public_login = replace(login, exchanger=BackchannelCodeExchanger(metadata.token_endpoint,
+            AUDIENCE, CALLBACK), linked_grants=public_linked)
+        public_auth = replace(auth, login=public_login)
+        def approve(candidate=public_auth, candidate_vault=storage, **overrides):
+            return check_public_binding(company, candidate, hub.public_key(), candidate_vault, None,
+                                        **{**approval, **overrides})
+        approve()
         wrong_storage = PersistentBorrowerVault(restricted_runtime.connect, company=company,
             issuer=issuer, keys=vault_keys, active_key_id="review",
             verify_token_for=lambda *args: None, schema="another_fixture")
         wrong_linked = ExistingLinkedGrantService(company=company, vault=wrong_storage, keys=keys,
-            exchange_key=exchange_key, transport_factory=lambda: httpx.MockTransport(upstream))
+            exchange_key=exchange_key, transport_factory=approved_link_transport)
         for invalid in (
-            (company, auth, hub.public_key(), storage, object()),  # synthetic-only capability
-            (uuid4(), auth, hub.public_key(), storage, None),
-            (company, auth, hub.public_key(), lambda *_: None, None),
-            (company, auth, object(), storage, None),
-            (company, replace(auth, sessions=object()), hub.public_key(), storage, None),
-            (company, replace(auth, login=replace(login, linked_grants=None)), hub.public_key(), storage, None),
-            (company, replace(auth, login=replace(login, linked_grants=wrong_linked)),
+            (company, public_auth, hub.public_key(), storage, object()),
+            (uuid4(), public_auth, hub.public_key(), storage, None),
+            (company, public_auth, hub.public_key(), lambda *_: None, None),
+            (company, public_auth, object(), storage, None),
+            (company, replace(public_auth, sessions=object()), hub.public_key(), storage, None),
+            (company, replace(public_auth, login=replace(public_login, linked_grants=None)), hub.public_key(), storage, None),
+            (company, replace(public_auth, login=replace(public_login, linked_grants=wrong_linked)),
              hub.public_key(), wrong_storage, None),
-            (company, replace(auth, login=replace(login, transactions=PostgresOidcTransactionStore(
+            (company, replace(public_auth, login=replace(public_login, transactions=PostgresOidcTransactionStore(
                 pool, encryption_key=encryption, schema="another_fixture"))), hub.public_key(), storage, None),
-            (company, replace(auth, login=replace(login, transactions=PostgresOidcTransactionStore(
+            (company, replace(public_auth, login=replace(public_login, transactions=PostgresOidcTransactionStore(
                 object(), encryption_key=encryption, schema=schema))), hub.public_key(), storage, None),
         ):
             with pytest.raises(ValueError):
-                check_public_binding(*invalid)
+                check_public_binding(*invalid, **approval)
+        for override in (
+            dict(registration=None),
+            dict(registration=replace(registration, registered_by_operator=False)),
+            dict(registration=replace(registration, proof_of_borrower_link_reviewed=False)),
+            dict(issuer_metadata=replace(metadata, token_endpoint=issuer+"/not-reviewed-token")),
+            dict(issuer_metadata=replace(metadata, token_endpoint_auth_methods_supported=("client_secret_basic",))),
+            dict(issuer_metadata=replace(metadata, token_endpoint_auth_methods_supported="none")),
+            dict(signing_keys=replace(signing, jwks_uri=issuer+"/wrong-keys")),
+            dict(signing_keys=replace(signing, source=SimpleNamespace(get_signing_key_from_jwt=lambda _: None))),
+        ):
+            with pytest.raises(ValueError):
+                approve(**override)
+        # The declared service endpoint may be correct while the injected
+        # exchanger alone points elsewhere. These must fail before any I/O.
+        for exchanger in (
+            BackchannelCodeExchanger("https://foreign.example.invalid/token", AUDIENCE, CALLBACK),
+            BackchannelCodeExchanger(issuer+"/other-token", AUDIENCE, CALLBACK),
+            BackchannelCodeExchanger(metadata.token_endpoint, "other-fixture", CALLBACK),
+            BackchannelCodeExchanger(metadata.token_endpoint, AUDIENCE, PUBLIC+"/other-callback"),
+            login.exchanger,  # mock transport
+        ):
+            with pytest.raises(ValueError):
+                approve(replace(public_auth, login=replace(public_login, exchanger=exchanger)))
+        with pytest.raises(ValueError):
+            approve(replace(public_auth, login=replace(public_login, linked_grants=linked)))
+        with pytest.raises(ValueError):
+            approve(replace(public_auth, login=replace(public_login,
+                authorization_endpoint=issuer+"/other-authorize")))
+        with pytest.raises(ValueError):
+            approve(replace(public_auth, login=replace(public_login, id_token_verifier=
+                OidcIdTokenVerifier(issuer, "other-fixture", keys))))
         _bind(app, company, auth=auth, public_key=hub.public_key(), session_token_for=storage)
         app.state.borrower_portal = replace(app.state.borrower_portal, transport=httpx.MockTransport(upstream))
         return app
@@ -999,7 +1058,11 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     app = worker(pool_a)
     async with browser(app) as client:
         assert (await client.post("/api/v1/auth/activate", json={"code":"0"*32, "consent":True})).status_code == 503
-    # Wrong ID/access SID and foreign/unlinked identity fail before any exchange.
+    # Unknown signing kid, wrong ID/access SID and foreign/unlinked identity
+    # fail before any LoanHub exchange.
+    unknown_kid = True
+    await callback(app, expected=401)
+    unknown_kid = False
     invalid_sid = True
     await callback(app, expected=401)
     invalid_sid, presented_subject = False, foreign_subject

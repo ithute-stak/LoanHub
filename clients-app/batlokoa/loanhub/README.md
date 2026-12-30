@@ -541,3 +541,30 @@ is supplied. Independently approved operational connection identities and
 role policy are still required; a one-time pairing does not certify future
 pool connections, actual tenant/link mapping, managed key custody or
 release authorization.
+
+### Reviewed OIDC registration and exact backchannel admission
+
+The public factory still activates no customer login by default. When a
+persistent customer configuration is supplied explicitly, it must additionally
+supply the original `ApprovedStagingRegistration`, `VerifiedOidcMetadata` and
+`PinnedSigningKeys` for the exact existing Batlokoa tenant, audience and
+callback. Operator registration, metadata and borrower-link proof must all
+have been reviewed. Only the reviewed public PKCE client (`none` token
+authentication) is supported. A confidential-client provider needs a separate
+reviewed adapter. Authorization, token and JWKS endpoints must be exact,
+canonical same-issuer HTTPS paths, with no encoded or ambiguous components.
+No endpoint paths are inferred, and no discovery request runs at admission.
+
+The declared endpoints, actual code exchanger, verifiers and linked-grant
+client must agree with the reviewed registration and metadata. The original
+`ApprovedJwksSnapshot` must supply the same bounded RSA public-key snapshot
+to all three verification paths. No arbitrary signing key source, test
+transport, or mismatched token endpoint/client/callback is admitted. The
+linked-grant transport factory uses certificate verification, no environment
+proxy and no automatic retries. The private synthetic tests retain isolated
+mock transports; a separate inert public-shaped configuration tests admission
+without any network call. The persistent callback test uses real synthetic
+signed tokens and the offline key snapshot, including an unknown key ID
+rejected before any upstream grant exchange. This gate is not operator proof:
+actual approved registration, key custody/rotation, provider contract and
+runtime staging evidence are still required before any activation.

@@ -22,6 +22,11 @@ ISSUER = "https://auth.ithute.co.ls"
 AUDIENCE = "batlokoa-customers"
 
 
+def approved_link_transport():
+    """Inert factory for separately approved runtime use, never a network call itself."""
+    return httpx.HTTPTransport(verify=True, trust_env=False, retries=0)
+
+
 def opaque_token(token):
     return isinstance(token, str) and re.fullmatch(r"bp1_[A-Za-z0-9_-]{43}", token) is not None
 

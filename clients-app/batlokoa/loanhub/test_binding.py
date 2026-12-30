@@ -73,11 +73,24 @@ class BindingTest(unittest.TestCase):
         self.assertIsNone(check_public_binding(self.company, None, None, None, None))
         with patch.dict(os.environ, self.env, clear=True):
             for options in ({"payroll_review": object()}, {"public_key": self.key.public_key()},
-                            {"session_token_for": lambda *_: None}):
+                            {"session_token_for": lambda *_: None}, {"registration": object()},
+                            {"issuer_metadata": object()}, {"signing_keys": object()}):
                 # Reject before the cached upstream application is imported or
                 # a synthetic review adapter is ever attached.
                 with self.assertRaises(ValueError):
                     create_app(**options)
+
+    def test_reviewed_provider_urls_are_canonical_exact_origin(self):
+        from loanhub.gateway import _reviewed_issuer_endpoint
+        issuer = "https://auth.ithute.co.ls"
+        for suffix in ("/authorize", "/oauth/token", "/.well-known/jwks.json"):
+            self.assertTrue(_reviewed_issuer_endpoint(issuer, issuer + suffix))
+        for endpoint in (issuer, issuer + "/", issuer + "/token?code=bad",
+                         issuer + "/token#fragment", issuer + "/../token", issuer + "//token",
+                         issuer + "/%2e%2e/token", issuer + "/token\\x", issuer + "/token\n",
+                         issuer + ":443/token", issuer + ".invalid/token",
+                         "https://foreign.example.invalid/token", "http://auth.ithute.co.ls/token"):
+            self.assertFalse(_reviewed_issuer_endpoint(issuer, endpoint), repr(endpoint))
 
     def test_authenticated_staff_context(self):
         def respond(request):
