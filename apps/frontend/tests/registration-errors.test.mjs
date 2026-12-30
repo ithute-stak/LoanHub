@@ -122,19 +122,54 @@ test("evidence rules apply on the corresponding step, including retained profile
   assert.match(page, /<Textarea aria-label="Borrower physical address"[^>]+maxLength=\{500\}/);
 });
 
-test("expiry clears only the matching payroll confirmation", () => {
+function payrollExpiryFixture() {
   const start=page.lastIndexOf("useEffect(() => {",page.indexOf("function invalidateCdasVerification("));
   const block=page.slice(start,page.indexOf("function invalidateCdasVerification("));
-  let current={proof:"first",number:"0000001",expiresAt:Date.now()+10000},expire;
-  const state={cdasVerification:current, useEffect:fn=>fn(),
-    window:{setTimeout:fn=>{expire=fn}},setCdasVerification:fn=>current=fn(current)};
+  let now=999, current={proof:"first",number:"0000001",expiresAt:1000}, expire, cleanup;
+  const windowEvents=new Map(), documentEvents=new Map();
+  const events=(listeners)=>({
+    addEventListener:(name,fn)=>listeners.set(name,fn),
+    removeEventListener:(name,fn)=>{if(listeners.get(name)===fn) listeners.delete(name);},
+  });
+  const state={cdasVerification:current, useEffect:fn=>{cleanup=fn()}, Date:{now:()=>now},
+    window:{...events(windowEvents),setTimeout:fn=>{expire=fn;return 1},clearTimeout:()=>{}},
+    document:events(documentEvents),setCdasVerification:fn=>current=fn(current)};
   runInNewContext(stripTypeScriptTypes(block),state);
-  expire();
-  assert.equal(current.status,"invalid");
-  assert.equal(current.proof,undefined);
-  current={proof:"replacement",status:"verified"};
-  expire();
-  assert.equal(current.status,"verified");
+  return {get current(){return current},replace:value=>{current=value},
+    clock:value=>{now=value},expire:()=>expire(),cleanup:()=>cleanup(),
+    windowEvents,documentEvents};
+}
+
+test("expiry clears only the matching payroll confirmation", () => {
+  const s=payrollExpiryFixture();
+  s.clock(1000);
+  s.expire();
+  assert.equal(s.current.status,"invalid");
+  assert.equal(s.current.proof,undefined);
+  s.replace({proof:"replacement",status:"verified"});
+  s.expire();
+  assert.equal(s.current.status,"verified");
+});
+
+test("returning to a delayed browser tab clears only expired payroll evidence", () => {
+  for(const event of ["focus","visibilitychange"]) {
+    const s=payrollExpiryFixture();
+    const listener=(event==="focus"?s.windowEvents:s.documentEvents).get(event);
+    assert.equal(typeof listener,"function",event);
+    listener();
+    assert.equal(s.current.proof,"first");
+    s.clock(1000);
+    // The browser expiry timer is deliberately not called.
+    listener();
+    assert.equal(s.current.status,"invalid");
+    assert.equal(s.current.proof,undefined);
+    s.replace({proof:"replacement",status:"verified"});
+    listener();
+    assert.equal(s.current.status,"verified");
+    s.cleanup();
+    assert.equal(s.windowEvents.size,0);
+    assert.equal(s.documentEvents.size,0);
+  }
 });
 
 test("Step 3 checks proof expiry even when the browser has delayed the timer",()=>{

@@ -439,12 +439,24 @@ export default function CompanyClientsPage() {
   useEffect(() => {
     const {proof, expiresAt} = cdasVerification;
     if (!proof || !expiresAt) return;
-    const timer = window.setTimeout(() => {
+    function expire() {
       setCdasVerification(current => current.proof === proof
         ? {number: current.number, status: "invalid", message: "CDAS confirmation expired. Verify the payslip again."}
         : current);
-    }, Math.max(0, expiresAt - Date.now()));
-    return () => window.clearTimeout(timer);
+    }
+    // Suspended tabs can defer their timers. Check the deadline again when
+    // staff return so Step 3 and Step 6 cannot keep showing expired evidence.
+    const recheckExpiry = () => {
+      if (expiresAt <= Date.now()) expire();
+    };
+    const timer = window.setTimeout(expire, Math.max(0, expiresAt - Date.now()));
+    window.addEventListener("focus", recheckExpiry);
+    document.addEventListener("visibilitychange", recheckExpiry);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", recheckExpiry);
+      document.removeEventListener("visibilitychange", recheckExpiry);
+    };
   }, [cdasVerification]);
 
   function invalidateCdasVerification() {
