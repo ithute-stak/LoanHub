@@ -284,6 +284,42 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.browser.get(PORTAL)).status_code, 403)
         self.assertEqual(self.paths, [])
 
+    async def test_session_status_and_logout_respect_tenant(self):
+        await self.login()
+        active = self.store.active
+        self.store.active = replace(active, context=replace(active.context, tenant_id=str(uuid4())))
+        self.assertEqual((await self.browser.get("/api/v1/auth/session")).json(),
+                         {"authenticated": False})
+        response = await self.browser.post("/api/v1/auth/logout",
+            headers={"X-CSRF-Token": "sample-proof"})
+        self.assertEqual(response.status_code, 401)
+        self.assertIsNotNone(self.store.active)
+        self.store.active = active
+        self.assertEqual((await self.browser.get("/api/v1/auth/session")).json(),
+                         {"authenticated": True})
+        self.assertEqual(self.paths, [])
+
+    async def test_storage_failure_does_not_fake_logout_or_credential_denial(self):
+        await self.login()
+        async def unavailable(*args, **kwargs):
+            raise RuntimeError("synthetic private DB failure")
+        with patch.object(self.store, "resolve", unavailable):
+            for response in (await self.browser.get("/api/v1/auth/session"),
+                await self.browser.post("/api/v1/auth/logout",
+                    headers={"X-CSRF-Token": "sample-proof"})):
+                self.assertEqual(response.status_code, 503)
+                self.assertIn("no-store", response.headers["cache-control"])
+                self.assertNotIn("synthetic private", response.text)
+                self.assertNotIn("set-cookie", response.headers)
+        with patch.object(self.store, "revoke", unavailable):
+            response = await self.browser.post("/api/v1/auth/logout",
+                headers={"X-CSRF-Token": "sample-proof"})
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("set-cookie", response.headers)
+        self.assertEqual((await self.browser.get("/api/v1/auth/session")).json(),
+                         {"authenticated": True})
+        self.assertEqual(self.paths, [])
+
     async def test_injected_scope_and_writes_never_reach_loanhub(self):
         await self.login()
         for headers in ({"X-Company-ID": str(uuid4())}, {"X-Borrower-ID": str(uuid4())},

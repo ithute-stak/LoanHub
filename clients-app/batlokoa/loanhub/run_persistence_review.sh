@@ -1,0 +1,45 @@
+#!/bin/sh
+# Run ONLY in a fresh, no-network CI namespace. No external database URL.
+set -eu
+work=$(realpath "${1:?Supply a disposable persistence review workspace}")
+python=${2:?Supply the reviewed Python virtualenv executable}
+pgbin=$(realpath "${3:?Supply the PostgreSQL binaries}")
+test -d "$work/gateway"
+test -z "$(ip route show default)"
+test -z "$(ip -6 route show default)"
+test "$(id -u)" -ne 0
+umask 077
+cluster=$(mktemp -d "$work/postgres.XXXXXXXX")
+socket="$cluster/socket"
+mkdir "$socket"
+cleanup() {
+  if test -s "$cluster/data/postmaster.pid"; then
+    "$pgbin/pg_ctl" -D "$cluster/data" -w -m immediate stop
+  fi
+  rm -rf "$cluster"
+}
+trap cleanup EXIT
+"$pgbin/initdb" -D "$cluster/data" --no-locale --encoding=UTF8 \
+  --auth-local=trust --auth-host=reject -U batlokoa_review
+"$pgbin/pg_ctl" -D "$cluster/data" -l "$cluster/postgres.log" -w start \
+  -o "-c listen_addresses='' -c unix_socket_directories='$socket' -c unix_socket_permissions=0700 -p 55439"
+"$pgbin/createdb" -h "$socket" -p 55439 -U batlokoa_review batlokoa_review
+export PERSISTENCE_REVIEW_SOCKET="$socket"
+export BATLOKOA_LINK_TEST_POSTGRES_URL="postgresql://batlokoa_review@/batlokoa_review?host=$socket&port=55439"
+cd "$work/gateway"
+# No preconfigured external schema or provisioned service. All migrations are
+# executed inside the self-created cluster; no TCP listener is opened.
+"$python" -B -m pytest -q -rA \
+    backend/tests/test_sessions_postgres.py \
+    backend/tests/test_oidc_transaction_postgres.py \
+    backend/tests/test_staff_session_store_postgres.py \
+    backend/tests/test_phase38_session_route_postgres.py \
+    test_persistent_review.py --junitxml="$cluster/results.xml"
+"$python" - "$cluster/results.xml" <<'PYTEST_RESULT'
+from xml.etree import ElementTree as ET
+import sys
+cases = ET.parse(sys.argv[1]).findall(".//testcase")
+assert len(cases) >= 27, "Incomplete persistent-session test suite"
+assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
+print(f"Verified {len(cases)} PostgreSQL integration cases without skips")
+PYTEST_RESULT

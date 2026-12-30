@@ -28,7 +28,7 @@ Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/s
 
 Run `python -B -m unittest discover -s loanhub -p 'test_*.py'` with FastAPI, Pydantic 2 and the packages listed above. These synthetic tests verify the request and response contract with an in-memory upstream. They do not certify credentials, actual payroll, registration approval or deployment readiness.
 
-The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. Flutter compilation and the widget test still require an SDK-equipped runner.
+The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. The integrated SDK-equipped runner passed these checks on commit `309b3d91495352d654f3707873acfb76dfa92910`; rerun for later revisions.
 
 ## Integrated compile evidence
 
@@ -40,3 +40,24 @@ portal builds in an isolated network namespace. The compiled assets are verified
 without activating or publishing anything. Flutter 3.50.4 is pinned to the version
 used by the original source CI; a green original-repository run is not proof that
 the integration overlay compiles.
+
+## Persistent authentication certification
+
+The integration overlay now returns a no-store temporary failure when customer or
+staff session storage is unavailable, without claiming logout or clearing a
+still-active cookie. Customer session status and logout reject a cookie scoped
+to another company. Staff session status re-resolves the original stored login
+after upstream identity verification.
+
+The dedicated branch-only persistence job uses `loanhub/persistence_stage.py` to
+stage only manifest-verified source fixtures in a disposable directory. After
+installing reviewed development dependencies, it enters a network namespace and
+runs `run_persistence_review.sh`. The script creates its own short-lived PostgreSQL
+cluster, with a private Unix socket, no TCP listener, random synthetic identities
+and test-only schema changes. It applies only the pinned test fixture schemas in
+that cluster and rejects skipped tests. It verifies the source PostgreSQL stores
+and integration HTTP handlers using simulated signed tokens, including callbacks
+and staff cookies across different gateway instances, tenant denial and revocation.
+No live connection URL is accepted by the runner. The test suite is not a deployed
+staging app or actual customer login; production IdP, keys, vault and tenant
+provisioning are still deliberately unconfigured.

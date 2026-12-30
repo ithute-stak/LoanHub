@@ -1,0 +1,39 @@
+"""Stage only the reviewed original database fixtures, outside the app build."""
+from pathlib import Path
+import shutil
+import sys
+
+from .stage import stage
+from .verify_import import ROOT, verify
+
+ORIGINAL_TESTS = (
+    "test_sessions_postgres.py",
+    "test_oidc_transaction_postgres.py",
+    "test_staff_session_store_postgres.py",
+    "test_phase38_session_route_postgres.py",
+)
+MIGRATIONS = (
+    "001_customer_account_links.sql",
+    "002_customer_sessions.sql",
+    "003_oidc_login_transactions.sql",
+)
+
+
+def prepare(work):
+    paths = verify()
+    stage(work)
+    gateway = work / "gateway"
+    for name in (
+        *("backend/tests/" + name for name in ORIGINAL_TESTS),
+        *("backend/migrations/" + name for name in MIGRATIONS),
+    ):
+        if name not in paths:
+            raise ValueError("Database review fixture missing from pinned source")
+        dest = gateway / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, dest)
+    shutil.copyfile(ROOT / "loanhub/persistent_review_test.py", gateway / "test_persistent_review.py")
+
+
+if __name__ == "__main__":
+    prepare(Path(sys.argv[1]))

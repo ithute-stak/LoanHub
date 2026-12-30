@@ -74,3 +74,53 @@ jobs:
           if [[ "$REVIEW_WORK" == "$RUNNER_TEMP"/batlokoa-review.* ]]; then
             rm -rf -- "$REVIEW_WORK"
           fi
+
+  persistence-review:
+    if: github.ref == 'refs/heads/feat/batlokoa-client-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients-app/batlokoa
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Stage manifest-verified gateway fixtures and test dependencies
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d --tmpdir="$RUNNER_TEMP" batlokoa-persistence.XXXXXXXX)"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          python3 -B -m loanhub.persistence_stage "$work"
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --disable-pip-version-check -r backend/requirements-dev.txt
+          pgbin="$(pg_config --bindir)"
+          for name in initdb pg_ctl createdb; do test -x "$pgbin/$name"; done
+          printf 'pgbin=%s\n' "$pgbin" >> "$GITHUB_OUTPUT"
+      - name: Certify persistent customer and staff sessions in a disposable PostgreSQL cluster
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+          REVIEW_PGBIN: ${{ steps.prepare.outputs.pgbin }}
+        run: |
+          set -euo pipefail
+          # No external database, production config, or HTTP service. PostgreSQL
+          # binds only a private Unix socket in a no-egress namespace.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              sh "$3" "$2" "$2/venv/bin/python" "$4"
+          ' _ "$(id -un)" "$REVIEW_WORK" "$PWD/loanhub/run_persistence_review.sh" "$REVIEW_PGBIN"
+      - name: Remove disposable gateway and database
+        if: always()
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          if [[ "$REVIEW_WORK" == "$RUNNER_TEMP"/batlokoa-persistence.* ]]; then
+            rm -rf -- "$REVIEW_WORK"
+          fi

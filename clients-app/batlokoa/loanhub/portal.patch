@@ -26,7 +26,7 @@
   const items=[details(r),details(review)];
 --- a/backend/app/auth_routes.py
 +++ b/backend/app/auth_routes.py
-@@ -108,11 +108,11 @@
+@@ -108,11 +108,16 @@
                  '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
                  '<p>Use your verified phone number. For first-time access, enter the latest code '
                  'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
@@ -34,12 +34,56 @@
 +                '<a href="/borrower/">Return to borrower sign-in</a></main></html>',
                  status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
                                            "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
++    except Exception:
++        # Persistent storage can be temporarily unavailable. Do not expose a
++        # traceback or pretend that the credentials were rejected.
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
++                            headers={"Cache-Control": "no-store"})
      else:
 -        response = RedirectResponse(config.public_origin.rstrip("/") + "/",
 +        response = RedirectResponse(config.public_origin.rstrip("/") + "/borrower/",
                                      status_code=303,
                                      headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
          max_age = max(0, int((grant.expires_at - datetime.now(timezone.utc)).total_seconds()))
+@@ -134,8 +139,13 @@
+     if config is None:
+         return unavailable()
+     token = request.cookies.get(SESSION_COOKIE, "")
+-    active = await config.sessions.resolve(token)
+-    return JSONResponse({"authenticated": active is not None},
++    try:
++        active = await config.sessions.resolve(token)
++    except Exception:
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
++                            headers={"Cache-Control": "no-store"})
++    return JSONResponse({"authenticated": active is not None and
++                         active.context.tenant_id == str(config.login.tenant_id)},
+                         headers={"Cache-Control": "no-store"})
+ 
+ 
+@@ -152,12 +162,17 @@
+     if not csrf or request.cookies.get('__Host-batlokoa_csrf') != csrf:
+         return JSONResponse({'code': 'CSRF_REJECTED'}, status_code=403,
+                             headers={'Cache-Control': 'no-store'})
+-    active = await config.sessions.resolve(
+-        token, csrf_token=csrf, require_csrf=True)
+-    if active is None:
+-        return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401,
++    try:
++        active = await config.sessions.resolve(
++            token, csrf_token=csrf, require_csrf=True)
++        if active is None or active.context.tenant_id != str(config.login.tenant_id):
++            return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401,
++                                headers={"Cache-Control": "no-store"})
++        await config.sessions.revoke(token)
++    except Exception:
++        # Never clear a still-active cookie or return success on a storage outage.
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
+                             headers={"Cache-Control": "no-store"})
+-    await config.sessions.revoke(token)
+     response = JSONResponse({"logged_out": True},
+                             headers={"Cache-Control": "no-store"})
+     response.delete_cookie(SESSION_COOKIE, secure=True, httponly=True,
 --- a/backend/app/sessions.py
 +++ b/backend/app/sessions.py
 @@ -17,7 +17,10 @@
@@ -345,3 +389,61 @@
      except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError):
          return JSONResponse(
              {"code": "REGISTRATION_READINESS_UNAVAILABLE"},
+--- a/backend/app/staff_login_routes.py
++++ b/backend/app/staff_login_routes.py
+@@ -281,16 +281,23 @@
+     if cfg is None:
+         return _response("STAFF_LOGIN_DISABLED", 503)
+     session = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(session)
+-    if record is None:
+-        return _response("UNAUTHENTICATED", 401)
+-    try:
+-        identity = cfg.verifier.verify(record.access_token)
++    try:
++        record = cfg.store.resolve(session)
++        if record is None:
++            return _response("UNAUTHENTICATED", 401)
++        try:
++            identity = cfg.verifier.verify(record.access_token)
++        except StaffVerificationTemporary:
++            raise
++        except StaffVerificationUnavailable:
++            cfg.store.revoke(session)
++            return _response("UNAUTHENTICATED", 401)
++        # Verification may take longer than the login's remaining lifetime.
++        from loanhub.gateway import staff_session_current
++        if not staff_session_current(cfg, session, record):
++            return _response("UNAUTHENTICATED", 401)
+     except StaffVerificationTemporary:
+         return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+-    except StaffVerificationUnavailable:
+-        cfg.store.revoke(session)
+-        return _response("UNAUTHENTICATED", 401)
+     return JSONResponse({
+         "authenticated": True,
+         "role": identity.role,
+@@ -331,7 +338,10 @@
+     if not _same_origin(request, cfg.public_origin):
+         return _response("FORBIDDEN_ORIGIN", 403)
+     session = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(session)
++    try:
++        record = cfg.store.resolve(session)
++    except StaffVerificationTemporary:
++        return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+     csrf = request.headers.get("x-csrf-token", "")
+     # An absent or expired local session is already logged out. A same-origin
+     # request may clear stale cookies, but an active session still needs CSRF.
+@@ -340,7 +350,10 @@
+                 not secrets.compare_digest(csrf, record.csrf_token) or
+                 request.cookies.get(CSRF_COOKIE) != csrf):
+             return _response("CSRF_REJECTED", 403)
+-        cfg.store.revoke(session)
++        try:
++            cfg.store.revoke(session)
++        except StaffVerificationTemporary:
++            return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+         _record_logout_event(request, cfg, record)
+     response = JSONResponse({"logged_out": True}, headers=NO_STORE)
+     response.delete_cookie(COOKIE, secure=True, httponly=True,
