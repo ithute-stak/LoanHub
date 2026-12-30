@@ -84,6 +84,23 @@ class Contracts(unittest.TestCase):
         self.assertIn("NoRedirect", probe)
         self.assertNotIn("/clients/register", probe)
 
+    def test_browser_smoke_uses_private_trusted_tls_and_no_release_actions(self):
+        shell = source("loanhub/browser_review.sh")
+        browser = source("loanhub/browser_review.cjs")
+        self.assertIn("test -z \"$(ip route show default)\"", shell)
+        self.assertIn('test -z "$(ip -6 route show default)"', shell)
+        self.assertIn('sql:$HOME/.pki/nssdb', shell)
+        self.assertIn('openssl verify -CAfile ca.pem -verify_hostname batlokoa.co.ls', shell)
+        self.assertNotIn("--no-sandbox", browser)
+        self.assertNotIn("--ignore-certificate-errors", browser)
+        self.assertNotIn("--disable-web-security", browser)
+        self.assertIn("server.listen(0,'127.0.0.1'", browser)
+        self.assertIn("MAP batlokoa.co.ls 127.0.0.1, MAP * ~NOTFOUND", browser)
+        self.assertIn("window.isSecureContext", browser)
+        self.assertIn("document.cookie", browser)
+        self.assertIn("assert.deepEqual(crossOrigin,[])", browser)
+        self.assertNotIn("/api/v1/staff/clients/register", browser)
+
     def test_company_build_retains_released_attendance_features(self):
         # Preserve the original production UI switches without activating any
         # server feature or introducing location monitoring into the review.

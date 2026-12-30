@@ -87,6 +87,35 @@ jobs:
           set -euo pipefail
           sh loanhub/package_review.sh "$REVIEW_WORK" "$REVIEW_WORK/wheel-cache"
           sh loanhub/routing_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Prepare local browser test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Ephemeral runner toolchain acquisition only. Do not install a
+          # trust anchor in the runner's normal account or system trust store.
+          command -v google-chrome
+          if ! command -v certutil; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libnss3-tools
+          fi
+          google-chrome --version
+          node --version
+      - name: Exercise compiled portals in isolated Chromium with trusted disposable TLS
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          browserhome="$REVIEW_WORK/browser-home"
+          mkdir -m 0700 "$browserhome"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C.UTF-8 GITHUB_ACTIONS=true \
+              sh "$4" "$5" "$6" "$7"
+          ' _ "$(id -un)" "$PATH" "$browserhome" "$PWD/loanhub/browser_review.sh" \
+              "$REVIEW_WORK/build" "$(command -v google-chrome)" "$PWD/loanhub/browser_review.cjs"
       - name: Remove temporary review outputs
         if: always()
         shell: bash

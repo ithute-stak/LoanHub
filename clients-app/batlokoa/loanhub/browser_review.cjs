@@ -1,0 +1,304 @@
+/* Disposable compiled Flutter browser smoke with synthetic BFF responses.
+ * Runs only in a no-egress CI network namespace, on loopback HTTPS, with a
+ * fresh browser profile. The fixture is not part of the packaged gateway. */
+'use strict';
+const assert = require('node:assert/strict');
+const {spawn} = require('node:child_process');
+const {randomBytes} = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const https = require('node:https');
+const {setTimeout: sleep} = require('node:timers/promises');
+
+const build = path.resolve(process.argv[2]), chromePath = process.argv[3];
+const home = process.env.HOME;
+assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
+const sessionName = '__Host-batlokoa_session', csrfName = '__Host-batlokoa_csrf';
+const proof = randomBytes(32).toString('base64url');
+const credential = randomBytes(48).toString('base64url');
+const reference = 'SYNTHETIC-PORTFOLIO-REVIEW';
+const apiCalls = [], staticCalls = [], unexpected = [];
+let origin, revoked = false, browser, browserSocket, pageSocket;
+
+function json(res, status, body, headers = {}) {
+  res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store',...headers});
+  res.end(JSON.stringify(body));
+}
+const mime = {'.html':'text/html; charset=utf-8','.js':'application/javascript',
+  '.mjs':'application/javascript','.json':'application/json','.wasm':'application/wasm',
+  '.webp':'image/webp','.png':'image/png','.svg':'image/svg+xml','.ico':'image/x-icon',
+  '.css':'text/css','.woff2':'font/woff2','.ttf':'font/ttf','.otf':'font/otf'};
+const server = https.createServer({
+  key: fs.readFileSync(path.join(home,'tls/server.key')),
+  cert: fs.readFileSync(path.join(home,'tls/server.pem')),
+}, (req,res) => {
+  try {
+    const url = new URL(req.url, origin);
+    if (req.headers.host !== new URL(origin).host || url.origin !== origin) {
+      unexpected.push('invalid host');
+      return json(res,403,{code:'FORBIDDEN'});
+    }
+    const route = url.pathname;
+    const cookies = Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean)
+      .map(part => part.trim().split('=')));
+    if (route.startsWith('/api/')) {
+      apiCalls.push([req.method,route]);
+      if (req.method === 'GET' && route === '/api/v1/staff/session') {
+        return json(res,401,{code:'SIGN_IN'});
+      }
+      const authorized = !revoked && cookies[sessionName] === credential;
+      if (req.method === 'GET' && route === '/api/v1/me/portal') {
+        if (!cookies[sessionName] || revoked) return json(res,401,{code:'SIGN_IN'});
+        if (!authorized) return json(res,403,{code:'FORBIDDEN'});
+        return json(res,200,{agreements:[],product:null,
+          applications:[], loans:[{reference,balance_minor:12001,status:'active',
+          schedule:[{number:1,due:'2027-01-23',due_minor:12001,paid_minor:0,status:'pending'}]}],
+          agreement_documents_available:false,expires_in:300,csrf:proof});
+      }
+      if (req.method === 'POST' && route === '/api/v1/auth/logout') {
+        if (!authorized || cookies[csrfName] !== proof || req.headers['x-csrf-token'] !== proof ||
+            req.headers.origin !== origin || req.headers['sec-fetch-site'] !== 'same-origin') {
+          unexpected.push('logout proof rejected');
+          return json(res,403,{code:'FORBIDDEN'});
+        }
+        revoked = true;
+        return json(res,200,{logged_out:true},{'Set-Cookie':[
+          sessionName+'=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0',
+          csrfName+'=; Path=/; Secure; SameSite=Strict; Max-Age=0']});
+      }
+      unexpected.push('Unexpected API: '+req.method+' '+route);
+      return json(res,503,{code:'DISABLED'});
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      unexpected.push('Unexpected static method'); return json(res,405,{code:'DENIED'});
+    }
+    const app = route.startsWith('/borrower/') ? 'borrower' : 'company';
+    const root = path.join(build,app);
+    const relative = decodeURIComponent(app === 'borrower' ? route.slice('/borrower/'.length) : route.slice(1));
+    const file = path.resolve(root,relative || 'index.html');
+    if (!file.startsWith(root+path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+      res.writeHead(404); return res.end();
+    }
+    staticCalls.push(route);
+    res.writeHead(200,{'Content-Type':mime[path.extname(file)] || 'application/octet-stream',
+      'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY',
+      'Referrer-Policy':'no-referrer','Permissions-Policy':'camera=(), microphone=(), geolocation=()'});
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).pipe(res);
+  } catch (_) { unexpected.push('fixture request rejected'); json(res,400,{code:'DENIED'}); }
+});
+
+class CDP {
+  constructor(url) {
+    this.socket = new WebSocket(url);
+    this.sequence = 0; this.pending = new Map(); this.listeners = new Map();
+    this.opened = new Promise((resolve,reject) => {
+      this.socket.addEventListener('open',resolve,{once:true});
+      this.socket.addEventListener('error',() => reject(new Error('Local DevTools connection failed')),{once:true});
+    });
+    this.socket.addEventListener('message',event => {
+      const msg = JSON.parse(event.data);
+      if (msg.id) {
+        const item = this.pending.get(msg.id);
+        if (!item) return;
+        clearTimeout(item.timer); this.pending.delete(msg.id);
+        if (msg.error) item.reject(new Error('DevTools '+item.method+': '+msg.error.message));
+        else item.resolve(msg.result);
+      } else if (msg.method) {
+        for (const listener of this.listeners.get(msg.method)||[]) listener(msg.params);
+      }
+    });
+  }
+  on(method, listener) {
+    const list = this.listeners.get(method)||[];
+    list.push(listener); this.listeners.set(method,list);
+  }
+  async send(method,params={}) {
+    await this.opened;
+    const id=++this.sequence;
+    return new Promise((resolve,reject) => {
+      const timer=setTimeout(() => { this.pending.delete(id); reject(new Error('DevTools timeout: '+method)); },15000);
+      this.pending.set(id,{resolve,reject,timer,method});
+      this.socket.send(JSON.stringify({id,method,params}));
+    });
+  }
+  close() { this.socket.close(); }
+}
+async function until(action, description, seconds=45) {
+  const deadline=Date.now()+seconds*1000;
+  let last;
+  while (Date.now()<deadline) {
+    last=await action();
+    if (last) return last;
+    await sleep(250);
+  }
+  throw new Error('Timed out waiting for '+description);
+}
+function evaluate(socket, expression) {
+  return socket.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true}).then(r => {
+    assert(!r.exceptionDetails,'Rendered page evaluation failed');
+    return r.result.value;
+  });
+}
+async function navigation(socket, route) {
+  const full=origin+route;
+  const result=await socket.send('Page.navigate',{url:full});
+  assert(!result.errorText,'Local TLS navigation failed: '+result.errorText);
+  assert(result.loaderId,'Navigation did not create a new document');
+  await until(async () => {
+    const frame=(await socket.send('Page.getFrameTree')).frameTree.frame;
+    return frame.loaderId === result.loaderId && await evaluate(socket,
+      'location.href === '+JSON.stringify(full)+' && document.readyState !== "loading" && window.isSecureContext');
+  }, 'trusted HTTPS document');
+}
+// Flutter exposes its accessibility activation placeholder when web semantics
+// are not active. Search composed trees rather than relying on canvas pixels.
+const findPlaceholder = `(() => {
+  const search = root => {
+    for (const e of root.querySelectorAll('*')) {
+      if (e.localName === 'flt-semantics-placeholder' || e.getAttribute('aria-label') === 'Enable accessibility') {
+        const r=e.getBoundingClientRect();
+        if (r.width && r.height) return {x:r.left+r.width/2,y:r.top+r.height/2};
+      }
+      if (e.shadowRoot) { const result=search(e.shadowRoot); if (result) return result; }
+    }
+    return null;
+  };
+  return search(document);
+})()`;
+async function clickPoint(socket, {x,y}) {
+  await socket.send('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',clickCount:1});
+  await socket.send('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',clickCount:1});
+}
+async function tree(socket) {
+  const result=await socket.send('Accessibility.getFullAXTree');
+  return result.nodes.filter(n => !n.ignored);
+}
+async function waitLabel(socket,label) {
+  let activated=false;
+  return until(async () => {
+    const nodes=await tree(socket);
+    const found=nodes.find(n => String(n.name?.value||'').includes(label));
+    if (found) return found;
+    if (!activated) {
+      const point=await evaluate(socket,findPlaceholder);
+      if (point && point.x >= 0 && point.y >= 0) {
+        await clickPoint(socket,point);
+        activated=true;
+      }
+    }
+    return false;
+  },'rendered Flutter label '+label);
+}
+async function noLabels(socket, labels) {
+  const text=(await tree(socket)).map(n => n.name?.value||'').join('\n');
+  for (const label of labels) assert(!text.includes(label),'Unexpected visible label: '+label);
+}
+async function clickLabel(socket,label) {
+  const found=await waitLabel(socket,label);
+  const candidate=(await tree(socket)).find(n=>n.role?.value==='button' && n.name?.value===label && n.backendDOMNodeId)||found;
+  assert(candidate.backendDOMNodeId,'Rendered button lacks DOM node');
+  let point;
+  try {
+    const model=(await socket.send('DOM.getBoxModel',{backendNodeId:candidate.backendDOMNodeId})).model;
+    const q=model.border;
+    point={x:(q[0]+q[2]+q[4]+q[6])/4,y:(q[1]+q[3]+q[5]+q[7])/4};
+  } catch (_) {
+    const {object}=await socket.send('DOM.resolveNode',{backendNodeId:candidate.backendDOMNodeId});
+    const result=await socket.send('Runtime.callFunctionOn',{
+      objectId:object.objectId,returnByValue:true,
+      functionDeclaration:'function(){const e=this.nodeType===1?this:this.parentElement; const r=e.getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2};}'});
+    point=result.result.value;
+  }
+  assert(point && Number.isFinite(point.x) && Number.isFinite(point.y),'Invalid rendered button position');
+  await clickPoint(socket,point);
+}
+async function cookie(socket,name,value,httpOnly) {
+  const result=await socket.send('Network.setCookie',{name,value,url:origin+'/',path:'/',
+    secure:true,httpOnly,sameSite:'Strict'});
+  assert(result.success,'Could not install synthetic secure cookie');
+}
+
+async function main() {
+  await new Promise((resolve,reject) => {
+    server.once('error',reject); server.listen(0,'127.0.0.1',resolve);
+  });
+  origin='https://batlokoa.co.ls:'+server.address().port;
+  const profile=path.join(home,'chrome-profile');
+  const errors=[];
+  browser=spawn(chromePath, ['--headless=new','--no-first-run','--no-default-browser-check',
+    '--disable-background-networking','--disable-component-update','--disable-sync',
+    '--no-proxy-server','--force-renderer-accessibility','--window-size=1280,1000',
+    '--host-resolver-rules=MAP batlokoa.co.ls 127.0.0.1, MAP * ~NOTFOUND',
+    '--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],
+    {stdio:['ignore','ignore','pipe']});
+  browser.stderr.on('data',chunk => { errors.push(chunk.toString()); if(errors.length>30)errors.shift(); });
+  let browserExit;
+  browser.once('exit',code=>{browserExit=code??-1;});
+  const portFile=path.join(profile,'DevToolsActivePort');
+  await until(() => {
+    if (browserExit!==undefined) throw new Error('Chrome exited before DevTools: '+errors.join('').slice(-1800));
+    return fs.existsSync(portFile);
+  },'sandboxed Chrome startup',25);
+  const [port, socketPath]=fs.readFileSync(portFile,'utf8').trim().split('\n');
+  assert(/^\d+$/.test(port) && socketPath.startsWith('/devtools/browser/'));
+  browserSocket=new CDP('ws://127.0.0.1:'+port+socketPath);
+  const {targetId}=await browserSocket.send('Target.createTarget',{url:'about:blank'});
+  pageSocket=new CDP('ws://127.0.0.1:'+port+'/devtools/page/'+targetId);
+  for(const domain of ['Page','Network','DOM','Accessibility','Runtime']) await pageSocket.send(domain+'.enable');
+  await pageSocket.send('Network.setCacheDisabled',{cacheDisabled:true});
+  // Every page HTTP(S) request must remain on the isolated fixture origin.
+  const crossOrigin=[];
+  pageSocket.on('Network.requestWillBeSent',({request})=>{
+    if (/^https?:/.test(request.url) && new URL(request.url).origin !== origin)
+      crossOrigin.push(new URL(request.url).origin);
+  });
+
+  await navigation(pageSocket,'/');
+  await waitLabel(pageSocket,'Employee sign in');
+  assert(apiCalls.some(([m,p])=>m==='GET'&&p==='/api/v1/staff/session'));
+  assert(staticCalls.includes('/main.dart.js'));
+  assert(!staticCalls.includes('/borrower/main.dart.js'));
+
+  // Signed out / denied user sees the correct borrower screen, never staff
+  // content or the previously unseen synthetic loan.
+  await navigation(pageSocket,'/borrower/');
+  await waitLabel(pageSocket,'Sign in to Batlokoa');
+  await noLabels(pageSocket,['Employee sign in',reference]);
+  assert(staticCalls.includes('/borrower/main.dart.js'));
+  await cookie(pageSocket,sessionName,'unlinked-synthetic-session',true);
+  await navigation(pageSocket,'/borrower/');
+  await waitLabel(pageSocket,'We could not verify your Batlokoa client account');
+  await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
+
+  await cookie(pageSocket,sessionName,credential,true);
+  await cookie(pageSocket,csrfName,proof,false);
+  await navigation(pageSocket,'/borrower/');
+  await waitLabel(pageSocket,reference);
+  await waitLabel(pageSocket,'M 120.01 outstanding');
+  await noLabels(pageSocket,['Apply for a loan','Sign in to Batlokoa','Employee sign in']);
+  const visible=await evaluate(pageSocket,'document.cookie');
+  assert(!visible.includes(sessionName) && !visible.includes(credential) && visible.includes(csrfName+'='));
+  await clickLabel(pageSocket,'M 120.01 outstanding');
+  await waitLabel(pageSocket,'2027-01-23');
+  await waitLabel(pageSocket,'Scheduled M 120.01');
+  // Use the rendered UI for sign out; fixture enforces same-origin and CSRF.
+  await clickLabel(pageSocket,'Sign out');
+  await waitLabel(pageSocket,'Sign in to Batlokoa');
+  await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
+  assert(revoked && apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/auth/logout').length===1);
+  await navigation(pageSocket,'/borrower/');
+  await waitLabel(pageSocket,'Sign in to Batlokoa');
+  await noLabels(pageSocket,[reference]);
+  assert.deepEqual(crossOrigin,[]);
+  assert.deepEqual(unexpected,[]);
+  console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed');
+}
+
+main().catch(error=>{console.error(error.message);process.exitCode=1;}).finally(async()=>{
+  try { if(pageSocket)pageSocket.close(); if(browserSocket)await browserSocket.send('Browser.close'); }catch(_){}
+  try { if(browserSocket)browserSocket.close(); }catch(_){}
+  if(browser)browser.kill('SIGTERM');
+  server.closeAllConnections?.();
+  server.close();
+});

@@ -28,7 +28,7 @@ Only a verified staff deployment with lending mode `read` mounts `POST /api/v1/s
 
 Run `python -B -m unittest discover -s loanhub -p 'test_*.py'` with FastAPI, Pydantic 2 and the packages listed above. These synthetic tests verify the request and response contract with an in-memory upstream. They do not certify credentials, actual payroll, registration approval or deployment readiness.
 
-The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. The integrated SDK-equipped runner passed these checks on commit `da1ffcdea7299f140fe029fac259c43b71862251`; rerun for later revisions.
+The Flutter overlay and its widget test live outside the original source tree. Run the independent build in a disposable working directory with Git, Flutter and Python installed. The build applies both registration and portal patches only to a temporary copy. For a review that cannot reach the authenticated read gateway, the dialog reports that the estimate is unavailable. It does not fall back to a demo amount. The integrated SDK-equipped runner passed these checks on commit `5a7e4536b05fbefc91e5f3b0b72bb5970702ad9f`; rerun for later revisions.
 
 ## Integrated compile evidence
 
@@ -148,3 +148,28 @@ It deliberately sends the borrower path to the wrong local portal, checks
 that the mismatch is detected, restores the saved config and repeats the
 same checks. All temporary routes and containers are removed. This is not a
 live TLS/DNS or cutover test, and it never reads an existing deployment.
+
+## Compiled browser review
+
+The branch-only browser review additionally tests the actual compiled Flutter
+portals in a fresh sandboxed Chrome profile. It creates a new private TLS
+test CA inside a disposable home, trusts that CA only in the temporary NSS
+database, and serves synthetic BFF responses and compiled assets from a
+random HTTPS port on loopback. The private network namespace has no default
+route and Chrome's host resolver maps the Batlokoa host only to that local
+fixture. The browser sandbox and certificate validation must remain enabled.
+No production credential, DNS, route, certificate request or external
+request is used; a missing sandbox or untrusted certificate fails the test.
+
+The test exercises the staff sign-in screen, the borrower sign-in and denied
+account states, a synthetic authenticated portfolio with exact cents and
+repayment schedule, the secure HttpOnly session cookie, the real Flutter
+sign-out action and subsequent denial of private data. Only the fixture's
+local logout POST is allowed; no registration, activation or finance command
+is submitted. These are browser/compiled UI tests of a **synthetic response
+fixture**, not a browser-driven real LoanHub login or full deployed gateway.
+The actual persistent/authenticated ASGI handlers and routing are separately
+exercised by the PostgreSQL and private Caddy/Nginx gates.
+
+The browser fixture and its temporary trust store are not packaged with the
+app. Its initial CI result must be verified before claiming browser coverage.
