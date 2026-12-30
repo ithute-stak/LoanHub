@@ -505,3 +505,39 @@ checks, the schema/ACL and quarantine reviews, and managed secret and issuer
 approval remain independently necessary. The test-only payroll and JWT
 compatibility harnesses continue to use the private staged binding; do not
 wire them into the public factory or expose their synthetic results.
+
+### Cross-driver database identity rehearsal (private, never startup)
+
+A matching schema string on the asynchronous customer-session/OIDC store
+and the synchronous encrypted-grant vault is not proof that both connections
+reach the same database. The explicit `inspect_storage_pair` review accepts
+the exact independently approved asynchronous pool and synchronous factory,
+a schema and two expected authenticated login roles. In read-only
+repeatable-read transactions it verifies the actual login and effective
+role, primary/non-recovery state, transaction read-only flag, database
+catalog identity, schema usage and the six ordinary persistent auth
+relation identities. It also checks a randomly selected nonblocking
+transaction-level advisory lock: the synchronous connection must observe
+the asynchronous lock held, then acquire it after the asynchronous
+transaction ends. It retains the same synchronous connection across both
+observations; every transaction and lock is released on exit. This shared
+database-local lock domain is stronger evidence than matching names/OIDs
+alone. There are no durable row, schema or permissions writes, no borrower
+row reads, and no returned catalog IDs, credential material or challenge
+values. An unavailable or unexpectedly held challenge fails rather than
+waiting/retrying. This transient lock proof must be performed only in the
+isolated review, never as an automatic service/readiness/startup check or
+against production.
+
+The disposable PostgreSQL case includes a second separately created
+database with the same schema and relation names and expected runtime role,
+and requires the pairing check to reject it. It also checks a wrong
+authenticated login, missing schema, intentionally occupied challenge, lock
+release after success and rejection, and unchanged empty auth tables. The
+actual isolated linked-callback/browser test pairs each of its two worker
+pools with the restricted grant vault factory before any synthetic
+authentication. No new deployment setting, live connection or access grant
+is supplied. Independently approved operational connection identities and
+role policy are still required; a one-time pairing does not certify future
+pool connections, actual tenant/link mapping, managed key custody or
+release authorization.

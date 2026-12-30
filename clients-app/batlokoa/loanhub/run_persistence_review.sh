@@ -69,13 +69,14 @@ if sys.argv[2] == "6":
         "test_existing_linked_grant_callback_restart_and_isolation",
         "test_synthetic_payroll_browser_transport_and_staff_session_isolation"}, "Incomplete browser/persistence cases"
 else:
-    assert len(cases) >= 34
+    assert len(cases) >= 35
     assert {"test_existing_linked_grant_callback_restart_and_isolation",
             "test_linked_grant_concurrent_callbacks_share_authenticated_slot",
             "test_synthetic_payroll_browser_transport_and_staff_session_isolation",
             "test_integrated_grant_schema_preflight",
             "test_linked_runtime_role_denies_link_and_auth_schema_mutation",
-            "test_quarantined_auth_backup_recovery_rejects_stale_credentials"} <= {
+            "test_quarantined_auth_backup_recovery_rejects_stale_credentials",
+            "test_cross_driver_storage_pair_rejects_independent_database"} <= {
                 case.get("name") for case in cases}, "Incomplete linked-grant regression cases"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")

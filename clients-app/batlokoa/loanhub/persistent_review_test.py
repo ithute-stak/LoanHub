@@ -861,12 +861,17 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE
     schema, make_pool, admin = local_database
     pool_a, pool_b = await restricted_runtime.make_pool(), await restricted_runtime.make_pool()
-    from loanhub.persistence_preflight import inspect_persistence_schema, inspect_runtime_permissions
+    from loanhub.persistence_preflight import (
+        inspect_persistence_schema, inspect_runtime_permissions, inspect_storage_pair,
+    )
     assert (await inspect_persistence_schema(pool_a, schema=schema)).ready
     for pool in (pool_a, pool_b):
         permissions = await inspect_runtime_permissions(pool, schema=schema,
                                                         expected_role=restricted_runtime.role)
         assert permissions.ready, permissions
+        paired = await inspect_storage_pair(pool, restricted_runtime.connect, schema=schema,
+            expected_async_role=restricted_runtime.role, expected_sync_role=restricted_runtime.role)
+        assert paired.ready, paired
     company, borrower, subject, sid, user = (uuid4() for _ in range(5))
     foreign, foreign_subject = uuid4(), uuid4()
     links = PostgresCustomerLinkStore(await make_pool(), schema=schema)
@@ -1458,3 +1463,66 @@ async def test_quarantined_auth_backup_recovery_rejects_stale_credentials(local_
                     owner.execute(f"DROP POLICY fixture_hide_recovery ON {populate}")
                     owner.execute(f"DROP OWNED BY {ident}")
                     owner.execute(f"DROP ROLE {ident}")
+
+
+@pytest.mark.asyncio
+async def test_cross_driver_storage_pair_rejects_independent_database(
+        local_database, restricted_runtime, monkeypatch):
+    """Real database-local lock challenge; only the freshly created test cluster."""
+    from loanhub.persistence_preflight import inspect_storage_pair, PAIR_LOCK_SYNC, COLUMNS
+    schema, _, admin = local_database
+    pool = await restricted_runtime.make_pool()
+    role = restricted_runtime.role
+    async def probe(connect=restricted_runtime.connect, *, name=schema, sync_role=role):
+        return await inspect_storage_pair(pool, connect, schema=name,
+            expected_async_role=role, expected_sync_role=sync_role)
+
+    # Keep the randomly generated synthetic challenge fixed only in this test
+    # to demonstrate that no transaction-level lock leaks on either outcome.
+    challenge = secrets.randbits(63)
+    original = secrets.randbits
+    monkeypatch.setattr(secrets, "randbits", lambda bits: challenge if bits == 63 else original(bits))
+    good = await probe()
+    assert good.ready, good
+    with restricted_runtime.connect() as fresh, fresh.transaction():
+        assert fresh.execute(PAIR_LOCK_SYNC, (challenge,)).fetchone() == (True,)
+        # Independent async connection cannot take the same lock. The probe
+        # fails instead of waiting or retrying and cannot release our lock.
+        held = await probe()
+        assert not held.ready and held.failure == "challenge_unavailable", held
+        with restricted_runtime.connect() as peer, peer.transaction():
+            assert peer.execute(PAIR_LOCK_SYNC, (challenge,)).fetchone() == (False,)
+    assert (await probe()).ready
+
+    assert (await probe(name="missing_fixture")).failure == "relation_binding"
+    assert (await probe(sync_role="wrong_fixture_role")).failure == "login_identity"
+    assert (await probe(lambda: psycopg.connect(URL))).failure == "login_identity"
+
+    # A second database in the same local cluster with the identical schema
+    # and relation names plus the correct runtime login is NOT the same
+    # database. The lock namespace, not a schema-name assertion, exposes it.
+    other = "integrated_pair_" + uuid4().hex
+    await admin.execute(f'CREATE DATABASE "{other}"')
+    try:
+        with psycopg.connect(URL, dbname=other) as owner:
+            owner.execute(f'CREATE SCHEMA "{schema}"')
+            for name in ("001_customer_account_links", "002_customer_sessions",
+                         "003_oidc_login_transactions", "004_customer_grants"):
+                owner.execute(Path("backend/migrations", name + ".sql").read_text()
+                              .replace('"public".', f'"{schema}".'))
+            owner.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO "{role}"')
+        def different():
+            return psycopg.connect(URL, dbname=other, user=role)
+        wrong = await probe(different)
+        assert not wrong.ready and wrong.failure == "lock_domain_mismatch", wrong
+        # Wrong target tries and acquires its own copy of the lock, then must
+        # release it as well as the original async lock when rejecting it.
+        with different() as conn, conn.transaction():
+            assert conn.execute(PAIR_LOCK_SYNC, (challenge,)).fetchone() == (True,)
+        assert (await probe()).ready
+    finally:
+        await admin.execute(f'DROP DATABASE "{other}"')
+
+    # Verify the entire pairing rehearsal touched no authentication rows.
+    for relation in COLUMNS:
+        assert await admin.fetchval(f'SELECT count(*) FROM "{schema}"."{relation}"') == 0

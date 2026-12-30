@@ -450,3 +450,33 @@ and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52847501710
 The named backup/restore quarantine case passed in the 34-case PostgreSQL
 suite without skips; compiled and isolated routing/browser gates also passed.
 The public factory admission change requires the next exact-head review.
+
+### Async/sync persistent storage identity pairing
+
+The preceding exact draft `24c1a7affde655210895d139d0eaa500157d02eb`
+passed [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52849480271)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52849491578):
+210 Flutter cases, 34 PostgreSQL cases, three combined persistent browser cases.
+
+A schema-name match at factory admission does not attest the actual database
+reached by the two drivers. This candidate provides an explicit isolated
+pairing rehearsal using the exact configured login identities and ordinary
+catalog relations, and a nonblocking random database-local transaction
+advisory lock in read-only transactions. The paired synchronous connection
+must see the held lock, then acquire it after release. The required real
+PostgreSQL case denies a separate disposable database with the same schema
+and relation names, wrong authenticated roles, a missing schema, and an
+already occupied challenge. It checks release on both outcomes and no durable
+data changes. Both persistent linked-callback worker pools are paired against
+their actual restricted vault factory before synthetic login in the combined
+browser suite. Reported failures are fixed codes, not database IDs or secrets.
+No operational credential, connection, database or deployment authorization
+is supplied, and the review is never automatic at startup.
+
+Local evidence: 62 discovered Python tests, 362 original source hashes and
+manifest staging/syntax checks; fresh isolated PostgreSQL/Flutter/full CI
+required at the exact candidate. Operator approval of the actual tenant,
+identity provider, database identities/roles, latest revocation and evidence
+retention, managed keys and real payroll/document integration and
+controlled staging/cutover remain unverified; point-in-time synthetic
+attestation is not release approval or a 99% claim.

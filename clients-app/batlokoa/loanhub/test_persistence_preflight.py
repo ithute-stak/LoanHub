@@ -251,3 +251,39 @@ class RecoveryStateTest(unittest.TestCase):
         for schema, scope in (("bad;sql", "customer"), ("pg_catalog", "staff"), ("fixture", "anything")):
             with self.assertRaises(ValueError):
                 inspect_recovery_state(lambda: None, schema=schema, scope=scope)
+
+
+class StoragePairTest(unittest.IsolatedAsyncioTestCase):
+    async def test_pair_admission_and_catalog_are_fail_closed(self):
+        from loanhub.persistence_preflight import (
+            COLUMNS, _pair_catalog, _pair_failure, inspect_storage_pair,
+        )
+        identity = dict(effective_role="fixture_runtime", login_role="fixture_runtime",
+                        in_recovery=False, read_only=True)
+        self.assertIsNone(_pair_failure(identity, "fixture_runtime"))
+        self.assertEqual(_pair_failure(None, "fixture_runtime"), "catalog_unavailable")
+        for field, wrong in (("effective_role", "different"), ("login_role", "different")):
+            self.assertEqual(_pair_failure({**identity, field: wrong}, "fixture_runtime"),
+                             "login_identity")
+        for field, wrong in (("in_recovery", True), ("read_only", False)):
+            self.assertEqual(_pair_failure({**identity, field: wrong}, "fixture_runtime"),
+                             "transaction_or_replica")
+        rows = [dict(relation=name, relation_oid=i+1, schema_oid=100)
+                for i, name in enumerate(COLUMNS)]
+        self.assertEqual(set(_pair_catalog(rows)), set(COLUMNS))
+        self.assertIsNone(_pair_catalog(rows[:-1]))
+        self.assertIsNone(_pair_catalog([*rows, rows[0]]))
+        pool = SimpleNamespace(acquire=lambda: None)
+        for config in (dict(schema="bad;sql"), dict(schema="pg_catalog"),
+                       dict(expected_async_role="bad-role")):
+            args = {"schema": "fixture", "expected_async_role": "fixture_runtime",
+                    "expected_sync_role": "fixture_runtime", **config}
+            with self.assertRaises(ValueError):
+                await inspect_storage_pair(pool, lambda: None, **args)
+        def unavailable():
+            raise RuntimeError("synthetic private connection diagnostic")
+        result = await inspect_storage_pair(pool, unavailable, schema="fixture",
+            expected_async_role="fixture_runtime", expected_sync_role="fixture_runtime")
+        self.assertFalse(result.ready)
+        self.assertEqual(result.failure, "inspection_unavailable")
+        self.assertNotIn("private", repr(result))

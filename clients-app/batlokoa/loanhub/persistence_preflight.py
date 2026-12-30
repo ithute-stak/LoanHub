@@ -541,3 +541,118 @@ def inspect_recovery_state(connect, *, schema, scope):
         return RecoveryStatePreflight(True, (), tuple(nonempty))
     except Exception:
         return RecoveryStatePreflight(False)
+
+
+# Matching DSN text, schema names or OIDs alone cannot detect an independent
+# cluster restored from a clone. This private pairing rehearsal additionally
+# proves a transient database-local lock is observed by both drivers. Never
+# run it automatically on startup or on a production connection.
+PAIR_IDENTITY_SQL = """SELECT pg_catalog.current_database()::text AS database_name,
+       d.oid::bigint AS database_oid, current_user::text AS effective_role,
+       session_user::text AS login_role, pg_catalog.pg_is_in_recovery() AS in_recovery,
+       pg_catalog.current_setting('transaction_read_only')='on' AS read_only
+       FROM pg_catalog.pg_database d WHERE d.datname=pg_catalog.current_database()"""
+PAIR_RELATIONS_SQL = """SELECT c.relname::text AS relation, c.oid::bigint AS relation_oid,
+       n.oid::bigint AS schema_oid
+       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+       WHERE n.nspname=$1 AND c.relname::text=ANY($2::text[])
+       AND pg_catalog.has_schema_privilege(current_user,n.oid,'USAGE')
+       AND c.relkind='r' AND c.relpersistence='p' AND NOT c.relispartition
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i
+                         WHERE i.inhparent=c.oid OR i.inhrelid=c.oid)"""
+PAIR_LOCK_ASYNC = "SELECT pg_catalog.pg_try_advisory_xact_lock($1::bigint)"
+PAIR_LOCK_SYNC = "SELECT pg_catalog.pg_try_advisory_xact_lock(%s::bigint)"
+
+
+@dataclass(frozen=True)
+class StoragePairPreflight:
+    """No catalog identifiers, DSNs, role names or lock challenge leave the probe."""
+    ready: bool
+    failure: str | None = None
+
+
+def _pair_failure(identity, role):
+    if identity is None:
+        return "catalog_unavailable"
+    if identity["effective_role"] != role or identity["login_role"] != role:
+        return "login_identity"
+    if identity["in_recovery"] is not False or identity["read_only"] is not True:
+        return "transaction_or_replica"
+    return None
+
+
+def _pair_catalog(rows):
+    found = {r["relation"]: (r["schema_oid"], r["relation_oid"]) for r in rows}
+    if set(found) != set(COLUMNS) or len(rows) != len(COLUMNS):
+        return None
+    return found
+
+
+async def inspect_storage_pair(pool, connect, *, schema, expected_async_role, expected_sync_role):
+    """Explicit, isolated asyncpg/psycopg pairing rehearsal, not activation.
+
+    Supply the exact approved pool and synchronous vault connection factory,
+    already bounded by connection timeouts; both transactions are read-only.
+    The only non-catalog operation is a randomly chosen nonblocking temporary
+    advisory transaction lock. First the async connection acquires it; the
+    synchronous connection must see it held, then acquire it immediately after
+    the async transaction ends. Both locks release on transaction exit, even
+    on failure. No durable rows, schemas, permissions or credentials change.
+    The check is a point-in-time attestation of these two connections, not
+    proof of future pool connections, role ACLs, key custody or release approval.
+    No production connection or startup hook is provided.
+    """
+    import secrets
+
+    if (not callable(connect) or not callable(getattr(pool, "acquire", None))
+            or any(not isinstance(x, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", x)
+                   for x in (schema, expected_async_role, expected_sync_role))
+            or schema in ("pg_catalog", "information_schema")):
+        raise ValueError("Invalid storage pairing configuration")
+    challenge = secrets.randbits(63)
+    try:
+        from psycopg.rows import dict_row
+        # Keep the exact synchronous connection pinned through both phases;
+        # reconnecting between phases could mask a load-balanced mismatch.
+        with connect() as sync, sync.transaction():
+            sync.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            sync.execute("SET LOCAL statement_timeout='3s'")
+            with sync.cursor(row_factory=dict_row) as cursor:
+                cursor.execute(PAIR_IDENTITY_SQL)
+                sync_identity = cursor.fetchone()
+                error = _pair_failure(sync_identity, expected_sync_role)
+                if error:
+                    return StoragePairPreflight(False, error)
+                cursor.execute(PAIR_RELATIONS_SQL.replace("$1", "%s").replace("$2", "%s"),
+                               (schema, list(COLUMNS)))
+                sync_catalog = _pair_catalog(cursor.fetchall())
+            if sync_catalog is None:
+                return StoragePairPreflight(False, "relation_binding")
+
+            async with pool.acquire() as connection:
+                async with connection.transaction(isolation="repeatable_read", readonly=True):
+                    await connection.execute("SET LOCAL statement_timeout='3s'")
+                    async_identity = await connection.fetchrow(PAIR_IDENTITY_SQL)
+                    error = _pair_failure(async_identity, expected_async_role)
+                    if error:
+                        return StoragePairPreflight(False, error)
+                    async_catalog = _pair_catalog(await connection.fetch(
+                        PAIR_RELATIONS_SQL, schema, list(COLUMNS)))
+                    if async_catalog is None:
+                        return StoragePairPreflight(False, "relation_binding")
+                    if await connection.fetchval(PAIR_LOCK_ASYNC, challenge) is not True:
+                        # Never wait or retry an unexpectedly held challenge.
+                        return StoragePairPreflight(False, "challenge_unavailable")
+                    if sync.execute(PAIR_LOCK_SYNC, (challenge,)).fetchone() != (False,):
+                        return StoragePairPreflight(False, "lock_domain_mismatch")
+                    if (async_catalog != sync_catalog or
+                            any(async_identity[k] != sync_identity[k] for k in
+                                ("database_name", "database_oid"))):
+                        return StoragePairPreflight(False, "catalog_mismatch")
+                # The async transaction ended while the same sync transaction
+                # remained pinned. A genuine shared domain must now be free.
+                if sync.execute(PAIR_LOCK_SYNC, (challenge,)).fetchone() != (True,):
+                    return StoragePairPreflight(False, "challenge_release_unverified")
+        return StoragePairPreflight(True)
+    except Exception:
+        return StoragePairPreflight(False, "inspection_unavailable")
