@@ -83,6 +83,149 @@ async def local_database():
         await admin.close()
 
 
+@pytest_asyncio.fixture
+async def restricted_runtime(local_database):
+    """Ephemeral NOINHERIT runtime role, never the migration/provisioning owner.
+
+    SQL executes only against the private socket created by the review script.
+    This is a role rehearsal, NOT a migration or a recipe to run on production.
+    SELECT FOR SHARE needs an UPDATE privilege on the link relation in
+    PostgreSQL. The RLS UPDATE policy allows row locking but denies *every*
+    changed link row; the role has no INSERT or DELETE permission on links.
+    """
+    schema, _, admin = local_database
+    role = "integrated_runtime_" + uuid4().hex
+    ident = f'"{role}"'
+    prefix = f'"{schema}".'
+    pools = []
+    await admin.execute(f"CREATE ROLE {ident} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+    try:
+        await admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
+        await admin.execute(f"""GRANT SELECT (id,issuer,subject,tenant_id,borrower_id,revoked_at)
+                               ON {prefix}customer_account_links TO {ident}""")
+        await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_account_links TO {ident}")
+        await admin.execute(f"ALTER TABLE {prefix}customer_account_links ENABLE ROW LEVEL SECURITY")
+        await admin.execute(f"""CREATE POLICY fixture_runtime_read ON {prefix}customer_account_links
+                               FOR SELECT TO {ident} USING (true)""")
+        await admin.execute(f"""CREATE POLICY fixture_runtime_lock ON {prefix}customer_account_links
+                               FOR UPDATE TO {ident} USING (true) WITH CHECK (false)""")
+        await admin.execute(f"GRANT SELECT ON {prefix}customer_sessions TO {ident}")
+        await admin.execute(f"""GRANT INSERT (id,link_id,central_sid,token_sha256,csrf_sha256,expires_at)
+                               ON {prefix}customer_sessions TO {ident}""")
+        await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_sessions TO {ident}")
+        await admin.execute(f"GRANT SELECT ON {prefix}customer_central_session_revocations TO {ident}")
+        await admin.execute(f"GRANT INSERT (central_sid) ON {prefix}customer_central_session_revocations TO {ident}")
+        await admin.execute(f"GRANT SELECT, DELETE ON {prefix}oidc_login_transactions TO {ident}")
+        await admin.execute(f"""GRANT INSERT (state_sha256,encrypted_payload,expires_at)
+                               ON {prefix}oidc_login_transactions TO {ident}""")
+        await admin.execute(f"GRANT SELECT ON {prefix}customer_grants TO {ident}")
+        await admin.execute(f"""GRANT INSERT (link_id,central_sid,encrypted_payload,expires_at)
+                               ON {prefix}customer_grants TO {ident}""")
+        await admin.execute(f"""GRANT UPDATE (encrypted_payload,expires_at,revoked_at)
+                               ON {prefix}customer_grants TO {ident}""")
+
+        async def make_pool():
+            pool = await asyncpg.create_pool(URL, user=role, min_size=1, max_size=3)
+            pools.append(pool)
+            async with pool.acquire() as conn:
+                assert await conn.fetchval("SELECT current_user") == role
+            return pool
+
+        def connect():
+            return psycopg.connect(URL, user=role)
+
+        yield SimpleNamespace(role=role, make_pool=make_pool, connect=connect)
+    finally:
+        for item in pools:
+            await item.close()
+        await admin.execute(f"DROP POLICY IF EXISTS fixture_runtime_read ON {prefix}customer_account_links")
+        await admin.execute(f"DROP POLICY IF EXISTS fixture_runtime_lock ON {prefix}customer_account_links")
+        # The role is randomly named, created only in this disposable cluster.
+        await admin.execute(f"DROP OWNED BY {ident}")
+        await admin.execute(f"DROP ROLE {ident}")
+
+
+@pytest.mark.asyncio
+async def test_integrated_grant_schema_preflight(local_database):
+    """Old staging gate misses the fourth migration; exact semantic probe must not."""
+    from backend.app.staging_schema_preflight import inspect_staging_schema
+    from loanhub.persistence_preflight import inspect_persistence_schema
+
+    schema, make_pool, admin = local_database
+    pool = await make_pool()
+    assert (await inspect_persistence_schema(pool, schema=schema)).ready
+    await admin.execute(f'DROP TABLE "{schema}".customer_grants')
+    assert (await inspect_staging_schema(pool, schema=schema)).ready
+    missing = await inspect_persistence_schema(pool, schema=schema)
+    assert missing.catalog_available and not missing.ready
+    assert missing.missing_relations == ("customer_grants",)
+    await admin.execute(Path("backend/migrations", "004_customer_grants.sql").read_text()
+                        .replace('"public".', f'"{schema}".'))
+    assert (await inspect_persistence_schema(pool, schema=schema)).ready
+    # Renaming an otherwise correct constraint is harmless; a same-name
+    # but wrong key is not. A wrong schema/target or nullable ciphertext
+    # must never pass based on names.
+    await admin.execute(f'ALTER TABLE "{schema}".customer_grants RENAME CONSTRAINT customer_grants_pkey TO fixture_pk')
+    assert (await inspect_persistence_schema(pool, schema=schema)).ready
+    await admin.execute(f'ALTER TABLE "{schema}".customer_grants DROP CONSTRAINT fixture_pk')
+    await admin.execute(f'ALTER TABLE "{schema}".customer_grants ADD CONSTRAINT customer_grants_pkey PRIMARY KEY (central_sid)')
+    await admin.execute(f'ALTER TABLE "{schema}".customer_grants ALTER COLUMN encrypted_payload DROP NOT NULL')
+    await admin.execute(f'ALTER TABLE "{schema}".customer_grants DROP CONSTRAINT customer_grants_link_id_fkey')
+    await admin.execute(f'''ALTER TABLE "{schema}".customer_grants
+                            ADD CONSTRAINT customer_grants_link_id_fkey
+                            FOREIGN KEY (link_id) REFERENCES "{schema}".customer_sessions(id) ON DELETE CASCADE''')
+    wrong = await inspect_persistence_schema(pool, schema=schema)
+    assert wrong.catalog_available and not wrong.ready
+    assert "customer_grants.encrypted_payload" in wrong.invalid_columns
+    assert "customer_grants:p(link_id,central_sid)" in wrong.missing_keys
+    assert "customer_grants:f(link_id)" in wrong.missing_keys
+
+
+@pytest.mark.asyncio
+async def test_linked_runtime_role_denies_link_and_auth_schema_mutation(local_database, restricted_runtime):
+    """Catalog and permission rehearsal with separate trusted provisioning identity."""
+    from loanhub.persistence_preflight import inspect_persistence_schema
+
+    schema, make_pool, admin = local_database
+    pool = await restricted_runtime.make_pool()
+    owner_pool = await make_pool()
+    company, borrower, subject = (uuid4() for _ in range(3))
+    await PostgresCustomerLinkStore(owner_pool, schema=schema).bind_once(
+        issuer=ISSUER, subject=str(subject), tenant_id=company, borrower_id=borrower,
+        proof_id="fixture-proof", consent_reference="fixture-consent")
+    assert (await inspect_persistence_schema(pool, schema=schema)).ready
+    async with pool.acquire() as conn:
+        attrs = await conn.fetchrow("""SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolinherit
+                                      FROM pg_catalog.pg_roles WHERE rolname=current_user""")
+        assert not any(attrs.values())
+        assert not await conn.fetchval("SELECT has_schema_privilege(current_user,$1,'CREATE')", schema)
+        # Both session/vault locking and read-only access to the relevant link
+        # are allowed, with no permission to inspect the approval proofs.
+        assert await conn.fetchval(f'SELECT id FROM "{schema}".customer_account_links FOR SHARE')
+        for statement in (
+            f'SELECT proof_sha256 FROM "{schema}".customer_account_links',
+            f'SELECT id FROM "{schema}".customer_account_link_events',
+            f'UPDATE "{schema}".customer_account_links SET borrower_id=gen_random_uuid()',
+            f'UPDATE "{schema}".customer_account_links SET revoked_at=clock_timestamp()',
+            f'DELETE FROM "{schema}".customer_account_links',
+            f'INSERT INTO "{schema}".customer_account_links (id) VALUES (gen_random_uuid())',
+            f'UPDATE "{schema}".customer_sessions SET central_sid=gen_random_uuid()',
+            f'DELETE FROM "{schema}".customer_sessions',
+            f'UPDATE "{schema}".customer_central_session_revocations SET revoked_at=clock_timestamp()',
+            f'DELETE FROM "{schema}".customer_central_session_revocations',
+            f'UPDATE "{schema}".customer_grants SET central_sid=gen_random_uuid()',
+            f'DELETE FROM "{schema}".customer_grants',
+            f'ALTER TABLE "{schema}".customer_grants ADD COLUMN unauthorized text',
+            f'CREATE TABLE "{schema}".unauthorized (id int)',
+        ):
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(statement)
+    link = await admin.fetchrow(f'SELECT tenant_id,borrower_id,revoked_at FROM "{schema}".customer_account_links')
+    assert (link["tenant_id"], link["borrower_id"], link["revoked_at"]) == (company, borrower, None)
+    assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_grants') == 0
+    assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_link_events') == 1
+
+
 def browser(app, *, cookies=None):
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=PUBLIC,
                              headers=HEADERS, follow_redirects=False, cookies=cookies)
@@ -567,14 +710,16 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
 
 
 @pytest.mark.asyncio
-async def test_existing_linked_grant_callback_restart_and_isolation(local_database):
+async def test_existing_linked_grant_callback_restart_and_isolation(local_database, restricted_runtime):
     """Real persistent callback and vault with the actual opaque API contract."""
     from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE
     schema, make_pool, admin = local_database
-    pool_a, pool_b = await make_pool(), await make_pool()
+    pool_a, pool_b = await restricted_runtime.make_pool(), await restricted_runtime.make_pool()
+    from loanhub.persistence_preflight import inspect_persistence_schema
+    assert (await inspect_persistence_schema(pool_a, schema=schema)).ready
     company, borrower, subject, sid, user = (uuid4() for _ in range(5))
     foreign, foreign_subject = uuid4(), uuid4()
-    links = PostgresCustomerLinkStore(pool_a, schema=schema)
+    links = PostgresCustomerLinkStore(await make_pool(), schema=schema)
     await links.bind_once(issuer=issuer, subject=str(subject), tenant_id=company, borrower_id=borrower,
                           proof_id="synthetic-proof", consent_reference="synthetic-consent")
     await links.bind_once(issuer=issuer, subject=str(foreign_subject), tenant_id=foreign, borrower_id=uuid4(),
@@ -629,7 +774,7 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
                                                  paid_minor=0, status="pending")])]))
 
     def vault():
-        return PersistentBorrowerVault(lambda: psycopg.connect(URL), company=company, issuer=issuer,
+        return PersistentBorrowerVault(restricted_runtime.connect, company=company, issuer=issuer,
             keys=vault_keys, active_key_id="review", verify_token_for=lambda *args: None, schema=schema)
 
     def worker(pool):
@@ -758,7 +903,7 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         foreign_grant = await sessions.issue(tenant_id=foreign, claims=CentralAccessClaims(
             iss=issuer, aud=AUDIENCE, sub=str(foreign_subject), sid=str(uuid4()),
             iat=stamp, exp=stamp+600, token_use="access"))
-        await review_compiled_browser(worker(await make_pool()), credential=credential, proof=proof,
+        await review_compiled_browser(worker(await restricted_runtime.make_pool()), credential=credential, proof=proof,
             foreign=foreign_grant.session_token, foreign_proof=foreign_grant.csrf_token)
         assert await sessions.resolve(credential) is None and vault()(active) is None
         assert await sessions.resolve(foreign_grant.session_token) is not None

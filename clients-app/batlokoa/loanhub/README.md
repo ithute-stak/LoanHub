@@ -304,3 +304,38 @@ wrong-company denial, bounded UTF-8 multipart, scope-sealed affordability,
 cookie privacy, durable sign-out and stale login replay. The browser harness
 uses programmatically generated documents; actual picker behavior is exercised
 separately. Neither normal portal packages this rehearsal bundle.
+
+### Integrated persistent-login structural and privilege preflight
+
+The preserved upstream `staging_schema_preflight.inspect_staging_schema`
+predates the encrypted grant store: its three-migration check can pass when
+`customer_grants` does not exist. For this integration, in an independently
+approved, isolated synthetic environment, use
+`loanhub.persistence_preflight.inspect_persistence_schema(pool, schema=...)`
+before constructing the linked-grant vault. The supplied pool must already be
+approved; the helper never creates a connection or executes DDL. It takes a
+read-only, repeatable-read catalog snapshot, checks all six auth/session
+relations and required column types/nullability, and validates the actual
+primary/unique keys and foreign-key target schema, columns and delete action.
+It rejects an invalid/deferred key, missing or incompatible ciphertext
+storage and catalog outages without exposing DB diagnostics. Constraint
+names alone cannot certify readiness. The probe is a **structural gate**;
+it does not prove every constraint, actual role grants, identity provider
+settings, key custody, retention, tenant mapping or operational approval.
+
+The disposable PostgreSQL review also separates the migration/link-provisioning
+owner from a randomly named non-superuser, non-inheriting gateway role. The
+role has access only to the synthetic session/credential structures it needs,
+cannot read link approval hashes or link events, create/update/delete links,
+delete sessions/revocations/grants, rewrite their identity keys or alter the
+review schema. PostgreSQL row locking needs an UPDATE grant on the link
+relation; the fixture exercises row-level SELECT/UPDATE policies that permit
+the existing lock but reject changed link rows. That role executes the actual
+opaque callback, encrypted vault, cross-worker read, renewal, replay and
+logout tests and the existing compiled-browser check. The separate trusted
+fixture owner inserts approved synthetic link rows and simulates expiry.
+These SQL grants and policies are test fixtures only, not an operational
+migration or a template to apply without review. The RLS fixture protects
+link integrity; tenant scope remains enforced by the signed gateway checks.
+Actual role provisioning, independent privilege inspection and managed key
+and lifecycle authorization are still required before any activation.

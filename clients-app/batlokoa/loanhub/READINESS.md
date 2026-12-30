@@ -230,3 +230,44 @@ managed encryption-key custody, retention and recovery; explicit operational
 payroll verification and protected evidence/audit retention; controlled staging
 and release authorization for the domain. Bank-statement reading is deferred.
 No readiness percentage can override these safety prerequisites.
+
+### Persistent login structural gate and restricted database identity
+
+Previous exact-head `d97c5939dd4047ce6655d1fd9fb628a70351b611` passed
+[integrated Flutter/persistence review](https://github.com/ithute-stak/LoanHub/actions/runs/52811642801)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52811650220)
+with 208 Flutter tests, 31 disposable PostgreSQL cases, 28 budget/upload/
+advisory cases, eight actual payroll, five opaque-grant, seven actual
+registration/KYC/document and eight staged staff-flow cases. Those tests use
+synthetic inputs only.
+
+The pinned staging schema probe covers only the first three migrations, not
+the encrypted grant table needed by the integrated existing-link vault.
+A reviewed read-only structural probe now checks all six required relations,
+their relevant column types/nullability and actual non-deferrable valid
+primary/unique and foreign-key semantics, including the scoped grant key and
+FK target. Missing, incompatible or unavailable catalogs block readiness;
+no customer row is selected. The new helper is not invoked on import or
+gateway startup and does not activate authentication. Three pure catalog
+tests and all 56 discovered local tests passed; all 362 original hashes,
+staging and Python/shell syntax passed. The local runner lacks PostgreSQL
+and the Flutter SDK, so the new exact-head isolated CI is required.
+
+In disposable PostgreSQL only, new tests demonstrate that the old gate can
+pass without the grant table, that the integrated probe refuses it and
+incorrect same-name keys/ciphertext schema, and that an explicitly restricted
+non-superuser authentication role cannot change approved link identities,
+read proof/audit fields, erase auth records or change the fixture schema.
+The actual opaque callback/restart/renewal/logout and compiled browser flow
+now uses that restricted role (both async session/OIDC and synchronous
+encrypted grant connections). The synthetic provisioning owner is separate;
+the link-table RLS fixture permits PostgreSQL row locks but denies changes
+by the runtime role. These are review-only disposable role/schema operations,
+not changes to any real tenant database. Catalog and role evidence is
+necessary but cannot replace an approved operational role, key custody,
+retention/recovery or independent staging/release authorization.
+
+The remaining operational provisioning, audit and evidence storage, real
+issuer/tenant and grant lifecycle authorization, and controlled domain
+release gates still prevent a 99% certification. No banking statement
+reader or external CDAS is added; no merge, production change or deployment.
