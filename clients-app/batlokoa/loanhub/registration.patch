@@ -113,3 +113,23 @@
    testWidgets('requires explicit consent and validates the branch code', (tester) async {
      await tester.pumpWidget(const MaterialApp(home: Scaffold(body: portal.ActivateAccount())));
      final button = find.widgetWithText(FilledButton, 'Continue to sign in');
+--- a/test/staff_client_registration_screen_test.dart
++++ b/test/staff_client_registration_screen_test.dart
+@@ -260,7 +260,7 @@
+     await tester.tap(find.textContaining('Synthetic employer group').last);
+     await tester.pumpAndSettle();
+     expect(find.byKey(const Key('register-cdas-employee-number')), findsNothing);
+-    expect(find.textContaining('CDAS payroll details are deferred'), findsOneWidget);
++    expect(find.textContaining('Payroll verification is not enabled in this review'), findsOneWidget);
+     await enter(tester, 'monthly-income', '1250.00');
+     await continueStep(tester);
+     expect(find.text('Banking details'), findsOneWidget);
+@@ -322,7 +322,7 @@
+     await tester.tap(find.textContaining('Synthetic employer group').last);
+     await tester.pumpAndSettle();
+     expect(find.byKey(const Key('register-cdas-employee-number')), findsNothing);
+-    expect(find.textContaining('CDAS payroll details are deferred'), findsOneWidget);
++    expect(find.textContaining('Payroll verification is not enabled in this review'), findsOneWidget);
+     await enter(tester, 'monthly-income', '1250.00');
+     await continueStep(tester);
+     expect(find.text('Banking details'), findsOneWidget);
