@@ -223,7 +223,10 @@ async function noLabels(socket, labels) {
 async function clickLabel(socket,label) {
   const found=await waitLabel(socket,label);
   const candidate=(await tree(socket)).find(n=>n.role?.value==='button' && n.name?.value===label && n.backendDOMNodeId)||found;
-  assert(candidate.backendDOMNodeId,'Rendered button lacks DOM node');
+  await clickNode(socket,candidate);
+}
+async function clickNode(socket,candidate) {
+  assert(candidate.backendDOMNodeId,'Rendered control lacks DOM node');
   let point;
   try {
     const model=(await socket.send('DOM.getBoxModel',{backendNodeId:candidate.backendDOMNodeId})).model;
@@ -238,6 +241,37 @@ async function clickLabel(socket,label) {
   }
   assert(point && Number.isFinite(point.x) && Number.isFinite(point.y),'Invalid rendered button position');
   await clickPoint(socket,point);
+}
+async function clickButton(socket,label) {
+  const candidate=await until(async()=> (await tree(socket)).find(n=>
+    n.backendDOMNodeId && n.role?.value==='button' && n.name?.value===label &&
+    !(n.properties||[]).some(p=>p.name==='disabled'&&p.value?.value===true)),
+    'enabled rendered button '+label,15);
+  await clickNode(socket,candidate);
+}
+const activeEditor = `(() => {
+  let node=document.activeElement;
+  while(node?.shadowRoot?.activeElement) node=node.shadowRoot.activeElement;
+  return node && /^(INPUT|TEXTAREA)$/.test(node.tagName) ? node.value : null;
+})()`;
+
+// Enter data using the real rendered Flutter text field and CDP keyboard
+// events, never by invoking Dart methods or modifying the request payload.
+async function enterField(socket,label,value) {
+  const field=()=>tree(socket).then(nodes=>nodes.find(n=>
+    n.backendDOMNodeId && ['textbox','spinbutton'].includes(n.role?.value) &&
+    [n.name?.value,n.description?.value].some(text=>String(text||'').includes(label))));
+  const candidate=await until(field,'editable Flutter field '+label);
+  await clickNode(socket,candidate);
+  await until(async()=> (await evaluate(socket,activeEditor))!==null,
+    'focused browser text editor '+label,10);
+  await socket.send('Input.dispatchKeyEvent',{type:'keyDown',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
+  await socket.send('Input.dispatchKeyEvent',{type:'keyUp',key:'a',code:'KeyA',windowsVirtualKeyCode:65,modifiers:2});
+  await socket.send('Input.insertText',{text:value});
+  await until(async()=> (await evaluate(socket,activeEditor))===value,
+    'entered synthetic value in '+label,10);
+  // The server additionally checks every submitted field, rather than
+  // silently accepting the intended values from this fixture.
 }
 async function cookie(socket,name,value,httpOnly) {
   const result=await socket.send('Network.setCookie',{name,value,url:origin+'/',path:'/',
@@ -361,10 +395,60 @@ async function main() {
     await cookie(pageSocket,sessionName,credential,true);
     await cookie(pageSocket,csrfName,proof,false);
     await navigation(pageSocket,route);
-    await waitLabel(pageSocket,'Verified synthetic payroll M2999.90 and estimate M499.95');
+    await waitLabel(pageSocket,'Synthetic payroll review ready');
+    await clickButton(pageSocket,'Open synthetic government review');
+    await waitLabel(pageSocket,'Government payroll verification');
+    await enterField(pageSocket,'Employee number','0000422');
+    const identityPdf=path.join(home,'synthetic-browser-id.pdf');
+    const payslipPdf=path.join(home,'synthetic-browser-pay.pdf');
+    fs.writeFileSync(identityPdf,'%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF',{mode:0o600});
+    fs.writeFileSync(payslipPdf,'%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF',{mode:0o600});
+    const events=[];
+    pageSocket.on('Page.fileChooserOpened',event=>events.push(event));
+    await pageSocket.send('Page.setInterceptFileChooserDialog',{enabled:true});
+    try {
+      for (const [file,count] of [[identityPdf,1],[payslipPdf,2]]) {
+        await clickButton(pageSocket,'Select');
+        const opened=await until(()=>events.shift(),'real payroll browser chooser',10);
+        assert(opened.backendNodeId,'File chooser input not identified');
+        await pageSocket.send('DOM.setFileInputFiles',{files:[file],backendNodeId:opened.backendNodeId});
+        await until(async()=> (await tree(pageSocket)).filter(n=>
+          n.role?.value==='button' && n.name?.value==='Replace').length===count,
+          'selected synthetic payroll documents',15);
+        assert.equal(await evaluate(pageSocket,'document.querySelectorAll("input[type=file]").length'),0);
+      }
+      // Simulate an employee mismatch first. No budget or manual income
+      // entry is available; changing only the employee number permits a retry.
+      await clickButton(pageSocket,'Verify payroll');
+      await waitLabel(pageSocket,'Payslip not verified or totals unavailable');
+      await noLabels(pageSocket,['Monthly affordability','Monthly take-home pay (M)','M2999.90','M499.95']);
+      await enterField(pageSocket,'Employee number','0000421');
+      await clickButton(pageSocket,'Verify payroll');
+      await waitLabel(pageSocket,'Verified take-home pay M2999.90');
+      await waitLabel(pageSocket,'External instalments of M600.00');
+      await noLabels(pageSocket,['Monthly take-home pay (M)','Payslip not verified']);
+      for (const [label,value] of [
+        ['Monthly living expenses (M)','500.00'],['Number of dependants','2'],
+        ['Monthly LoanHub payments (M)','300.00'],['Other payments outside the tracker (M)','100.00'],
+        ['Loan payments already taken from pay (M)','400.00'],
+      ]) await enterField(pageSocket,label,value);
+      await clickButton(pageSocket,'Estimate');
+      await waitLabel(pageSocket,'Estimated monthly instalment limit M499.95');
+      await clickButton(pageSocket,'Close');
+      await waitLabel(pageSocket,'Open synthetic government review');
+      await clickButton(pageSocket,'Open synthetic government review');
+      await waitLabel(pageSocket,'Government payroll verification');
+      await noLabels(pageSocket,['Monthly affordability','M2999.90','M499.95']);
+      assert.equal((await tree(pageSocket)).filter(n=>n.role?.value==='button'&&n.name?.value==='Select').length,2,
+        'Reopened review must not retain selected documents');
+      await clickButton(pageSocket,'Close');
+    } finally {
+      await pageSocket.send('Page.setInterceptFileChooserDialog',{enabled:false});
+      fs.unlinkSync(identityPdf); fs.unlinkSync(payslipPdf);
+    }
     const visible=await evaluate(pageSocket,'document.cookie');
     assert(!visible.includes(sessionName) && !visible.includes(credential) && visible.includes(csrfName+'='));
-    await clickLabel(pageSocket,'Sign out synthetic staff');
+    await clickButton(pageSocket,'Sign out synthetic staff');
     await waitLabel(pageSocket,'Synthetic staff signed out');
     await cookie(pageSocket,sessionName,credential,true);
     await cookie(pageSocket,csrfName,proof,false);
@@ -375,6 +459,7 @@ async function main() {
       ['POST','/api/v1/staff/clients/registration-payroll-capability'],
       ['POST','/api/v1/staff/clients/registration-payroll-capability'],
       ['POST','/api/v1/staff/clients/registration-payroll-check'],
+      ['POST','/api/v1/staff/clients/registration-payroll-check'],
       ['POST','/api/v1/staff/clients/registration-budget'],
       ['POST','/api/v1/staff/logout'],
       ['POST','/api/v1/staff/clients/registration-payroll-capability'],
@@ -382,7 +467,7 @@ async function main() {
     assert(staticCalls.includes('/__payroll_review__/main.dart.js'));
     assert.deepEqual(crossOrigin,[]);
     assert.deepEqual(unexpected,[]);
-    console.log('Compiled Flutter payroll browser: exact HTTPS origin, synthetic UTF-8 multipart, scope-sealed estimate, wrong tenant denial and persistent logout/replay passed');
+    console.log('Compiled Flutter payroll dialog: native synthetic PDF selection, UTF-8 multipart, mismatch/retry, matched cent-precise budget, close/reset, wrong tenant denial and persistent logout/replay passed');
     return;
   }
 

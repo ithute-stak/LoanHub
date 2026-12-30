@@ -271,3 +271,31 @@ The remaining operational provisioning, audit and evidence storage, real
 issuer/tenant and grant lifecycle authorization, and controlled domain
 release gates still prevent a 99% certification. No banking statement
 reader or external CDAS is added; no merge, production change or deployment.
+
+### Joined synthetic payroll dialog and protected budget request
+
+Baseline `928adf7645877e082b24c7d6ae50ee3b7d7b4bf1` passed the
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52822691641)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52822702859)
+with 208 Flutter widget/unit cases and 33 disposable PostgreSQL cases. The
+previous third test bundle posted a copy of the budget payload rather than
+using the actual dialog. This candidate replaces that imitation with the
+real GovernmentPayrollReview and BudgetPreview widgets in the separate
+test-only bundle. Its Chromium driver uses the native web file chooser
+with generated fixture PDFs, enters synthetic employee/budget inputs via
+the rendered text fields, checks simulated mismatch and corrected retry,
+verifies displayed take-home pay/estimate and tests close/reopen isolation,
+wrong tenant and persistent logout/replay. The mock asserts the exact
+identity, both documents and all submitted budget fields; it never calls
+CDAS or submits a registration. The normal staff/customer bundles and the
+review-only capability boundary are unchanged.
+
+The real budget widget now disables redirects before sending signed
+payroll data and bounds the response stream to 4096 bytes; its new widget
+case covers redirect and oversized-body rejection. Locally 56 discovered
+Python tests (including nested source verification suites), all 362 pinned
+original hashes, JS/Python syntax and disposable manifest staging passed.
+Fresh isolated Flutter/Chromium/PostgreSQL CI is required: local runner
+does not contain the Flutter SDK or database server. This is neither an
+operational payroll authorization nor a full live registration test; the
+operational release gates above remain unresolved.

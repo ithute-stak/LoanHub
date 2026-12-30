@@ -1,11 +1,9 @@
-// Test-only third bundle. All document bytes, identity and branch are synthetic.
+// Test-only third bundle. All identity and branch fields are synthetic.
+// Drive the real payroll dialog, native web picker and budget widget rather
+// than posting an imitation of their request from a test-only Dart client.
 import 'dart:async';
-import 'dart:convert';
-import 'dart:typed_data';
 
-import 'package:batlokoa/budget_preview.dart';
 import 'package:batlokoa/government_payroll_review.dart';
-import 'package:batlokoa/payroll_document.dart';
 import 'package:batlokoa/staff_gateway.dart';
 import 'package:batlokoa/staff_gateway_factory.dart';
 import 'package:flutter/material.dart';
@@ -27,7 +25,7 @@ class PayrollBrowserReview extends StatefulWidget {
 class _PayrollBrowserReviewState extends State<PayrollBrowserReview> {
   final staffGateway = createStaffGateway();
   String status = 'Checking synthetic payroll review';
-  bool verified = false;
+  PayrollReviewAccess? access;
 
   @override
   void initState() {
@@ -36,58 +34,37 @@ class _PayrollBrowserReviewState extends State<PayrollBrowserReview> {
   }
 
   Future<void> review() async {
-    PayrollDocument? id, payslip;
     try {
       final gateway = staffGateway as SameOriginStaffGateway;
-      final access = await PayrollReviewAccess.discoverSynthetic(gateway, branch);
-      if (access == null) {
-        if (mounted) setState(() => status = 'Synthetic payroll review unavailable');
-        return;
-      }
-      id = PayrollDocument.fromBytes('application/pdf', Uint8List.fromList(
-          utf8.encode('%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF')));
-      payslip = PayrollDocument.fromBytes('application/pdf', Uint8List.fromList(
-          utf8.encode('%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF')));
-      final data = await access.verify(PayrollVerificationRequest(identity, '0000421', id, payslip));
-      final payroll = MatchedPayroll.fromVerification(data);
-      if (payroll.reviewScope == null || payroll.net != '2999.90') {
-        throw const FormatException('Unexpected synthetic proof');
-      }
-      final proof = gateway.csrfToken?.call();
-      if (proof == null) throw StateError('Session unavailable');
-      // Exercise the exact budget envelope that the real BudgetPreview widget
-      // sends. The widget's UI and transition are independently widget-tested.
-      final estimate = await gateway.client.post(
-        gateway.origin.resolve('/api/v1/staff/clients/registration-budget'),
-        headers: {'Content-Type': 'application/json', 'Accept': 'application/json',
-          'X-CSRF-Token': proof, 'Cache-Control': 'no-store'},
-        body: jsonEncode({'branch_id': branch, 'payroll': payroll.toRequest(),
-          'review_scope': payroll.reviewScope, 'tracked': '600.00', 'loanhub': '300.00',
-          'debt': '100.00', 'payroll_debt': '400.00', 'living': '500.00', 'dependants': 2}),
-      ).timeout(const Duration(seconds: 20));
-      final result = jsonDecode(estimate.body);
-      if (estimate.statusCode != 200 || result['source'] != 'matched_payslip' ||
-          result['estimate'] != '499.95' || proof != gateway.csrfToken?.call()) {
-        throw const FormatException('Unexpected synthetic estimate');
-      }
+      final discovered = await PayrollReviewAccess.discoverSynthetic(gateway, branch);
       if (mounted) setState(() {
-        verified = true;
-        status = 'Verified synthetic payroll M2999.90 and estimate M499.95';
+        access = discovered;
+        status = discovered == null
+            ? 'Synthetic payroll review unavailable' : 'Synthetic payroll review ready';
       });
     } catch (_) {
       if (mounted) setState(() => status = 'Synthetic payroll review failed');
-    } finally {
-      id?.clear();
-      payslip?.clear();
     }
+  }
+
+  Future<void> openReview() async {
+    final gateway = staffGateway as SameOriginStaffGateway;
+    final currentAccess = access;
+    final proof = gateway.csrfToken?.call();
+    if (currentAccess == null || proof == null) return;
+    await showDialog<void>(context: context, barrierDismissible: false,
+      builder: (_) => GovernmentPayrollReview(gateway: gateway, access: currentAccess,
+        registration: identity, instalments: const ['600.00'], hasLoans: true,
+        scopeCurrent: () => mounted && identical(access, currentAccess) &&
+            gateway.csrfToken?.call() == proof));
   }
 
   Future<void> signOut() async {
     try {
       await staffGateway.logout();
-      if (mounted) setState(() { status = 'Synthetic staff signed out'; verified = false; });
+      if (mounted) setState(() { status = 'Synthetic staff signed out'; access = null; });
     } catch (_) {
-      if (mounted) setState(() { status = 'Synthetic payroll review failed'; verified = false; });
+      if (mounted) setState(() { status = 'Synthetic payroll review failed'; access = null; });
     }
   }
 
@@ -95,7 +72,10 @@ class _PayrollBrowserReviewState extends State<PayrollBrowserReview> {
   Widget build(BuildContext context) => Scaffold(body: Center(
     child: Column(mainAxisSize: MainAxisSize.min, children: [
       Text(status),
-      if (verified) FilledButton(onPressed: signOut, child: const Text('Sign out synthetic staff')),
+      if (access != null) ...[
+        FilledButton(onPressed: openReview, child: const Text('Open synthetic government review')),
+        TextButton(onPressed: signOut, child: const Text('Sign out synthetic staff')),
+      ],
     ]),
   ));
 }

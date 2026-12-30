@@ -1001,10 +1001,15 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
             def payroll(request):
                 checked(request)
                 assert str(request.url) == API + "/api/v1/company-clients/registration-payroll-check"
-                for expected in ("Sýnthetic Middle".encode(), b"0000421", b"111111111111",
+                for expected in ("Sýnthetic Middle".encode(), b"Borrower", b"1992-02-29", b"111111111111",
                                  b"%PDF-1.4\nSYNTHETIC BROWSER ID", b"%PDF-1.4\nSYNTHETIC BROWSER PAY"):
                     assert expected in request.content
-                assert b'filename="document.pdf"' in request.content
+                assert request.content.count(b'filename="document.pdf"') == 2
+                # A simulated employee mismatch cannot produce a payroll proof.
+                if b'0000422' in request.content:
+                    assert b'0000421' not in request.content
+                    return httpx.Response(409, json={"code":"MISMATCH"})
+                assert b'0000421' in request.content
                 expiry = int(time.time())+600
                 receipt=f"{expiry}."+"b"*64
                 return httpx.Response(200,json=dict(ok=True,proof=receipt,expires_at=expiry,
@@ -1015,7 +1020,10 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
                 assert str(request.url) == API + "/api/v1/company-clients/registration-budget"
                 data=json.loads(request.content)
                 assert "review_scope" not in data and "branch_id" not in data and "net" not in data
-                assert data["payroll"]["net"] == "2999.90" and data["tracked"] == "600.00"
+                assert data["payroll"]["net"] == "2999.90"
+                assert {name:data[name] for name in ("tracked","loanhub","debt","payroll_debt","living","dependants")} == {
+                    "tracked":"600.00","loanhub":"300.00","debt":"100.00",
+                    "payroll_debt":"400.00","living":"500.00","dependants":2}
                 return httpx.Response(200,json=dict(source="matched_payslip",disposable="1599.90",
                     estimate="499.95",monthly_commitments="1000.00",outside_payroll="600.00",
                     allowances="300.00",minimum_remaining="900.00",remaining="1099.95",
@@ -1049,6 +1057,9 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
                                     date_of_birth="1992-02-29",national_id="111111111111",employee_no="0000421")
                         files={"identity":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF","application/pdf"),
                                "payslip":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF","application/pdf")}
+                        mismatch=await remote.post(PAYROLL,data={**fields,"employee_no":"0000422"},
+                            files=files,headers=headers)
+                        assert mismatch.status_code==409 and "income" not in mismatch.json()
                         result=await remote.post(PAYROLL,data=fields,files=files,headers=headers)
                         assert result.status_code==200
                         data=result.json()
@@ -1060,6 +1071,7 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
                     async with browser(app,cookies=cookies(session,csrf)) as replay:
                         assert (await replay.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==403
                 assert calls==["/api/v1/company-clients/registration-payroll-check",
+                               "/api/v1/company-clients/registration-payroll-check",
                                "/api/v1/company-clients/registration-budget"]
                 assert store.resolve(session) is None and store.resolve(foreign) is not None
         finally:

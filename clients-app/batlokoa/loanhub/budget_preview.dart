@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import 'staff_gateway.dart';
 
@@ -181,15 +183,19 @@ class _BudgetPreviewState extends State<BudgetPreview> {
       if (csrf == null || csrf.isEmpty || csrf != gateway.csrfToken?.call()) {
         throw StateError('Staff session changed');
       }
-      final response = await gateway.client.post(
-        gateway.origin.resolve('/api/v1/staff/clients/registration-budget'),
-        headers: {
+      // The signed payroll envelope must not follow an HTTP redirect to
+      // another path or origin. Bound the response while consuming the stream,
+      // just as the payroll verification request does.
+      final request = http.Request('POST',
+          gateway.origin.resolve('/api/v1/staff/clients/registration-budget'))
+        ..followRedirects = false
+        ..headers.addAll({
           'Content-Type': 'application/json',
           'Accept': 'application/json',
           'X-CSRF-Token': csrf,
           'Cache-Control': 'no-store',
-        },
-        body: jsonEncode({
+        })
+        ..body = jsonEncode({
           for (final entry in values.entries)
             if (payroll == null || entry.key != 'net') entry.key: entry.value,
           if (payroll != null) 'payroll': payroll.toRequest(),
@@ -197,8 +203,21 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           'branch_id': branch,
           'dependants': int.parse(values['dependants']!),
           'tracked': tracked,
-        }),
-      ).timeout(const Duration(seconds: 25));
+        });
+      Future<String> read() async {
+        final response = await gateway.client.send(request);
+        final bytes = BytesBuilder(copy: false);
+        await for (final chunk in response.stream) {
+          if (bytes.length + chunk.length > 4096) throw const FormatException();
+          bytes.add(chunk);
+        }
+        if (response.statusCode != 200 ||
+            response.headers['content-type']?.split(';').first != 'application/json') {
+          throw const FormatException();
+        }
+        return utf8.decode(bytes.takeBytes());
+      }
+      final body = await read().timeout(const Duration(seconds: 25));
       if (!mounted) return;
       if (csrf != gateway.csrfToken?.call() ||
           !identical(widget.gateway, gateway) || branch != widget.branch ||
@@ -206,11 +225,7 @@ class _BudgetPreviewState extends State<BudgetPreview> {
           hasLoans != widget.hasLoans || !listEquals(instalments, widget.instalments)) {
         throw StateError('Staff session or payroll changed');
       }
-      if (response.statusCode != 200 || response.bodyBytes.length > 4096 ||
-          response.headers['content-type']?.split(';').first != 'application/json') {
-        throw const FormatException();
-      }
-      final data = jsonDecode(response.body);
+      final data = jsonDecode(body);
       if (data is! Map<String, dynamic> || data['source'] != (payroll == null ? 'manual' : 'matched_payslip') ||
           data['estimate'] is! String || _cents(data['estimate'] as String) == null) {
         throw const FormatException();

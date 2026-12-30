@@ -74,6 +74,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls.single.url.toString(), 'https://example.invalid/api/v1/staff/clients/registration-budget');
     expect(calls.single.headers['x-csrf-token'], 'synthetic');
+    expect(calls.single.followRedirects, isFalse);
     final payload = jsonDecode(calls.single.body) as Map<String, dynamic>;
     expect(payload['tracked'], '0.30');
     expect(payload['dependants'], 1);
@@ -163,6 +164,7 @@ void main() {
     await tester.tap(find.text('Estimate'));
     await tester.pumpAndSettle();
     final payload = jsonDecode(calls.single.body) as Map<String, dynamic>;
+    expect(calls.single.followRedirects, isFalse);
     expect(payload['payroll'], response['income']);
     expect(payload.containsKey('net'), isFalse);
     expect(payload['tracked'], '600.00');
@@ -173,6 +175,45 @@ void main() {
     expect(find.textContaining('missing or expired payroll proof'), findsOneWidget);
     expect(find.text('Estimate'), findsNothing);
     expect(calls, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('payroll estimate refuses redirects and oversized response bodies', (tester) async {
+    const expiry = 2000000060;
+    final now = DateTime.fromMillisecondsSinceEpoch((expiry - 60) * 1000);
+    var calls = 0;
+    final client = MockClient((request) async {
+      ++calls;
+      expect(request.followRedirects, isFalse);
+      const body = '{"source":"matched_payslip","estimate":"499.95"}';
+      return calls == 1
+          ? http.Response(body, 307, headers: {
+            'content-type': 'application/json', 'location': 'https://example.invalid/redirect'})
+          : http.Response(body + List.filled(4096, ' ').join(), 200,
+              headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final gateway = SameOriginStaffGateway(client: client, origin: Uri.parse('https://example.invalid'),
+        csrfToken: () => 'synthetic', browserManagedOrigin: true);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: BudgetPreview(
+      gateway: gateway, branch: 'branch', instalments: const ['600.00'], hasLoans: true,
+      requiresMatchedPayroll: true,
+      payroll: MatchedPayroll.fromVerification(matchedResponse(expiry)), clock: () => now,
+    ))));
+    final fields = find.byType(TextFormField);
+    const amounts = ['500', '2', '300', '100', '400'];
+    for (var i = 0; i < amounts.length; ++i) {
+      await tester.ensureVisible(fields.at(i));
+      await tester.enterText(fields.at(i), amounts[i]);
+    }
+    await tester.ensureVisible(find.text('Estimate'));
+    for (var i = 0; i < 2; ++i) {
+      await tester.tap(find.text('Estimate'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('M499.95'), findsNothing);
+      expect(find.textContaining('Estimate unavailable'), findsOneWidget);
+    }
+    expect(calls, 2);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
