@@ -339,3 +339,48 @@ migration or a template to apply without review. The RLS fixture protects
 link integrity; tenant scope remains enforced by the signed gateway checks.
 Actual role provisioning, independent privilege inspection and managed key
 and lifecycle authorization are still required before any activation.
+
+#### Effective runtime-identity gate (offline review)
+
+In a separately approved synthetic environment, inspect the **actual login**
+used by each authentication store, not an administration connection or a
+connection on which `SET ROLE` was used:
+
+```python
+from loanhub.persistence_preflight import (
+    inspect_persistence_schema, inspect_runtime_permissions,
+)
+
+structural = await inspect_persistence_schema(approved_runtime_pool, schema=approved_schema)
+runtime = await inspect_runtime_permissions(
+    approved_runtime_pool, schema=approved_schema, expected_role=approved_runtime_role,
+)
+# Both reports must be ready; this is still not release approval.
+```
+
+The runtime probe reads only PostgreSQL catalogs in a read-only consistent
+snapshot. It checks the expected authenticated role, login/session identity,
+ownership, escalation flags, role membership (including non-inheriting
+memberships that may allow SET ROLE), schema/database creation/delegation,
+and effective privileges on the six required relations and columns. It
+requires the minimal reviewed session, grant and OIDC rights, forbids
+approval-proof/audit access and permission delegation, and detects rights
+introduced by PUBLIC or an unreviewed added column. It requires row security
+to be active for the account-link relation. A database/catalog error fails
+closed without returning connection identifiers. The probe is not called
+automatically by the gateway, creates no connection/role, and does not access
+borrower rows. If asyncpg and psycopg are configured with different login
+identities, each identity needs its own independently approved matching pool
+and probe.
+
+This gate does **not** certify arbitrary functions, privileges in other
+schemas, actual RLS policy expressions, per-tenant DB isolation, or the
+operational deployment identity. The synthetic restricted role fixture
+retains SELECT FOR UPDATE visibility of revoked grants but adds a review-only
+immutability trigger to reject restoration or replacement of already revoked
+session and grant rows. Hiding revoked grants from locking reads could cause
+a remote exchange before a conflicting INSERT is discovered; the actual
+callback must reject the visible revoked grant before issuing anything.
+These triggers and grants are disposable test fixtures, not migrations.
+A separately approved production role and write/retention policy, including
+independent revocation-integrity and recovery proof, remains required.

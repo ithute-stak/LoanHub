@@ -124,6 +124,28 @@ async def restricted_runtime(local_database):
         await admin.execute(f"""GRANT UPDATE (encrypted_payload,expires_at,revoked_at)
                                ON {prefix}customer_grants TO {ident}""")
 
+        # Keep revoked records visible to SELECT FOR UPDATE, so the actual
+        # vault can fail *before* an exchange for an already revoked grant.
+        # A restrictive UPDATE USING predicate would hide that row from the
+        # locking read. A fixture-only immutability trigger protects the
+        # revoked record instead of altering any imported migration.
+        await admin.execute(f'''
+            CREATE FUNCTION {prefix}fixture_protect_revoked_auth() RETURNS trigger
+            LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+            BEGIN
+                IF OLD.revoked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
+                    RAISE EXCEPTION 'Revoked authentication row is immutable' USING ERRCODE='42501';
+                END IF;
+                RETURN NEW;
+            END;
+            $$;
+        ''')
+        for table in ("customer_sessions", "customer_grants"):
+            await admin.execute(f'''
+                CREATE TRIGGER fixture_revoked_auth BEFORE UPDATE ON {prefix}{table}
+                FOR EACH ROW EXECUTE FUNCTION {prefix}fixture_protect_revoked_auth()
+            ''')
+
         async def make_pool():
             pool = await asyncpg.create_pool(URL, user=role, min_size=1, max_size=3)
             pools.append(pool)
@@ -184,7 +206,7 @@ async def test_integrated_grant_schema_preflight(local_database):
 @pytest.mark.asyncio
 async def test_linked_runtime_role_denies_link_and_auth_schema_mutation(local_database, restricted_runtime):
     """Catalog and permission rehearsal with separate trusted provisioning identity."""
-    from loanhub.persistence_preflight import inspect_persistence_schema
+    from loanhub.persistence_preflight import inspect_persistence_schema, inspect_runtime_permissions
 
     schema, make_pool, admin = local_database
     pool = await restricted_runtime.make_pool()
@@ -194,6 +216,63 @@ async def test_linked_runtime_role_denies_link_and_auth_schema_mutation(local_da
         issuer=ISSUER, subject=str(subject), tenant_id=company, borrower_id=borrower,
         proof_id="fixture-proof", consent_reference="fixture-consent")
     assert (await inspect_persistence_schema(pool, schema=schema)).ready
+    async def permissions(expected=restricted_runtime.role):
+        return await inspect_runtime_permissions(pool, schema=schema, expected_role=expected)
+
+    report = await permissions()
+    assert report.ready, report
+    assert "expected_identity" in (await permissions("synthetic_wrong_role")).unsafe_role
+    owner_report = await inspect_runtime_permissions(owner_pool, schema=schema,
+                                                     expected_role=restricted_runtime.role)
+    assert not owner_report.ready and "superuser" in owner_report.unsafe_role
+
+    # Verify actual effective drift, including grants to PUBLIC and role
+    # membership even when NOINHERIT is set. No borrower row is read by
+    # the probe. All changes are reverted inside this disposable fixture.
+    prefix = f'"{schema}".'
+    ident = f'"{restricted_runtime.role}"'
+    drift_cases = (
+        (f'GRANT SELECT (proof_sha256) ON {prefix}customer_account_links TO {ident}',
+         f'REVOKE SELECT (proof_sha256) ON {prefix}customer_account_links FROM {ident}',
+         "excess_access", "customer_account_links.proof_sha256:select"),
+        (f'GRANT SELECT (id) ON {prefix}customer_account_link_events TO PUBLIC',
+         f'REVOKE SELECT (id) ON {prefix}customer_account_link_events FROM PUBLIC',
+         "excess_access", "customer_account_link_events.id:select"),
+        (f'GRANT TRIGGER ON {prefix}customer_grants TO {ident}',
+         f'REVOKE TRIGGER ON {prefix}customer_grants FROM {ident}',
+         "excess_access", "customer_grants:trigger"),
+        (f'GRANT SELECT (id) ON {prefix}customer_account_links TO {ident} WITH GRANT OPTION',
+         f'REVOKE GRANT OPTION FOR SELECT (id) ON {prefix}customer_account_links FROM {ident}',
+         "excess_access", "customer_account_links.id:delegate"),
+        (f'ALTER TABLE {prefix}customer_grants ADD COLUMN synthetic_unreviewed_column text',
+         f'ALTER TABLE {prefix}customer_grants DROP COLUMN synthetic_unreviewed_column',
+         "excess_access", "customer_grants:unreviewed_column"),
+        (f'REVOKE UPDATE (encrypted_payload) ON {prefix}customer_grants FROM {ident}',
+         f'GRANT UPDATE (encrypted_payload) ON {prefix}customer_grants TO {ident}',
+         "missing_access", "customer_grants.encrypted_payload:update"),
+        (f'ALTER TABLE {prefix}customer_account_links DISABLE ROW LEVEL SECURITY',
+         f'ALTER TABLE {prefix}customer_account_links ENABLE ROW LEVEL SECURITY',
+         "inactive_rls", "customer_account_links"),
+    )
+    for change, undo, field, code in drift_cases:
+        await admin.execute(change)
+        try:
+            failed = await permissions()
+            assert not failed.ready and code in getattr(failed, field), failed
+        finally:
+            await admin.execute(undo)
+        restored = await permissions()
+        assert restored.ready, restored
+    extra_role = '"fixture_no_privileges_' + uuid4().hex + '"'
+    await admin.execute(f'CREATE ROLE {extra_role} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS')
+    try:
+        await admin.execute(f'GRANT {extra_role} TO {ident}')
+        assert "member_of_role" in (await permissions()).unsafe_role
+    finally:
+        await admin.execute(f'REVOKE {extra_role} FROM {ident}')
+        await admin.execute(f'DROP ROLE {extra_role}')
+    assert (await permissions()).ready
+
     async with pool.acquire() as conn:
         attrs = await conn.fetchrow("""SELECT rolsuper, rolcreatedb, rolcreaterole, rolbypassrls, rolinherit
                                       FROM pg_catalog.pg_roles WHERE rolname=current_user""")
@@ -715,8 +794,12 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE
     schema, make_pool, admin = local_database
     pool_a, pool_b = await restricted_runtime.make_pool(), await restricted_runtime.make_pool()
-    from loanhub.persistence_preflight import inspect_persistence_schema
+    from loanhub.persistence_preflight import inspect_persistence_schema, inspect_runtime_permissions
     assert (await inspect_persistence_schema(pool_a, schema=schema)).ready
+    for pool in (pool_a, pool_b):
+        permissions = await inspect_runtime_permissions(pool, schema=schema,
+                                                        expected_role=restricted_runtime.role)
+        assert permissions.ready, permissions
     company, borrower, subject, sid, user = (uuid4() for _ in range(5))
     foreign, foreign_subject = uuid4(), uuid4()
     links = PostgresCustomerLinkStore(await make_pool(), schema=schema)
@@ -867,6 +950,15 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     assert len(upstream_writes) == 2
     active = await PostgresSessionStore(pool_b, schema=schema).resolve(renewed[auth_routes.SESSION_COOKIE])
     assert vault()(active).token == remote_token and vault().revoke(active)
+    # Revocation cannot be cleared or the encrypted credential replaced by
+    # this restricted runtime login, even with its permitted UPDATE columns.
+    # The row remains readable, so the actual callback refuses before exchange.
+    async with pool_b.acquire() as conn:
+        assert await conn.fetchval(f'SELECT revoked_at FROM "{schema}".customer_grants WHERE central_sid=$1', sid)
+        for update in ("revoked_at=NULL", "expires_at=clock_timestamp()", "encrypted_payload=decode('00','hex')"):
+            with pytest.raises(asyncpg.InsufficientPrivilegeError):
+                await conn.execute(f'UPDATE "{schema}".customer_grants SET {update} WHERE central_sid=$1', sid)
+    assert vault()(active) is None
     await callback(app, expected=401)
     assert len(upstream_writes) == 2
 
@@ -887,6 +979,12 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         assert (await client.post("/api/v1/auth/logout", headers={"x-csrf-token":result.json()["csrf"]})).status_code in (200,204)
     async with browser(app, cookies=latest) as replay:
         assert (await replay.get(PORTAL)).status_code == 401
+    # The persistent session revoked by the actual logout is immutable as well.
+    async with pool_b.acquire() as conn:
+        assert await conn.fetchval(f'SELECT revoked_at FROM "{schema}".customer_sessions WHERE central_sid=$1', sid)
+        with pytest.raises(asyncpg.InsufficientPrivilegeError):
+            await conn.execute(f'UPDATE "{schema}".customer_sessions SET revoked_at=NULL WHERE central_sid=$1', sid)
+    assert await PostgresSessionStore(pool_b, schema=schema).resolve(latest[auth_routes.SESSION_COOKIE]) is None
     assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_links') == 2
 
     if os.environ.get("REVIEW_BROWSER_BUILD"):

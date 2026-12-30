@@ -71,3 +71,98 @@ class CatalogTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", repr(failed))
         with self.assertRaises(ValueError):
             await inspect_persistence_schema(pool, schema="invalid;sql")
+
+
+def permission_fixture():
+    from loanhub.persistence_preflight import (
+        _ROLE_EXPECT, _RUNTIME_COLUMNS, _TABLE_PRIVILEGES, _COLUMN_PRIVILEGES,
+    )
+    role = dict(_ROLE_EXPECT)
+    tables = [
+        dict(relation=relation, owns_relation=False,
+             rls_active=relation == "customer_account_links",
+             **{p: p == "delete" and relation == "oidc_login_transactions"
+                for p in _TABLE_PRIVILEGES})
+        for relation in COLUMNS
+    ]
+    columns = [
+        dict(relation=relation, column_name=column,
+             **{p: column in _RUNTIME_COLUMNS[relation].get(p, ())
+                for p in _COLUMN_PRIVILEGES})
+        for relation, specs in COLUMNS.items() for column in specs
+    ]
+    return role, tables, columns
+
+
+class RuntimePermissionTest(unittest.IsolatedAsyncioTestCase):
+    def test_effective_permissions_require_exact_reviewed_scope(self):
+        from loanhub.persistence_preflight import evaluate_runtime_permissions
+        role, tables, columns = permission_fixture()
+        self.assertTrue(evaluate_runtime_permissions(role, tables, columns).ready)
+        for flag in role:
+            changed = {**role, flag: not role[flag]}
+            result = evaluate_runtime_permissions(changed, tables, columns)
+            self.assertFalse(result.ready)
+            self.assertEqual(result.unsafe_role, (flag,))
+        for column, flag, value, result_field, code in (
+            ("proof_sha256", "select", True, "excess_access", "customer_account_links.proof_sha256:select"),
+            ("borrower_id", "update", True, "excess_access", "customer_account_links.borrower_id:update"),
+            ("encrypted_payload", "select", False, "missing_access", "customer_grants.encrypted_payload:select"),
+            ("revoked_at", "delegate", True, "excess_access", "customer_grants.revoked_at:delegate"),
+        ):
+            relation = "customer_account_links" if column in ("proof_sha256", "borrower_id") else "customer_grants"
+            modified = [dict(r) for r in columns]
+            next(r for r in modified if r["relation"] == relation and r["column_name"] == column)[flag] = value
+            report = evaluate_runtime_permissions(role, tables, modified)
+            self.assertFalse(report.ready)
+            self.assertIn(code, getattr(report, result_field))
+        # No table ownership, erasure, trigger installation or maintenance.
+        for flag in ("owns_relation", "delete", "truncate", "trigger", "references", "maintain", "delegate"):
+            modified = [dict(r) for r in tables]
+            next(r for r in modified if r["relation"] == "customer_grants")[flag] = True
+            self.assertFalse(evaluate_runtime_permissions(role, modified, columns).ready)
+        modified = [dict(r) for r in tables]
+        next(r for r in modified if r["relation"] == "customer_account_links")["rls_active"] = False
+        self.assertEqual(evaluate_runtime_permissions(role, modified, columns).inactive_rls,
+                         ("customer_account_links",))
+        missing = evaluate_runtime_permissions(role, [r for r in tables if r["relation"] != "customer_grants"], columns)
+        self.assertFalse(missing.ready)
+        self.assertEqual(missing.missing_relations, ("customer_grants",))
+        # Column added after review: avoid exposing its actual name in reports.
+        extra = {**columns[-1], "column_name": "synthetic_unreviewed_sensitive_column", "select": True}
+        report = evaluate_runtime_permissions(role, tables, [*columns, extra])
+        self.assertFalse(report.ready)
+        self.assertIn("customer_grants:unreviewed_column", report.excess_access)
+        self.assertNotIn(extra["column_name"], repr(report))
+
+    async def test_runtime_probe_read_only_same_login_and_redacted_failures(self):
+        from loanhub.persistence_preflight import inspect_runtime_permissions, ROLE_SQL, TABLE_PRIV_SQL, COLUMN_PRIV_SQL
+        role, tables, columns = permission_fixture()
+
+        class Context:
+            def __init__(self, value):
+                self.value = value
+            async def __aenter__(self):
+                return self.value
+            async def __aexit__(self, *args):
+                return False
+
+        def transaction(**kwargs):
+            self.assertEqual(kwargs, {"isolation": "repeatable_read", "readonly": True})
+            return Context(None)
+
+        conn = SimpleNamespace(transaction=transaction, fetchrow=AsyncMock(return_value=role),
+                               fetch=AsyncMock(side_effect=[tables, columns]))
+        pool = SimpleNamespace(acquire=lambda: Context(conn))
+        report = await inspect_runtime_permissions(pool, schema="fixture", expected_role="runtime")
+        self.assertTrue(report.ready)
+        conn.fetchrow.assert_awaited_once_with(ROLE_SQL, "fixture", "runtime")
+        self.assertEqual([c.args for c in conn.fetch.await_args_list],
+                         [(TABLE_PRIV_SQL, "fixture", list(COLUMNS)),
+                          (COLUMN_PRIV_SQL, "fixture", list(COLUMNS))])
+        conn.fetchrow.side_effect = RuntimeError("private host or credential")
+        report = await inspect_runtime_permissions(pool, schema="fixture", expected_role="runtime")
+        self.assertFalse(report.catalog_available)
+        self.assertNotIn("private", repr(report))
+        with self.assertRaises(ValueError):
+            await inspect_runtime_permissions(pool, schema="fixture", expected_role="invalid;sql")

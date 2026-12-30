@@ -155,3 +155,197 @@ async def inspect_persistence_schema(pool, *, schema="public"):
     except Exception:
         # No raw DB error, host, schema inventory or credential is returned.
         return PersistencePreflight(False)
+
+# Permission preflight is intentionally separate from structural readiness.
+# The exact rights below reflect the actual staged persistent stores. SELECT
+# FOR SHARE requires UPDATE on one column of each locked relation; the link
+# row itself must still be protected by RLS and separately reviewed policies.
+# These are required/effective rights, not GRANT statements or a migration.
+_RUNTIME_COLUMNS = {
+    "customer_account_links": {
+        "select": frozenset({"id", "issuer", "subject", "tenant_id", "borrower_id", "revoked_at"}),
+        "update": frozenset({"revoked_at"}),
+    },
+    "customer_account_link_events": {},
+    "customer_sessions": {
+        "select": frozenset(COLUMNS["customer_sessions"]),
+        "insert": frozenset({"id", "link_id", "central_sid", "token_sha256", "csrf_sha256", "expires_at"}),
+        "update": frozenset({"revoked_at"}),
+    },
+    "customer_central_session_revocations": {
+        "select": frozenset(COLUMNS["customer_central_session_revocations"]),
+        "insert": frozenset({"central_sid"}),
+    },
+    "oidc_login_transactions": {
+        "select": frozenset(COLUMNS["oidc_login_transactions"]),
+        "insert": frozenset({"state_sha256", "encrypted_payload", "expires_at"}),
+    },
+    "customer_grants": {
+        "select": frozenset(COLUMNS["customer_grants"]),
+        "insert": frozenset({"link_id", "central_sid", "encrypted_payload", "expires_at"}),
+        "update": frozenset({"encrypted_payload", "expires_at", "revoked_at"}),
+    },
+}
+_ROLE_EXPECT = {
+    "expected_identity": True, "original_identity": True, "can_login": True,
+    "superuser": False, "create_db": False, "create_role": False,
+    "replication": False, "bypass_rls": False, "inherit": False,
+    "member_of_role": False, "owns_schema": False, "owns_database": False,
+    "schema_usage": True, "schema_create": False, "schema_delegate": False,
+    "database_create": False, "row_security_on": True,
+}
+_TABLE_PRIVILEGES = ("delete", "truncate", "trigger", "references", "maintain", "delegate")
+_COLUMN_PRIVILEGES = ("select", "insert", "update", "references", "delegate")
+
+ROLE_SQL = """SELECT r.rolname::text=$2 AS expected_identity,
+                     current_user=session_user AS original_identity,
+                     r.rolcanlogin AS can_login, r.rolsuper AS superuser,
+                     r.rolcreatedb AS create_db, r.rolcreaterole AS create_role,
+                     r.rolreplication AS replication, r.rolbypassrls AS bypass_rls,
+                     r.rolinherit AS inherit,
+                     EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members am
+                              WHERE am.member=r.oid) AS member_of_role,
+                     n.nspowner=r.oid AS owns_schema, d.datdba=r.oid AS owns_database,
+                     pg_catalog.has_schema_privilege(r.oid,n.oid,'USAGE') AS schema_usage,
+                     pg_catalog.has_schema_privilege(r.oid,n.oid,'CREATE') AS schema_create,
+                     pg_catalog.has_schema_privilege(r.oid,n.oid,'USAGE WITH GRANT OPTION') AS schema_delegate,
+                     pg_catalog.has_database_privilege(r.oid,d.oid,'CREATE') AS database_create,
+                     pg_catalog.current_setting('row_security')='on' AS row_security_on
+                FROM pg_catalog.pg_roles r
+                JOIN pg_catalog.pg_namespace n ON n.nspname=$1
+                JOIN pg_catalog.pg_database d ON d.datname=current_database()
+                WHERE r.rolname=current_user"""
+
+# has_*_privilege measures effective access, including PUBLIC and inherited
+# ACLs; looking only for the direct GRANT in information_schema is inadequate.
+# PostgreSQL 17 introduced MAINTAIN; avoid requesting it in older versions.
+TABLE_PRIV_SQL = """SELECT c.relname::text AS relation,
+                          c.relowner=r.oid AS owns_relation,
+                          pg_catalog.row_security_active(c.oid) AS rls_active,
+                          pg_catalog.has_table_privilege(r.oid,c.oid,'DELETE') AS "delete",
+                          pg_catalog.has_table_privilege(r.oid,c.oid,'TRUNCATE') AS "truncate",
+                          pg_catalog.has_table_privilege(r.oid,c.oid,'TRIGGER') AS "trigger",
+                          pg_catalog.has_table_privilege(r.oid,c.oid,'REFERENCES') AS "references",
+                          CASE WHEN pg_catalog.current_setting('server_version_num')::int>=170000
+                               THEN pg_catalog.has_table_privilege(r.oid,c.oid,'MAINTAIN')
+                               ELSE false END AS maintain,
+                          (pg_catalog.has_table_privilege(r.oid,c.oid,'SELECT WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'INSERT WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'UPDATE WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'DELETE WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'TRUNCATE WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'TRIGGER WITH GRANT OPTION')
+                           OR pg_catalog.has_table_privilege(r.oid,c.oid,'REFERENCES WITH GRANT OPTION')
+                           OR CASE WHEN pg_catalog.current_setting('server_version_num')::int>=170000
+                                   THEN pg_catalog.has_table_privilege(r.oid,c.oid,'MAINTAIN WITH GRANT OPTION')
+                                   ELSE false END) AS delegate
+                     FROM pg_catalog.pg_class c
+                     JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                     JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+                     WHERE n.nspname=$1 AND c.relkind='r'
+                       AND c.relname::text=ANY($2::text[])"""
+
+COLUMN_PRIV_SQL = """SELECT c.relname::text AS relation, a.attname::text AS column_name,
+                           pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'SELECT') AS "select",
+                           pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'INSERT') AS "insert",
+                           pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE') AS "update",
+                           pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'REFERENCES') AS "references",
+                           (pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'SELECT WITH GRANT OPTION')
+                            OR pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'INSERT WITH GRANT OPTION')
+                            OR pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'UPDATE WITH GRANT OPTION')
+                            OR pg_catalog.has_column_privilege(r.oid,c.oid,a.attnum,'REFERENCES WITH GRANT OPTION')) AS delegate
+                      FROM pg_catalog.pg_class c
+                      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                      JOIN pg_catalog.pg_roles r ON r.rolname=current_user
+                      JOIN pg_catalog.pg_attribute a
+                        ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+                      WHERE n.nspname=$1 AND c.relkind='r'
+                        AND c.relname::text=ANY($2::text[])"""
+
+
+@dataclass(frozen=True)
+class RuntimePermissionPreflight:
+    catalog_available: bool
+    unsafe_role: tuple[str, ...] = ()
+    missing_relations: tuple[str, ...] = ()
+    missing_access: tuple[str, ...] = ()
+    excess_access: tuple[str, ...] = ()
+    inactive_rls: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        """Scoped effective-ACL gate, not proof of RLS policy or release approval."""
+        return self.catalog_available and not (
+            self.unsafe_role or self.missing_relations or self.missing_access
+            or self.excess_access or self.inactive_rls
+        )
+
+
+def evaluate_runtime_permissions(role, tables, columns):
+    if role is None:
+        return RuntimePermissionPreflight(False)
+    unsafe = tuple(name for name, expected in _ROLE_EXPECT.items()
+                   if role[name] is not expected)
+    known_tables = {row["relation"]: row for row in tables}
+    known_columns = {(row["relation"], row["column_name"]): row for row in columns}
+    missing, excess, inactive = [], [], []
+    for relation, spec in _RUNTIME_COLUMNS.items():
+        row = known_tables.get(relation)
+        if row is None:
+            continue
+        if row["owns_relation"] is not False:
+            excess.append(relation + ":owner")
+        if relation == "customer_account_links" and row["rls_active"] is not True:
+            inactive.append(relation)
+        for privilege in _TABLE_PRIVILEGES:
+            expected = privilege == "delete" and relation == "oidc_login_transactions"
+            if expected and row[privilege] is not True:
+                missing.append(relation + ":" + privilege)
+            elif not expected and row[privilege] is not False:
+                excess.append(relation + ":" + privilege)
+        for column in COLUMNS[relation]:
+            col = known_columns.get((relation, column))
+            if col is None:
+                missing.append(f"{relation}.{column}:column")
+                continue
+            for privilege in _COLUMN_PRIVILEGES:
+                expected = column in spec.get(privilege, ())
+                code = f"{relation}.{column}:{privilege}"
+                if expected and col[privilege] is not True:
+                    missing.append(code)
+                elif not expected and col[privilege] is not False:
+                    excess.append(code)
+        # A future column may be sensitive. Do not copy its name into an
+        # operational report, or silently accept rights from a table-wide GRANT.
+        if any(r == relation and col_name not in COLUMNS[relation]
+               and any(col[p] is not False for p in _COLUMN_PRIVILEGES)
+               for (r, col_name), col in known_columns.items()):
+            excess.append(relation + ":unreviewed_column")
+    return RuntimePermissionPreflight(
+        True, unsafe, tuple(name for name in _RUNTIME_COLUMNS if name not in known_tables),
+        tuple(missing), tuple(excess), tuple(inactive),
+    )
+
+
+async def inspect_runtime_permissions(pool, *, schema, expected_role):
+    """Inspect the actual authenticated login's effective catalog rights.
+
+    Pass a pool using the independently approved, non-owner runtime login;
+    never substitute an administrative pool or SET ROLE. Run separately for
+    each distinct connection identity used by persistent authentication.
+    No borrower rows, DDL, role creation, privilege changes or credentials
+    are returned. Scope is the six required relations and their schema.
+    """
+    if (not isinstance(schema, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema)
+            or not isinstance(expected_role, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", expected_role)):
+        raise ValueError("Invalid schema or runtime role name")
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction(isolation="repeatable_read", readonly=True):
+                role = await conn.fetchrow(ROLE_SQL, schema, expected_role)
+                tables = await conn.fetch(TABLE_PRIV_SQL, schema, list(COLUMNS))
+                columns = await conn.fetch(COLUMN_PRIV_SQL, schema, list(COLUMNS))
+        return evaluate_runtime_permissions(role, tables, columns)
+    except Exception:
+        return RuntimePermissionPreflight(False)

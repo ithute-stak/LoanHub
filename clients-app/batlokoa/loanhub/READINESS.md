@@ -331,3 +331,32 @@ semantic value before moving focus, and records synthetic field values
 only on diagnostic failure. The joined browser estimate remains unverified
 until the new review passes.
 [Evidence](https://github.com/ithute-stak/LoanHub/actions/runs/52835713008/job/163556413454).
+
+### Effective identity and revocation-integrity preflight
+
+Exact baseline `1026968f925bbf636e0a3708111dec09beb02065` passed both the
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52837023983)
+and the [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52837031663).
+All 210 Flutter cases and 33 PostgreSQL cases passed, and Chromium completed
+the actual synthetic payroll mismatch/retry, native PDF upload, cent-precise
+budget, close/reset, wrong tenant and persistent revocation/replay review.
+
+The structural catalog gate alone cannot identify overprivileged runtime
+identities. A separate read-only effective-ACL preflight now checks the
+authenticated login's identity, ownership, escalation flags, membership,
+effective schema/database permissions, every reviewed table/column right
+(including PUBLIC grants, delegation and unknown-column access), and active
+link RLS. The exact persistent fixture uses two worker pools under the same
+restricted login. The synthetic drift test deliberately adds and restores
+excess access or removes required access and verifies fail-closed results.
+The restricted fixture also adds a monotonic revocation guard for already
+revoked sessions/grants while leaving the grant visible to the actual
+callback's locking read. No source migration or deployment SQL is changed.
+
+Local evidence: 58 discovered Python tests plus the nested verification
+suites, 362 pinned source hashes and syntax checks passed. The real catalog,
+role drift and revocation tests require the fresh disposable PostgreSQL CI;
+the local runner has no database server or Flutter SDK. This is not a
+certification of operational RLS policy, arbitrary routines, real tenant
+mapping, key custody/retention, evidence storage, or production credentials.
+Those release gates and separately approved staging/cutover remain open.
