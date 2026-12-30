@@ -116,3 +116,43 @@ compatibility remains independently tested by the preceding seven-case suite.
 Production entry points, financial guards and live routing are unchanged.
 This candidate needs its own SDK and PostgreSQL CI; do not claim it passed
 merely from source review.
+
+### Protected registration, KYC and profile document contract review
+
+Baseline `35e0a8c7e739ed0f3fbc4e684172c82934d36d23` passed both
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52793554039)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52793564310):
+208 Flutter tests, both release bundles and the separate test-only payroll
+UI, 31 disposable PostgreSQL cases, seven actual payroll handler cases, five
+opaque grant handler cases and private compiled browser/rollback rehearsals.
+
+The staged read-only facade now rejects contradictory registration-review
+flags and malformed, falsely eligible or stale-branch KYC snapshots instead
+of presenting them as trustworthy. LoanHub's actual KYC review marks a verified
+record **ineligible for another verification**, not eligible. Existing
+write-mode paths and the 362 pinned original files remain unchanged.
+
+The new synthetic no-egress CI suite executes selected exact checked-out
+LoanHub registration-review, KYC, role/branch guard, document projection and
+file content functions plus the actual advisory policy and response schema.
+Six local ASGI/mock-transport cases passed, covering existing/legacy/new
+identity, forbidden branch/role, KYC verified/expired/flagged/new statuses,
+foreign company/profile, contradictory response, stale branch, and document
+account/company/category/deletion/scan status. The fixture query and storage
+collaborators are in-memory; this is not a PostgreSQL or live API integration
+test of those particular LoanHub routes. The 48 existing discovered local
+tests and all 362 original hashes passed; fresh isolated CI is required.
+
+Existing LoanHub role policy includes COMPANY_OWNER_COPY while the original
+standalone registration/directory helpers restrict company-wide access to
+COMPANY_OWNER/COMPANY_ADMIN. The integrated read-only lending desk already
+recognizes owner-copy for supported operations; the more restrictive
+registration-helper policy is unchanged pending explicit role-matrix review
+and synthetic verification rather than widening permissions incidentally.
+
+Still blocking 99%: operational issuer/tenant provisioning and approved
+authentication-grant lifecycle; managed key/retention/recovery evidence;
+approved operational payroll verification and audit/evidence storage;
+bank-statement reading remains deferred; authorized staging and domain cutover.
+No live data, real CDAS, borrower registration, financial writes, deployment
+or release changes are authorized by this review.

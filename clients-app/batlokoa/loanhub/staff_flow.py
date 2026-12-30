@@ -163,7 +163,7 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json=row)
         if suffix == "/kyc-review":
             self.finish()
-            return httpx.Response(200, json={**row, "status": "verified", "eligible": True,
+            return httpx.Response(200, json={**row, "status": "verified", "eligible": False,
                 "identity_verified": True, "address_verified": True, "phone_verified": True,
                 "revision": "synthetic-kyc"})
         if suffix == "/profile":

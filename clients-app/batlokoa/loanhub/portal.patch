@@ -347,7 +347,32 @@
  
  router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
  UI = Path(__file__).with_name("lending_ui")
-@@ -876,6 +877,10 @@
+@@ -589,6 +590,24 @@
+             else:
+                 result = self.call(path)
+             self.scope(result, "clients", q.target)
++            if self.mode == "read":
++                # A review is tied to the exact account and branch just resolved,
++                # including for company-wide staff. Do not display stale or
++                # contradictory upstream KYC flags as a verified snapshot.
++                require(canonical(result["branch_id"]) == canonical(client["branch_id"]), 409)
++                require(isinstance(result.get("status"), str)
++                        and 0 < len(result["status"]) <= 50, 502)
++                require(all(type(result.get(key)) is bool for key in
++                            ("eligible", "identity_verified", "address_verified", "phone_verified")), 502)
++                require(not result["eligible"] or result["status"] in
++                        {"not_started", "documents_pending", "under_review"}, 502)
++                require(isinstance(result.get("revision"), str)
++                        and 0 < len(result["revision"]) <= 256, 502)
++                for key in ("reviewed_at", "expires_at"):
++                    value = result.get(key)
++                    if value is not None:
++                        require(isinstance(value, str) and len(value) <= 64, 502)
++                        datetime.fromisoformat(value)
+             return pick(result, "status eligible identity_verified address_verified phone_verified reviewed_at expires_at revision")
+         if op=="client-loans":
+             client=self.one("clients",q.target)
+@@ -876,6 +895,10 @@
                      verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
          with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
              result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
@@ -649,3 +674,28 @@
 +                pass  # The unreturned random session cookie remains secret.
 +            raise LoginUnavailable("Existing account unavailable") from None
  
+--- a/backend/app/loanhub_registration_review.py
++++ b/backend/app/loanhub_registration_review.py
+@@ -97,18 +97,20 @@
+             if (
+                 not isinstance(data, dict)
+                 or data.get("can_commit") is not False
+-                or type(data.get("requires_human_review")) is not bool
++                or data.get("requires_human_review") is not True
+                 or type(data.get("identity_match_found")) is not bool
+                 or type(data.get("legacy_capture_found")) is not bool
+                 or data.get("decision") not in {
+                     "manual_review_required",
+                     "new_identity_candidate",
+                 }
++                or (data.get("decision") == "new_identity_candidate"
++                    and (data["identity_match_found"] or data["legacy_capture_found"]))
+             ):
+                 raise RegistrationIdentityReviewUnavailable(
+                     "Untrusted registration review result"
+                 )
+-            # Ignore the upstream human-review hint for clearance purposes:
++            # Even a coherent candidate assessment is advisory only:
+             # the Batlokoa gateway always requires an independent review.
+             return RegistrationIdentityReview(
+                 decision=data["decision"],
