@@ -33,3 +33,73 @@
            const SizedBox(height: 15),
            CheckboxListTile(
              key: const Key('register-existing-loans'),
+--- a/lib/borrower_web.dart
++++ b/lib/borrower_web.dart
+@@ -186,7 +186,8 @@
+                   trailing: const Icon(Icons.chevron_right),
+                   onTap: () async {
+                     await Navigator.of(context).push(MaterialPageRoute<void>(
+-                      builder: (_) => AgreementPage(row, current['csrf'])));
++                      builder: (_) => AgreementPage(row, current['csrf'],
++                        documentsAvailable: current['agreement_documents_available'] == true)));
+                     if (mounted) await refresh();
+                   },
+                 )),
+@@ -355,7 +356,9 @@
+ }
+ 
+ class AgreementPage extends StatefulWidget {
+-  const AgreementPage(this.item, this.csrf, {super.key, this.request = gateway, this.save = saveCopy});
++  const AgreementPage(this.item, this.csrf, {super.key, this.request = gateway, this.save = saveCopy,
++    this.documentsAvailable = true});
++  final bool documentsAvailable;
+   final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
+   final void Function(String, int) save;
+   final RecordMap item;
+@@ -380,6 +383,7 @@
+   }
+ 
+   Future<void> fetchDocument() async {
++    if (!widget.documentsAvailable) return;
+     setState(() {
+       busy = true;
+       error = null;
+@@ -458,7 +462,9 @@
+           if (item['company_signed_at'] != null) Text('Company signature • ${day(item["company_signed_at"])}'),
+           if (finished) const Text('Your electronic signature was recorded.'),
+           const SizedBox(height: 20),
+-          if (busy) const LinearProgressIndicator()
++          if (!widget.documentsAvailable)
++            const Text('Agreement copies are unavailable in this portal. Contact your Batlokoa branch.')
++          else if (busy) const LinearProgressIndicator()
+           else if (review == null)
+             FilledButton(onPressed: fetchDocument, child: const Text('Get latest agreement'))
+           else ...[
+--- a/test/borrower_agreement_test.dart
++++ b/test/borrower_agreement_test.dart
+@@ -3,6 +3,25 @@
+ import 'package:flutter_test/flutter_test.dart';
+ 
+ void main() {
++  testWidgets('review-only portal shows agreement details without requesting delivery', (tester) async {
++    final row = <String, dynamic>{
++      'id': 'example', 'reference': 'TEST', 'number': 'DEMO-1',
++      'version': 1, 'can_sign': false, 'status': 'signed',
++    };
++    var requests = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.AgreementPage(row, 'proof',
++      documentsAvailable: false, request: (url, {data, csrf}) async {
++        requests++;
++        return <String, dynamic>{};
++      })));
++    await tester.pumpAndSettle();
++    expect(find.text('DEMO-1'), findsOneWidget);
++    expect(find.textContaining('Contact your Batlokoa branch'), findsOneWidget);
++    expect(find.text('Get latest agreement'), findsNothing);
++    expect(find.text('Download agreement PDF'), findsNothing);
++    expect(requests, 0);
++  });
++
+   testWidgets('requires explicit consent and validates the branch code', (tester) async {
+     await tester.pumpWidget(const MaterialApp(home: Scaffold(body: portal.ActivateAccount())));
+     final button = find.widgetWithText(FilledButton, 'Continue to sign in');

@@ -112,14 +112,16 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
                                 self.oidc, algorithm="RS256")))
 
     def upstream(self, request):
+        self.paths.append(request.url.path)
         self.assertEqual(request.method, "GET")
         self.assertEqual(request.headers["authorization"], "Bearer " + self.token)
         self.assertNotIn("cookie", request.headers)
-        self.paths.append(request.url.path)
         if str(request.url) == API + "/api/v1/auth/me":
             return httpx.Response(200, json=dict(id=self.proof["user_id"], role="borrower",
                 is_verified=True, is_active=True, must_change_password=False))
         if str(request.url) == API + "/api/v1/borrower-portal/context":
+            if hasattr(self, "replacement_during_grant"):
+                self.store.active = self.replacement_during_grant
             return httpx.Response(200, json=self.proof)
         self.assertEqual(str(request.url), API + "/api/v1/borrower-portal")
         if hasattr(self, "replacement"):
@@ -232,6 +234,48 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()["product"])
         self.assertIs(response.json()["agreements"][0]["can_sign"], False)
+
+    async def test_session_change_during_grant_lookup_stops_before_portfolio(self):
+        await self.login()
+        session = self.store.active
+        for replacement in (
+            None,
+            replace(session, expires_at=datetime.now(timezone.utc)-timedelta(seconds=1)),
+            replace(session, central_sid=uuid4()),
+            replace(session, context=replace(session.context, customer_id=str(uuid4()))),
+            replace(session, context=replace(session.context, tenant_id=str(uuid4()))),
+        ):
+            self.store.active = session
+            self.replacement_during_grant = replacement
+            self.paths.clear()
+            response = await self.browser.get(PORTAL)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.json(), {"code": "SIGN_IN"})
+            self.assertEqual(self.paths, ["/api/v1/auth/me", "/api/v1/borrower-portal/context"])
+            self.assertIn("no-store", response.headers["cache-control"])
+
+    async def test_agreement_metadata_remains_readable_but_delivery_is_disabled(self):
+        # LoanHub's agreement review POST creates an audit row. It is not a
+        # read-only operation even for an already-signed agreement.
+        agreement_id = str(uuid4())
+        self.portfolio["agreements"] = [dict(id=agreement_id, reference="TEST-1", number="DOC-1",
+            status="signed", version=1, borrower_signed_at=None, company_signed_at=None, can_sign=False)]
+        # An upstream offer cannot override this gateway's capability.
+        self.portfolio["agreement_documents_available"] = True
+        await self.login()
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["agreements"][0]["number"], "DOC-1")
+        self.assertIs(response.json()["agreement_documents_available"], False)
+        self.paths.clear()
+        response = await self.browser.post(PORTAL + "/agreements/review",
+            json={"id": agreement_id}, headers={"X-CSRF-Token": "sample-proof"})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"code": "DISABLED"})
+        self.assertIn("no-store", response.headers["cache-control"])
+        self.assertEqual(self.paths, [])
+        response = await self.browser.get(PORTAL)
+        self.assertIs(response.json()["agreement_documents_available"], False)
 
     async def test_wrong_session_tenant_stops_before_lookup(self):
         await self.login()

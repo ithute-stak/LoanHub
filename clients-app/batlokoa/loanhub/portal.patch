@@ -56,7 +56,39 @@
  from .identity import CustomerContext
 --- a/backend/app/borrower_portal.py
 +++ b/backend/app/borrower_portal.py
-@@ -205,6 +205,13 @@
+@@ -27,6 +27,7 @@
+     applications: bool = False
+     transport: httpx.AsyncBaseTransport | None = None
+     signing: bool = False
++    document_review: bool = True
+ 
+     def __post_init__(self):
+         parts = urlsplit(self.origin)
+@@ -146,7 +147,8 @@
+     agreement = action in ("review", "sign")
+     if (not isinstance(config, Portal) or not isinstance(auth, AuthRouteConfig)
+             or (action == "applications" and config.applications is not True)
+-            or (action == "sign" and config.signing is not True)):
++            or (action == "sign" and config.signing is not True)
++            or (action == "review" and config.document_review is not True)):
+         return reply(503, {"code": "DISABLED"})
+     origin = auth.public_origin.rstrip("/")
+     csrf = request.cookies.get("__Host-batlokoa_csrf", "")
+@@ -193,6 +195,13 @@
+                  await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
+         if not token:
+             return reply(403, {"code": "FORBIDDEN"})
++        # The remote credential check can outlast the borrower session.
++        # Stop before sending a portfolio request for a revoked login.
++        current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                              csrf_token=csrf, require_csrf=write)
++        if current is None or current.context != context or current.central_sid != session.central_sid:
++            return reply(401, {"code": "SIGN_IN"})
++        session = current
+         url = config.origin + "/api/v1/borrower-portal" + suffix
+         async with httpx.AsyncClient(transport=config.transport, trust_env=False, timeout=10,
+                                      follow_redirects=False) as client:
+@@ -205,6 +214,13 @@
          data = model.model_validate_json(result.content)
          if data.company_id != config.company or data.borrower_id != borrower:
              raise ValueError
@@ -70,6 +102,32 @@
          public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
          if agreement:
              if data.agreement.id != item.id:
+@@ -214,6 +230,7 @@
+             if config.signing is not True:
+                 public["agreement"]["can_sign"] = False
+         if not write:
++            public["agreement_documents_available"] = config.document_review is True
+             if config.signing is not True:
+                 for row in public["agreements"]:
+                     row["can_sign"] = False
+@@ -229,7 +246,8 @@
+ 
+ 
+ def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
+-                     public_key, token_for, applications: bool = False, signing: bool = False):
++                     public_key, token_for, applications: bool = False, signing: bool = False,
++                     document_review: bool = True):
+     """Install at startup with an existing OIDC session store and borrower token vault."""
+     from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
+     from .loanhub_identity_verifier import LoanHubIdentityVerifier
+@@ -250,5 +268,6 @@
+     verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
+                                       resolve_remote_borrower_context=account_context)
+     broker = LoanHubBorrowerGrantBroker(token_for=token_for, verify_token_for=verifier)
+-    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications, signing=signing)
++    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications,
++                                       signing=signing, document_review=document_review)
+     app.state.auth_route_config = auth
 --- a/backend/app/staff_clients_routes.py
 +++ b/backend/app/staff_clients_routes.py
 @@ -15,7 +15,8 @@

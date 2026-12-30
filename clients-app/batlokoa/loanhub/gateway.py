@@ -84,8 +84,10 @@ def _bind(app, company, *, auth=None, public_key=None, token_for=None):
         # which the upstream portal resolves instead of our guarded vault.
         if auth.login.provisioner is not None:
             raise ValueError("Activation is disabled")
+        # Agreement delivery writes a LoanHub audit row; leave it disabled too.
         configure_portal(app, auth=auth, company=company, origin=API,
-                         public_key=public_key, token_for=token_for, applications=False, signing=False)
+                         public_key=public_key, token_for=token_for, applications=False, signing=False,
+                         document_review=False)
     if lending_staff is not None:
         from .budget import install
         install(app, lending_staff, company)
