@@ -182,6 +182,33 @@ class Contracts(unittest.TestCase):
             self.assertIn("if (_payrollAvailable && tracked != null) FilledButton", dialog)
             self.assertIn("Re-enable existing loans or remove the retained debt entries", dialog)
 
+    def test_government_document_workflow_is_not_activated(self):
+        import tempfile
+        from loanhub.stage import stage
+        with tempfile.TemporaryDirectory() as work:
+            stage(Path(work))
+            lib = Path(work) / "lib"
+            screen = (lib / "staff_client_registration_screen.dart").read_text()
+            self.assertIn("this.payrollReview,", screen)
+            self.assertIn("widget.payrollReview != null", screen)
+            # The production entry points and staff navigation never inject
+            # the capability. Neither the UI nor the gateway may secretly
+            # activate a live verification route.
+            for path in lib.rglob("*.dart"):
+                self.assertNotIn("payrollReview:", path.read_text(), str(path))
+                self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
+            for path in (Path(work) / "gateway").rglob("*.py"):
+                self.assertNotIn("/registration-payroll-check", path.read_text(), str(path))
+            review = (lib / "government_payroll_review.dart").read_text()
+            self.assertIn("required this.verify", review)
+            self.assertIn("scopeCurrent: () => current", review)
+            self.assertIn("requiresMatchedPayroll: true", review)
+            self.assertNotIn("localStorage", review)
+            self.assertNotIn("sessionStorage", review)
+            self.assertNotIn(".post(", review)
+            self.assertIn("PayrollDocument.maxBytes", (lib / "payroll_file_picker_web.dart").read_text())
+            self.assertTrue((Path(work) / "test/government_payroll_review_test.dart").is_file())
+
     def test_review_stack_is_private(self):
         spec = yaml.safe_load(source("loanhub/compose.review.yaml"))
         self.assertEqual(spec["networks"], {"isolated": {"internal": True}})

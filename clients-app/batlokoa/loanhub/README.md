@@ -130,12 +130,31 @@ The reviewed Flutter budget dialog can now consume a verified income envelope,
 display non-editable verified net and deductions, require the matched source,
 and invalidate a pending or displayed estimate when the proof expires. The
 server remains the authority for signature and policy. The government
-registration screen still deliberately blocks manual affordability and explains
-the need for document verification. It does not yet collect/upload the
-government documents or invoke the verification route: LoanHub's CDAS
-verification records a business-operation audit entry, which is outside the
-draft's read-only release guard. Connecting it needs a separately approved,
-isolated staging flow. No synthetic proof is generated in the production UI.
+registration screen now has an opt-in, scoped document and verification review
+dialog. It takes the already checked national ID, complete given names and
+surname, date of birth and assigned branch from the current form, prompts for
+one ID document, one payslip and the employee number, and accepts a matched,
+balanced short-lived payroll envelope only from an explicitly supplied
+verifier. The web picker accepts one bounded PDF/JPG/PNG selection at a time;
+basic MIME/magic/size checks are not a replacement for the server's security
+scan or OCR. The dialog discards its owned byte buffers on removal,
+replacement, successful verification, cancellation or scope loss. These
+are in-memory buffers, not a forensic erasure guarantee. An estimate remains
+read-only and carries only the signed envelope, never a manual net amount or
+document bytes. A changed identity, branch, employer, debt declaration,
+session or expired proof cannot carry a result into another review.
+
+Normal staff entry points **do not inject** the required verification
+capability. No browser or gateway payroll-verification route is enabled in
+the review build and no synthetic proof or credentials exist in the runtime
+app. The injected widget tests use only synthetic files and verifier responses,
+while the separate Python compatibility suite exercises the actual selected
+LoanHub verification handler against mocked OCR/CDAS/audit dependencies.
+This does not certify real CDAS or actual ID/payslip recognition. LoanHub's
+CDAS verification records a business-operation audit entry, which is outside
+the read-only release guard. Connecting a real verifier, authorizing its
+audit/retention behavior and saving registration evidence require separate
+approval. Payments, origination and registration submission remain disabled.
 
 ## Private routing and rollback review
 

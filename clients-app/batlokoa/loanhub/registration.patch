@@ -1,24 +1,104 @@
 --- a/lib/staff_client_registration_screen.dart
 +++ b/lib/staff_client_registration_screen.dart
-@@ -2,6 +2,7 @@
+@@ -1,7 +1,10 @@
+ import 'dart:convert';
  import 'dart:math';
  import 'package:flutter/material.dart';
++import 'package:flutter/foundation.dart' show mapEquals, listEquals;
  import 'staff_gateway.dart';
 +import 'budget_preview.dart';
++import 'government_payroll_review.dart';
  import 'staff_client_registration_payload.dart';
  import 'batlokoa_design.dart';
  import 'bfs_responsive.dart';
-@@ -887,7 +888,8 @@
+@@ -13,8 +16,12 @@
+ class StaffClientRegistrationScreen extends StatefulWidget {
+   final StaffSession staff;
+   final StaffGateway gateway;
++  // The normal staff entry points never supply this optional capability.
++  // A verified government workflow requires separate release authorization.
++  final PayrollReviewAccess? payrollReview;
+   const StaffClientRegistrationScreen({
+     super.key, required this.staff, this.gateway = const DisabledStaffGateway(),
++    this.payrollReview,
+   });
+ 
+   @override
+@@ -122,6 +129,50 @@
+         }),
+       ),
+     );
++  }
++
++  bool get _governmentPreparationAvailable => widget.payrollReview != null &&
++      widget.gateway is SameOriginStaffGateway && _identityChecked &&
++      !_possibleExistingIdentity && _branch != null &&
++      _checkedBranch == _branch && _checkedNationalId == _nationalId.text.trim() &&
++      (widget.staff.companyWide || widget.staff.branchIds.contains(_branch)) &&
++      _choice['employment_status'] == 'employed' &&
++      _choice['employment_type'] == 'government' &&
++      (_choice['employer_group_id'] ?? '').isNotEmpty;
++
++  Map<String, String> _payrollRegistration() => {
++    'given_names': [_firstName.text.trim(), _x('middle_name').text.trim()]
++        .where((part) => part.isNotEmpty).join(' '),
++    'surname': _lastName.text.trim(),
++    'date_of_birth': _birthDate.text.trim(),
++    'national_id': _nationalId.text.trim(),
++    'branch_id': _branch ?? '',
++  };
++
++  Future<void> _openGovernmentReview() async {
++    if (!_governmentPreparationAvailable) return;
++    final fields = Map<String, String>.unmodifiable(_payrollRegistration());
++    if (!validPayrollRegistration(fields)) {
++      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
++        content: Text('Check the full given names, surname, date of birth, national ID and branch first.')));
++      return;
++    }
++    final staff = widget.staff;
++    final gateway = widget.gateway as SameOriginStaffGateway;
++    final access = widget.payrollReview!;
++    final employer = _choice['employer_group_id'];
++    final loans = _hasExistingLoans;
++    final payments = List<String>.unmodifiable(
++        _externalDebt.map((row) => row['installment_amount']!.text));
++    bool scopeCurrent() => mounted && _step == 2 && _governmentPreparationAvailable &&
++        identical(widget.staff, staff) && identical(widget.gateway, gateway) &&
++        identical(widget.payrollReview, access) && _choice['employer_group_id'] == employer &&
++        loans == _hasExistingLoans && mapEquals(fields, _payrollRegistration()) &&
++        listEquals(payments, _externalDebt.map((row) => row['installment_amount']!.text).toList());
++    await showDialog<void>(context: context, builder: (_) => GovernmentPayrollReview(
++      gateway: gateway, access: access, registration: fields, scopeCurrent: scopeCurrent,
++      instalments: payments, hasLoans: loans,
++    ));
+   }
+ 
+   bool _hasExistingLoans = false;
+@@ -885,9 +936,19 @@
+               'other': 'Other organisation',
+             }),
              _loanHubEmployerPicker(),
-             if (_choice['employment_type'] == 'government')
-               const BfsPanel(child: Text(
+-            if (_choice['employment_type'] == 'government')
+-              const BfsPanel(child: Text(
 -                'CDAS payroll details are deferred to a separate approved workflow.')),
-+                'Government affordability requires a matched ID and payslip: employee number, full names and date of birth. '
-+                'Payroll verification is not enabled in this review. Manual income cannot be used for a government estimate.')),
++            if (_choice['employment_type'] == 'government') ...[
++              BfsPanel(child: Text(_governmentPreparationAvailable
++                ? 'Government affordability requires a matched ID and payslip: employee number, full names and date of birth. The review does not create a client.'
++                : 'Government affordability requires a matched ID and payslip: employee number, full names and date of birth. '
++                  'Payroll verification is not enabled in this review. Manual income cannot be used for a government estimate.')),
++              if (_governmentPreparationAvailable)
++                OutlinedButton.icon(
++                  key: const Key('register-government-payroll'),
++                  icon: const Icon(Icons.fact_check_outlined),
++                  onPressed: _openGovernmentReview,
++                  label: const Text('Review government payroll'),
++                ),
++            ],
            ] else if (_choice['employment_status'] == 'self_employed')
              _extraField('employment_type', 'Work type / business activity'),
            _extraField('job_title', 'Job title'),
-@@ -896,6 +898,24 @@
+@@ -896,6 +957,24 @@
            _field('Monthly income', _income, validate: _validateIncome,
                type: const TextInputType.numberWithOptions(decimal: true)),
            _extraField('salary_date', 'Salary date'),

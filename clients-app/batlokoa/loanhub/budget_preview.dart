@@ -76,7 +76,7 @@ class MatchedPayroll {
 class BudgetPreview extends StatefulWidget {
   const BudgetPreview({super.key, required this.gateway, required this.branch,
       required this.instalments, required this.hasLoans,
-      this.payroll, this.requiresMatchedPayroll = false, this.clock});
+      this.payroll, this.requiresMatchedPayroll = false, this.clock, this.scopeCurrent});
 
   final SameOriginStaffGateway gateway;
   final String branch;
@@ -85,6 +85,7 @@ class BudgetPreview extends StatefulWidget {
   final MatchedPayroll? payroll;
   final bool requiresMatchedPayroll;
   final DateTime Function()? clock;
+  final bool Function()? scopeCurrent;
 
   @override
   State<BudgetPreview> createState() => _BudgetPreviewState();
@@ -107,8 +108,9 @@ class _BudgetPreviewState extends State<BudgetPreview> {
   Timer? _expiryTimer;
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
-  bool get _payrollAvailable => widget.payroll?.currentAt(_now) ??
-      !widget.requiresMatchedPayroll;
+  bool get _scopeAvailable => widget.scopeCurrent?.call() ?? true;
+  bool get _payrollAvailable => _scopeAvailable &&
+      (widget.payroll?.currentAt(_now) ?? !widget.requiresMatchedPayroll);
 
   void _watchExpiry() {
     _expiryTimer?.cancel();
@@ -116,7 +118,7 @@ class _BudgetPreviewState extends State<BudgetPreview> {
     if (payroll == null || !payroll.currentAt(_now)) return;
     // Do not leave a stale estimate visible after its receipt expires.
     _expiryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!payroll.currentAt(_now)) {
+      if (!payroll.currentAt(_now) || !_scopeAvailable) {
         timer.cancel();
         if (mounted) setState(() => message = null);
       }
@@ -225,7 +227,9 @@ class _BudgetPreviewState extends State<BudgetPreview> {
     return AlertDialog(
       title: const Text('Monthly affordability'),
       scrollable: true,
-      content: !_payrollAvailable
+      content: !_scopeAvailable
+          ? const Text('Registration or staff session changed. Close and verify the current borrower again.')
+          : !_payrollAvailable
           ? const Text('Verify the current ID and government payslip with CDAS before estimating. A missing or expired payroll proof cannot be replaced with manual income.')
           : tracked == null
           ? Text(debtConflict
