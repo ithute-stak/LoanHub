@@ -156,3 +156,36 @@ approved operational payroll verification and audit/evidence storage;
 bank-statement reading remains deferred; authorized staging and domain cutover.
 No live data, real CDAS, borrower registration, financial writes, deployment
 or release changes are authorized by this review.
+
+### Staff attendance versus lending identity and same-origin GET review
+
+The preceding protected-contract candidate
+`c2b05d4a9f15b5c1500561cc591b58b9a74f36ad` passed both jobs in
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52801458348):
+208 Flutter cases, 150 analyzer informational findings with no warning/error,
+both release bundles and the isolated private browser scenarios; 23 budget/
+upload, seven actual-payroll, five actual-opaque-grant, six new exact-source
+registration/KYC/document and 31 disposable PostgreSQL cases without skips.
+
+A further private-read audit found that the original attendance mode's
+`staff-context` response confirms membership, not identity verification.
+The integrated directory, branch/employer, national-ID advisory review,
+preflight and readiness routes now require agreement with the independently
+verified `auth/me` identity when an attendance session is used. Compare the
+exact signed user, company, role, active status, branch set and company-wide
+scope. A genuine attendance login is not revoked merely because lending
+identity is unverified, membership disagrees or a dependency is temporarily
+unavailable. Store outages before a read also return 503 without releasing data.
+
+The two directory/readiness GET routes now use the existing safe GET origin
+guard used by branches/employers: same-origin browser GETs may omit Origin;
+cross-site requests and explicit foreign origin are denied before verification.
+POST CSRF/origin checks, the attendance login itself, role matrix and release
+guards are unchanged. Seven staged synthetic staff-flow cases passed locally
+(including all eight private read flows, wrong branch/unverified signed
+attendance user, no-origin browser GET, cross-site denial, store failures
+before/during reads and revoked sessions). The 48 discovered local tests,
+six exact-source registration contracts and all 362 import hashes passed.
+The workflow runs these seven staff-flow cases within the existing isolated
+network namespace, using only mock identity responses and session fixtures.
+Fresh exact-head compiler/persistence CI is required.

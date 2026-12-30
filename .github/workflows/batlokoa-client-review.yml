@@ -198,8 +198,10 @@ jobs:
             cd "$2/gateway"
             runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
               "$2/venv/bin/python" -B -m loanhub.linked_grant_contract_review "$3"
-            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+            runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
               "$2/venv/bin/python" -B -m loanhub.registration_contract_review "$3"
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.staff_flow
           ' _ "$(id -un)" "$REVIEW_WORK" "$GITHUB_WORKSPACE/apps/backend"
       - name: Certify persistent customer and staff sessions in a disposable PostgreSQL cluster
         shell: bash

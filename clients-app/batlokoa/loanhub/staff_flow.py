@@ -116,13 +116,19 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("cookie", request.headers)
         path = request.url.path
         self.reads.append(path)
+        if path == "/api/v1/auth/staff-context":
+            self.assertEqual(request.method, "GET")
+            self.assertEqual(request.url.params["company_id"], str(self.company))
+            return httpx.Response(200, json=dict(user_id=str(self.user), company_id=str(self.company),
+                role="loan_officer", branch_id=str(self.branch), staff_authorized=True))
         if path == "/api/v1/auth/me":
             self.assertEqual(request.method, "GET")
             if getattr(self, "verification_unavailable", False):
                 return httpx.Response(503)
             return httpx.Response(200, json=dict(id=str(self.user), role="loan_officer",
-                is_active=True, is_verified=True, must_change_password=False, memberships=[
-                    dict(company_id=str(self.company), branch_id=str(self.branch), role="loan_officer", is_active=True)]))
+                is_active=True, is_verified=getattr(self, "identity_verified", True), must_change_password=False, memberships=[
+                    dict(company_id=str(self.company), branch_id=str(getattr(self, "identity_branch", self.branch)),
+                         role="loan_officer", is_active=True)]))
         self.assertEqual(request.headers["x-company-id"], str(self.company))
         self.assertEqual(request.headers["x-active-role"], "loan_officer")
         if path == "/api/v1/company-clients/registration-review":
@@ -247,7 +253,7 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
 
     async def test_registration_verification_outage_does_not_revoke(self):
         self.verification_unavailable = True
-        for name in REGISTRATION_READS:
+        for name in ("directory", *REGISTRATION_READS):
             with self.subTest(name=name):
                 self.session = self.original
                 self.reads.clear()
@@ -257,6 +263,63 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.reads, ["/api/v1/auth/me"])
                 self.assertEqual(self.session, self.original)
                 self.assertEqual(self.revocations, 0)
+
+
+    async def test_same_origin_browser_gets_need_no_origin_header(self):
+        # Same-origin browser GETs normally omit Origin. The directory and
+        # readiness GETs must behave like the branch and employer GETs.
+        self.client.headers.pop("origin")
+        names = ("directory", "branches", "employers", "readiness")
+        for name in names:
+            self.assertEqual((await self.request(name)).status_code, 200, name)
+        self.client.headers["sec-fetch-site"] = "cross-site"
+        for name in names:
+            self.reads.clear()
+            self.assertEqual((await self.request(name)).status_code, 403, name)
+            self.assertEqual(self.reads, [])
+        self.client.headers["sec-fetch-site"] = "same-origin"
+        self.client.headers["origin"] = "https://foreign.example"
+        for name in names:
+            self.reads.clear()
+            self.assertEqual((await self.request(name)).status_code, 403, name)
+            self.assertEqual(self.reads, [])
+
+
+    async def test_store_outage_before_read_does_not_revoke(self):
+        self.session = "unavailable"
+        for name in ALL_READS:
+            self.reads.clear()
+            response = await self.request(name)
+            self.assertEqual(response.status_code, 503, name)
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertEqual(self.reads, [])
+        self.assertEqual(self.revocations, 0)
+
+
+    async def test_attendance_membership_is_not_private_lending_identity(self):
+        self.cfg.verifier = LoanHubStaffVerifier(origin=API, public_key=self.key.public_key(),
+            batlokoa_company_id=self.company, client=self.upstream, company_lending=True,
+            use_staff_context=True)
+        for name in ALL_READS:
+            self.reads.clear()
+            self.identity_verified = False
+            response = await self.request(name)
+            self.assertEqual(response.status_code, 403, name)
+            self.assertEqual(self.reads, ["/api/v1/auth/staff-context", "/api/v1/auth/me"])
+            self.assertIs(self.session, self.original)
+            self.identity_verified = True
+            self.identity_branch = uuid4()
+            self.reads.clear()
+            response = await self.request(name)
+            self.assertEqual(response.status_code, 403, name)
+            self.assertEqual(self.reads, ["/api/v1/auth/staff-context", "/api/v1/auth/me"])
+            self.assertIs(self.session, self.original)
+            self.identity_branch = self.branch
+            self.reads.clear()
+            response = await self.request(name)
+            self.assertEqual(response.status_code, 200, name)
+            self.assertEqual(self.reads[:2], ["/api/v1/auth/staff-context", "/api/v1/auth/me"])
+        self.assertEqual(self.revocations, 0)
 
 
 if __name__ == "__main__":

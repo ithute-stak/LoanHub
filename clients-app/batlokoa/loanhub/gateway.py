@@ -16,6 +16,27 @@ def staff_session_current(config, cookie, initial):
             and compare_digest(current.csrf_token, initial.csrf_token))
 
 
+def verified_lending_staff(cfg, record):
+    """Attendance membership alone cannot authorize private lending reads."""
+    from backend.app.loanhub_staff_verifier import LoanHubStaffVerifier, StaffIdentityUnverified
+    from backend.app.staff_authorization import StaffAccessDenied
+
+    verifier = cfg.verifier
+    if verifier._allow_unverified_company_owner:
+        raise StaffIdentityUnverified()
+    staff = verifier.verify(record.access_token)
+    if verifier._use_staff_context:
+        # The attendance staff-context endpoint verifies membership but does
+        # not assert the staff user's identity verification status.
+        identity = LoanHubStaffVerifier(origin=cfg.loanhub_origin,
+            public_key=verifier._public_key, batlokoa_company_id=verifier._company_id,
+            client=verifier._client, company_lending=True).verify(record.access_token)
+        attributes = ("user_id", "company_id", "role", "active", "branch_ids", "company_wide_scope")
+        if any(getattr(staff, key) != getattr(identity, key) for key in attributes):
+            raise StaffAccessDenied("Inconsistent verified lending membership")
+    return staff
+
+
 def tenant(env):
     """Resolve the existing company only from trusted LoanHub configuration."""
     try:
