@@ -116,3 +116,53 @@
          if op == "access" or op in OVERVIEWS:
              permissions = result if op == "access" else result["access"]
              permissions["create_staff"] = (employee.role == "COMPANY_OWNER" and permissions["write"] and
+--- a/backend/app/staff_national_id_check_routes.py
++++ b/backend/app/staff_national_id_check_routes.py
+@@ -17,7 +17,8 @@
+ from .loanhub_registration_review import (
+     LoanHubRegistrationReview, RegistrationIdentityReviewUnavailable,
+ )
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current
+ from .staff_authorization import StaffAccessDenied
+ from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config, _same_origin
+ 
+@@ -91,6 +92,12 @@
+     except (RegistrationIdentityReviewUnavailable, ValueError, TypeError):
+         return deny("IDENTITY_CHECK_UNAVAILABLE", 503)
+ 
++    try:
++        if not staff_session_current(cfg, cookie, record):
++            return deny("UNAUTHENTICATED", 401)
++    except StaffVerificationTemporary:
++        return deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++
+     possible_match = (
+         result.identity_match_found or result.legacy_capture_found
+         or result.decision != "new_identity_candidate"
+--- a/backend/app/staff_registration_preflight_routes.py
++++ b/backend/app/staff_registration_preflight_routes.py
+@@ -14,7 +14,8 @@
+ from fastapi.responses import JSONResponse
+ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+ 
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current
+ from .loanhub_registration_review import (
+     LoanHubRegistrationReview, RegistrationIdentityReviewUnavailable,
+ )
+@@ -153,6 +154,12 @@
+                 "requires_human_review": True,
+                 "can_commit": False,
+             }
++    try:
++        if not staff_session_current(cfg, cookie, record):
++            return _deny("UNAUTHENTICATED", 401)
++    except StaffVerificationTemporary:
++        return _deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++
+     return JSONResponse({
+         "validated": True,
+         "identity_review_required": True,
