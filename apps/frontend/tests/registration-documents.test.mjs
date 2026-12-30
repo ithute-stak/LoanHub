@@ -342,6 +342,38 @@ test("a malformed tracked instalment cannot silently count as zero in an estimat
   assert.match(page,/trackerError=\{existingBorrowerFound \? undefined : registrationTrackerError\(clientForm.external_debts\)\}/);
 });
 
+test("an open loan with a missing balance cannot disappear from an estimate", () => {
+  const tracker = readFileSync(new URL("../components/clients/external-debt-registration-fields.tsx", import.meta.url),"utf8");
+  const code = tracker.slice(tracker.indexOf("const ACTIVE_STATUSES"),tracker.indexOf("function setDebtField"));
+  const total = runInNewContext(stripTypeScriptTypes(code.replaceAll("export function","function")) +
+    "\nmonthlyExternalDebtCommitment",{...validation});
+  const inputs = {...amounts,debt:"0",payroll_debt:"0"};
+  const valid = {status:"active",current_balance:300,installment_amount:120.01};
+  for (const status of ["active","defaulted","restructured","unknown",undefined]) {
+    const debts = [valid,{status,current_balance:0,installment_amount:75.25}];
+    const issue = validation.registrationTrackerError(debts);
+    assert.match(issue,/Existing loan 2.*positive balance/);
+    for (const government of [true,false]) {
+      const args = [inputs,government,government ? matched : null,total(debts),false,false];
+      const errors = validateBudget(...args,issue);
+      assert.equal(errors.tracked,issue);
+      assert.equal(requestBudget(...args,errors),null);
+    }
+  }
+  // Corrected open balances and closed loans remain eligible. A positive
+  // balance with missing instalments still uses the additional-payment field.
+  const corrected = [valid,{...valid,current_balance:100,installment_amount:75.25}];
+  assert.equal(validation.registrationTrackerError(corrected),undefined);
+  assert.equal(requestBudget(inputs,false,null,total(corrected),false,false).tracked,"195.26");
+  for (const status of ["settled","written_off"]) {
+    const closed = [valid,{status,current_balance:0,installment_amount:75.25}];
+    assert.equal(validation.registrationTrackerError(closed),undefined);
+    assert.equal(requestBudget(inputs,false,null,total(closed),false,false).tracked,"120.01");
+  }
+  assert.equal(validation.registrationTrackerError([{...valid,installment_amount:0}]),undefined);
+  assert.equal(requestBudget({...inputs,debt:"75.25"},false,null,0,false,true).debt,"75.25");
+});
+
 // Execute the actual preview handler with a controlled clock and no network.
 // A delayed browser timeout must not let a stale match produce an estimate.
 function budgetPreview(government = true) {

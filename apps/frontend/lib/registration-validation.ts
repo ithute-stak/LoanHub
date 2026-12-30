@@ -62,6 +62,9 @@ export function registrationTrackerError(debts: RegistrationDebt[]) {
     const field = !validAmount(debt.current_balance) ? "balance"
       : !validAmount(debt.installment_amount) ? "instalment" : null;
     if (field) return `Existing loan ${index + 1} — Enter a non-negative ${field} with up to 13 whole digits and two decimal places.`;
+    // Open rows with no balance are excluded from the monthly total. Require
+    // a balance before estimating, just as the registration step does.
+    if (debt.current_balance === 0) return `Existing loan ${index + 1} — Enter a positive balance for an open loan.`;
   }
 }
 
