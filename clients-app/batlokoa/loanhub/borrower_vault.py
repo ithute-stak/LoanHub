@@ -17,6 +17,7 @@ import psycopg
 
 from backend.app.loanhub_grant_broker import BorrowerAccountEvidence
 from backend.app.sessions import ActiveSession
+from backend.app.borrower_portal import SessionCredential
 
 
 class VaultUnavailable(Exception):
@@ -154,7 +155,7 @@ class PersistentBorrowerVault:
             raise VaultUnavailable("Borrower credential verification unavailable") from None
 
     def __call__(self, session):
-        """Return only the credential for this authenticated, active session."""
+        """Return the token and authenticated grant expiry for this exact active session."""
         scope = self._scope(session)
         if scope is None:
             return None
@@ -185,7 +186,7 @@ class PersistentBorrowerVault:
                 raise VaultUnavailable("Borrower credential key unavailable")
             token = key.decrypt(encrypted[:12], encrypted[12:],
                                 self._aad(scope, link, expiry, name)).decode("ascii")
-            return token if _token_ok(token) else None
+            return SessionCredential(token, _utc(expiry)) if _token_ok(token) else None
         except psycopg.Error:
             raise VaultUnavailable("Borrower credential storage unavailable") from None
         except (InvalidTag, ValueError, TypeError, UnicodeError):

@@ -100,8 +100,10 @@
  from .identity import CustomerContext
 --- a/backend/app/borrower_portal.py
 +++ b/backend/app/borrower_portal.py
-@@ -2,7 +2,7 @@
- from dataclasses import dataclass
+@@ -1,8 +1,8 @@
+ """Batlokoa web loans. The session store and borrower grant broker own identity."""
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
  import base64
  from datetime import date, datetime, timezone
 -from typing import Annotated, Literal
@@ -109,7 +111,7 @@
  from urllib.parse import urlsplit
  from uuid import UUID
  
-@@ -14,6 +14,7 @@
+@@ -14,19 +14,36 @@
  
  from .auth_routes import SESSION_COOKIE, AuthRouteConfig
  from .borrower_credential_gate import GuardedBorrowerTokenSource
@@ -117,7 +119,22 @@
  
  router = APIRouter(prefix="/api/v1/me/portal", include_in_schema=False)
  Money = Annotated[StrictInt, Field(ge=0, le=999999999999999)]
-@@ -23,10 +24,13 @@
++
++
++@dataclass(frozen=True)
++class SessionCredential:
++    """Opaque server-side borrower token and its authenticated grant deadline."""
++    token: str = field(repr=False)
++    expires_at: datetime
++
++    def current(self):
++        return (isinstance(self.token, str) and bool(self.token)
++                and isinstance(self.expires_at, datetime)
++                and self.expires_at.tzinfo is not None
++                and self.expires_at > datetime.now(timezone.utc))
+ 
+ 
+ @dataclass(frozen=True)
  class Portal:
      company: UUID
      origin: str
@@ -127,12 +144,12 @@
      transport: httpx.AsyncBaseTransport | None = None
      signing: bool = False
 +    document_review: bool = True
-+    session_credential: Callable[[ActiveSession], str | None] | None = None
++    session_credential: Callable[[ActiveSession], SessionCredential | None] | None = None
 +    session_tokens: Callable[[ActiveSession, str], str | None] | None = None
  
      def __post_init__(self):
          parts = urlsplit(self.origin)
-@@ -146,7 +150,8 @@
+@@ -146,7 +163,8 @@
      agreement = action in ("review", "sign")
      if (not isinstance(config, Portal) or not isinstance(auth, AuthRouteConfig)
              or (action == "applications" and config.applications is not True)
@@ -142,12 +159,13 @@
          return reply(503, {"code": "DISABLED"})
      origin = auth.public_origin.rstrip("/")
      csrf = request.cookies.get("__Host-batlokoa_csrf", "")
-@@ -189,9 +194,29 @@
+@@ -189,9 +207,34 @@
              body = proposal.model_dump(mode="json")
              body.update(company_id=str(config.company), borrower_id=str(borrower))
          source = getattr(auth.login, "provisioner", None)
 -        token = (await source.resolve(session) if source else
 -                 await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
++        credential = None
 +        if config.session_credential is not None:
 +            # The integrated app accepts only a credential bound to the exact
 +            # authenticated central session. Never fall back to activation or a
@@ -155,8 +173,11 @@
 +            if source is not None or config.session_tokens is None:
 +                return reply(503, {"code": "DISABLED"})
 +            credential = await run_in_threadpool(config.session_credential, session)
-+            token = (await run_in_threadpool(config.session_tokens, session, credential)
-+                     if credential else None)
++            if not isinstance(credential, SessionCredential) or not credential.current():
++                return reply(403, {"code": "FORBIDDEN"})
++            token = await run_in_threadpool(config.session_tokens, session, credential.token)
++            if token != credential.token:
++                return reply(403, {"code": "FORBIDDEN"})
 +        else:
 +            token = (await source.resolve(session) if source else
 +                     await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
@@ -169,12 +190,13 @@
 +        if current is None or current.context != context or current.central_sid != session.central_sid:
 +            return reply(401, {"code": "SIGN_IN"})
 +        session = current
-+        if (config.session_credential is not None and
-+                await run_in_threadpool(config.session_credential, session) != token):
++        if (credential is not None and
++                (await run_in_threadpool(config.session_credential, session) != credential
++                 or not credential.current())):
              return reply(403, {"code": "FORBIDDEN"})
          url = config.origin + "/api/v1/borrower-portal" + suffix
          async with httpx.AsyncClient(transport=config.transport, trust_env=False, timeout=10,
-@@ -205,6 +230,18 @@
+@@ -205,6 +248,19 @@
          data = model.model_validate_json(result.content)
          if data.company_id != config.company or data.borrower_id != borrower:
              raise ValueError
@@ -187,13 +209,14 @@
 +        session = current
 +        # A grant can be revoked separately from the local sign-in cookie.
 +        # Do not deliver a returning response after its credential is revoked.
-+        if (config.session_credential is not None and
-+                await run_in_threadpool(config.session_credential, session) != token):
++        if (credential is not None and
++                (await run_in_threadpool(config.session_credential, session) != credential
++                 or not credential.current())):
 +            return reply(403, {"code": "FORBIDDEN"})
          public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
          if agreement:
              if data.agreement.id != item.id:
-@@ -214,6 +251,7 @@
+@@ -214,14 +270,24 @@
              if config.signing is not True:
                  public["agreement"]["can_sign"] = False
          if not write:
@@ -201,7 +224,26 @@
              if config.signing is not True:
                  for row in public["agreements"]:
                      row["can_sign"] = False
-@@ -229,7 +267,8 @@
+             if config.applications is not True:
+                 public["product"] = None
+             expiry = getattr(session, "expires_at", None)
+-            public["expires_in"] = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
+-                                    if expiry is not None else 60)
++            if credential is not None:
++                # A short-lived grant must also bound how long the browser
++                # can render private data, even if the local login lasts longer.
++                if expiry is None or not credential.current():
++                    return reply(403, {"code": "FORBIDDEN"})
++                expiry = min(expiry, credential.expires_at)
++            lifetime = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
++                        if expiry is not None else 60)
++            if credential is not None and lifetime < 1:
++                return reply(403, {"code": "FORBIDDEN"})
++            public["expires_in"] = lifetime
+             public["csrf"] = csrf
+         return reply(200, public)
+     except Exception:
+@@ -229,7 +295,8 @@
  
  
  def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
@@ -211,7 +253,7 @@
      """Install at startup with an existing OIDC session store and borrower token vault."""
      from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
      from .loanhub_identity_verifier import LoanHubIdentityVerifier
-@@ -249,6 +288,24 @@
+@@ -249,6 +316,24 @@
  
      verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
                                        resolve_remote_borrower_context=account_context)

@@ -17,6 +17,7 @@ import httpx
 import jwt
 
 from backend.app import auth_routes, borrower_portal
+from backend.app.borrower_portal import SessionCredential
 from backend.app.auth_verification import CentralAuthVerifier
 from backend.app.identity import CustomerContext
 from backend.app.oidc_id_token import OidcIdTokenVerifier
@@ -68,6 +69,7 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         company, borrower, user = uuid4(), str(uuid4()), str(uuid4())
         self.central_sid, self.subject = uuid4(), str(uuid4())
         self.credential_revoked = False
+        self.credential_expiry = datetime.now(timezone.utc) + timedelta(seconds=120)
         self.store = MemorySessions()
         self.store.borrower = borrower
         self.proof = dict(company_id=str(company), borrower_id=borrower, user_id=user)
@@ -90,13 +92,14 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         app.include_router(borrower_portal.router)
         _bind(app, company, auth=auth,
             public_key=self.hub.public_key(),
-            session_token_for=lambda session: self.token if (
+            session_token_for=lambda session: SessionCredential(self.token, self.credential_expiry) if (
                 not self.credential_revoked and session.central_sid == self.central_sid
                 and session.context == CustomerContext(str(company), borrower, self.subject)) else None)
         with self.assertRaises(ValueError):
             _bind(app, uuid4())
         transport = httpx.MockTransport(self.upstream)
         app.state.borrower_portal = replace(app.state.borrower_portal, transport=transport)
+        self.app = app
         # Synchronous identity and account-context lookups must also stay in memory.
         self.enterContext(patch("httpx.Client", partial(httpx.Client, transport=transport)))
         self.browser = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
@@ -132,6 +135,8 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(str(request.url), API + "/api/v1/borrower-portal")
         if hasattr(self, "replacement"):
             self.store.active = self.replacement
+        if getattr(self, "change_expiry_on_read", False):
+            self.credential_expiry -= timedelta(seconds=1)
         if getattr(self, "revoke_credential_on_read", False):
             self.credential_revoked = True
         return httpx.Response(200, json=self.portfolio)
@@ -159,7 +164,7 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         unsafe = replace(auth, login=replace(auth.login, provisioner=object()))
         with self.assertRaisesRegex(ValueError, "Activation is disabled"):
             _bind(app, auth.login.tenant_id, auth=unsafe,
-                  public_key=self.hub.public_key(), session_token_for=lambda *_: self.token)
+                  public_key=self.hub.public_key(), session_token_for=lambda *_: SessionCredential(self.token, self.credential_expiry))
         self.assertIsNone(getattr(app.state, "auth_route_config", None))
         self.assertIsNone(getattr(app.state, "borrower_portal", None))
         for signed_in in (False, True):
@@ -177,6 +182,7 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["loans"][0]["schedule"], self.schedule)
         self.assertEqual(response.json()["loans"][0]["balance_minor"], 10001)
+        self.assertTrue(0 < response.json()["expires_in"] <= 120)
         self.assertEqual(response.headers["cache-control"], "no-store")
         for private in ("company_id", "borrower_id", self.token, "sample-session"):
             self.assertNotIn(private, response.text)
@@ -232,6 +238,38 @@ class CustomerFlow(unittest.IsolatedAsyncioTestCase):
         self.paths.clear()
         self.assertEqual((await self.browser.get(PORTAL)).status_code, 403)
         self.assertEqual(self.paths, [])
+
+    async def test_grant_deadline_limits_browser_and_expired_proof_never_calls_upstream(self):
+        await self.login()
+        self.credential_expiry = datetime.now(timezone.utc) + timedelta(seconds=10)
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(0 < response.json()["expires_in"] <= 10)
+        self.assertGreater(self.store.active.expires_at, self.credential_expiry)
+        self.paths.clear()
+        self.credential_expiry = datetime.now(timezone.utc) - timedelta(seconds=1)
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("TEST-1", response.text)
+        self.assertEqual(self.paths, [])
+
+    async def test_credential_without_authenticated_deadline_is_denied(self):
+        await self.login()
+        for invalid in (self.token, SessionCredential(self.token, datetime.now())):
+            self.app.state.borrower_portal = replace(
+                self.app.state.borrower_portal, session_credential=lambda _: invalid)
+            response = await self.browser.get(PORTAL)
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("TEST-1", response.text)
+        self.assertEqual(self.paths, [])
+
+    async def test_changed_grant_expiry_discards_returning_private_data(self):
+        await self.login()
+        self.change_expiry_on_read = True
+        response = await self.browser.get(PORTAL)
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn("TEST-1", response.text)
+        self.assertIn("/api/v1/borrower-portal", self.paths)
 
     async def test_wrong_nonce_and_replay(self):
         self.wrong_nonce = True

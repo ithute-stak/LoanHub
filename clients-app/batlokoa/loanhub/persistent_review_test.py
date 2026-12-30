@@ -267,9 +267,11 @@ async def test_customer_callback_restart_tenant_denial_and_revocation(local_data
         assert len(reads) == before
         session = await PostgresSessionStore(pool_b, schema=schema).resolve(saved[auth_routes.SESSION_COOKIE])
         assert session is not None and vault().provision(session, hub_token)
-        assert vault()(session) == hub_token
+        assert vault()(session).token == hub_token
         response = await second.get(PORTAL)
         assert response.status_code == 200 and response.json()["loans"][0]["balance_minor"] == 12001
+        assert 0 < response.json()["expires_in"] <= 300
+        assert vault()(session).expires_at < session.expires_at
         assert "no-store" in response.headers["cache-control"]
         csrf = response.json()["csrf"]
     async with browser(second_app, cookies=state_cookie) as replay:
@@ -419,7 +421,7 @@ async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(loca
     assert not first.provision(session, "bad token")
     assert first.provision(session, token)
     assert not first.provision(session, token)
-    assert first(session) == token
+    assert first(session).token == token
     assert first(second) is None and first(other) is None
     assert vault(company=uuid4())(session) is None
     assert vault(issuer="https://other.example.invalid")(session) is None
@@ -431,8 +433,8 @@ async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(loca
     # Old keys remain usable across independent gateway instances while new
     # issuance uses the new active key. A retired/missing key fails closed.
     rotating = vault(key="new")
-    assert rotating(session) == token and rotating.provision(second, token)
-    assert vault(key="new", ring={"new":keys["new"]})(second) == token
+    assert rotating(session).token == token and rotating.provision(second, token)
+    assert vault(key="new", ring={"new":keys["new"]})(second).token == token
     with pytest.raises(VaultUnavailable):
         vault(key="new", ring={"new":keys["new"]})(session)
     assert await admin.fetchval(f'SELECT encrypted_payload FROM "{schema}".customer_grants WHERE central_sid=$1',
@@ -449,14 +451,14 @@ async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(loca
     await admin.execute(query, flipped, expiry, session.central_sid)
     assert rotating(session) is None
     await admin.execute(query, raw, expiry, session.central_sid)
-    assert rotating(session) == token
+    assert rotating(session).token == token
     # Cross-borrower ciphertext substitution is also denied.
     assert rotating.provision(other, other_token)
     other_row = await admin.fetchrow(f'SELECT * FROM "{schema}".customer_grants WHERE central_sid=$1', other.central_sid)
     await admin.execute(query, raw, expiry, other.central_sid)
     assert rotating(other) is None
     await admin.execute(query, other_row["encrypted_payload"], other_row["expires_at"], other.central_sid)
-    assert rotating(other) == other_token
+    assert rotating(other).token == other_token
     # DB expiry rejects even correctly encrypted content.
     await admin.execute(query, raw, datetime.now(timezone.utc)-timedelta(seconds=1), session.central_sid)
     assert rotating(session) is None
@@ -467,7 +469,7 @@ async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(loca
     with pytest.raises(VaultUnavailable, match="storage unavailable") as error:
         vault(connection=missing_database)(session)
     assert "private diagnostic" not in str(error.value)
-    assert rotating(session) == token
+    assert rotating(session).token == token
     # Durable central revocation invalidates the vault without touching its
     # ciphertext; no operator can reissue a credential for that same SID.
     assert await sessions.revoke_central_session(session.central_sid) == 1

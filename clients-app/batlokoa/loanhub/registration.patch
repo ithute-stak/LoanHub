@@ -45,7 +45,67 @@
              key: const Key('register-existing-loans'),
 --- a/lib/borrower_web.dart
 +++ b/lib/borrower_web.dart
-@@ -186,7 +186,8 @@
+@@ -51,7 +51,8 @@
+ }
+ 
+ class BorrowerHome extends StatefulWidget {
+-  const BorrowerHome({super.key});
++  const BorrowerHome({super.key, this.request = gateway});
++  final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
+   @override
+   State<BorrowerHome> createState() => _BorrowerHomeState();
+ }
+@@ -59,7 +60,7 @@
+ class _BorrowerHomeState extends State<BorrowerHome> {
+   RecordMap? account;
+   String? message;
+-  bool busy = true;
++  bool busy = false;
+   bool login = false;
+   Timer? expiry;
+ 
+@@ -85,8 +86,11 @@
+   }
+ 
+   Future<void> refresh({bool logout = false}) async {
++    // Ignore duplicate taps before the next frame disables the controls.
++    if (!mounted || busy) return;
+     expiry?.cancel();
+     final csrf = account?['csrf'];
++    final elapsed = Stopwatch()..start();
+     setState(() {
+       busy = true;
+       login = false;
+@@ -95,15 +99,23 @@
+     });
+     try {
+       if (logout) {
+-        await gateway('/api/v1/auth/logout', data: {}, csrf: csrf);
++        await widget.request('/api/v1/auth/logout', data: {}, csrf: csrf);
++        if (!mounted) return;
+         login = true;
+       } else {
+-        account = await gateway(path);
+-        if (mounted) {
+-          expiry = Timer(Duration(seconds: account!['expires_in']), clearSessionView);
+-        }
++        final result = await widget.request(path);
++        if (!mounted) return;
++        final lifetime = result['expires_in'];
++        // The integrated read-only gateway issues grants for at most five
++        // minutes. Conservatively include elapsed request/response time.
++        if (lifetime is! int || lifetime <= 0 || lifetime > 300) throw 403;
++        final remaining = Duration(seconds: lifetime) - elapsed.elapsed;
++        if (remaining <= Duration.zero) throw 403;
++        account = result;
++        expiry = Timer(remaining, clearSessionView);
+       }
+     } catch (e) {
++      if (!mounted) return;
+       login = e == 401;
+       message = logout ? 'Sign-out could not be confirmed. Close this browser.'
+           : e == 403 ? 'We could not verify your Batlokoa client account. Please contact your branch.'
+@@ -186,7 +198,8 @@
                    trailing: const Icon(Icons.chevron_right),
                    onTap: () async {
                      await Navigator.of(context).push(MaterialPageRoute<void>(
@@ -55,7 +115,7 @@
                      if (mounted) await refresh();
                    },
                  )),
-@@ -355,7 +356,9 @@
+@@ -355,7 +368,9 @@
  }
  
  class AgreementPage extends StatefulWidget {
@@ -66,7 +126,7 @@
    final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
    final void Function(String, int) save;
    final RecordMap item;
-@@ -380,6 +383,7 @@
+@@ -380,6 +395,7 @@
    }
  
    Future<void> fetchDocument() async {
@@ -74,7 +134,7 @@
      setState(() {
        busy = true;
        error = null;
-@@ -458,7 +462,9 @@
+@@ -458,7 +474,9 @@
            if (item['company_signed_at'] != null) Text('Company signature • ${day(item["company_signed_at"])}'),
            if (finished) const Text('Your electronic signature was recorded.'),
            const SizedBox(height: 20),
@@ -87,10 +147,53 @@
            else ...[
 --- a/test/borrower_agreement_test.dart
 +++ b/test/borrower_agreement_test.dart
-@@ -3,6 +3,25 @@
+@@ -3,6 +3,68 @@
  import 'package:flutter_test/flutter_test.dart';
  
  void main() {
++  Map<String, dynamic> portfolio(Object lifetime) => {
++    'expires_in': lifetime, 'csrf': 'synthetic-proof',
++    'product': null, 'applications': [], 'agreements': [],
++    'loans': [{
++      'reference': 'SYNTHETIC-EXPIRY', 'balance_minor': 12001,
++      'status': 'active', 'schedule': [],
++    }],
++  };
++
++  testWidgets('borrower home clears private loan data at the shorter grant deadline', (tester) async {
++    var requests = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      request: (url, {data, csrf}) async {
++        requests++;
++        expect(url, '/api/v1/me/portal');
++        return portfolio(1);
++      })));
++    await tester.pumpAndSettle();
++    expect(find.text('M 120.01 outstanding'), findsOneWidget);
++    expect(find.textContaining('SYNTHETIC-EXPIRY'), findsOneWidget);
++    await tester.pump(const Duration(seconds: 1));
++    expect(find.text('M 120.01 outstanding'), findsNothing);
++    expect(find.textContaining('SYNTHETIC-EXPIRY'), findsNothing);
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    expect(requests, 1);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('borrower home rejects missing, expired or excessive private display lifetime', (tester) async {
++    for (final value in <Object?>[null, 0, -1, 301, '30']) {
++      await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++        key: UniqueKey(), request: (url, {data, csrf}) async {
++          final result = portfolio(value ?? 0);
++          if (value == null) result.remove('expires_in');
++          return result;
++        })));
++      await tester.pumpAndSettle();
++      expect(find.textContaining('could not verify your Batlokoa client account'), findsOneWidget);
++      expect(find.textContaining('SYNTHETIC-EXPIRY'), findsNothing);
++    }
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
 +  testWidgets('review-only portal shows agreement details without requesting delivery', (tester) async {
 +    final row = <String, dynamic>{
 +      'id': 'example', 'reference': 'TEST', 'number': 'DEMO-1',
