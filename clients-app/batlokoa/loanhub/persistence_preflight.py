@@ -349,3 +349,126 @@ async def inspect_runtime_permissions(pool, *, schema, expected_role):
         return evaluate_runtime_permissions(role, tables, columns)
     except Exception:
         return RuntimePermissionPreflight(False)
+
+# Staff sessions use a separate, pinned synchronous psycopg store with an
+# unqualified table name. Its real login/search_path must therefore be checked
+# independently: a customer-pool preflight cannot establish staff readiness.
+STAFF_RELATION = "staff_gateway_sessions"
+STAFF_COLUMNS = {
+    "session_digest": (BYTES, True), "key_id": (TEXT, True),
+    "nonce": (BYTES, True), "encrypted_record": (BYTES, True),
+    "issued_at": (STAMP, True), "expires_at": (STAMP, True),
+}
+STAFF_PATH_SQL = """SELECT pg_catalog.current_schemas(true)::text[] AS schemas,
+                      pg_catalog.to_regclass('staff_gateway_sessions')::oid=(
+                          SELECT c.oid FROM pg_catalog.pg_class c
+                          JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                          WHERE n.nspname=%(schema)s AND c.relname='staff_gateway_sessions'
+                            AND c.relkind='r') AS expected_relation,
+                      pg_catalog.has_database_privilege(current_user,current_database(),'TEMP') AS temporary"""
+
+
+@dataclass(frozen=True)
+class StaffRuntimePreflight:
+    catalog_available: bool
+    unsafe_role: tuple[str, ...] = ()
+    invalid_binding: tuple[str, ...] = ()
+    invalid_structure: tuple[str, ...] = ()
+    missing_access: tuple[str, ...] = ()
+    excess_access: tuple[str, ...] = ()
+
+    @property
+    def ready(self) -> bool:
+        return self.catalog_available and not (
+            self.unsafe_role or self.invalid_binding or self.invalid_structure
+            or self.missing_access or self.excess_access
+        )
+
+
+def evaluate_staff_runtime(schema, role, path, structure, keys, tables, columns):
+    if role is None or path is None:
+        return StaffRuntimePreflight(False)
+    unsafe = tuple(name for name, expected in _ROLE_EXPECT.items()
+                   if role[name] is not expected)
+    binding = []
+    # The actual store uses its configured search_path; only the approved
+    # relation may resolve. TEMP is unnecessary and enables table shadowing.
+    if path["expected_relation"] is not True:
+        binding.append("resolved_relation")
+    if tuple(path["schemas"]) != ("pg_catalog", schema):
+        binding.append("search_path")
+    if path["temporary"] is not False:
+        binding.append("temporary_schema")
+    found = {r["column_name"]: (r["data_type"], r["not_null"])
+             for r in structure if r["relation"] == STAFF_RELATION}
+    invalid = [name for name, spec in STAFF_COLUMNS.items() if found.get(name) != spec]
+    if not any(r["relation"] == STAFF_RELATION and r["kind"] == "p"
+               and tuple(r["columns"]) == ("session_digest",) for r in keys):
+        invalid.append("primary_key")
+    missing, excess = [], []
+    table = next((r for r in tables if r["relation"] == STAFF_RELATION), None)
+    if table is None:
+        invalid.append("relation")
+    else:
+        if table["owns_relation"] is not False:
+            excess.append("owner")
+        for privilege in _TABLE_PRIVILEGES:
+            expected = privilege == "delete"  # pinned staff store revokes by DELETE
+            if expected and table[privilege] is not True:
+                missing.append(privilege)
+            elif not expected and table[privilege] is not False:
+                excess.append(privilege)
+    rights = {r["column_name"]: r for r in columns if r["relation"] == STAFF_RELATION}
+    for name in STAFF_COLUMNS:
+        row = rights.get(name)
+        if row is None:
+            missing.append(name + ":column")
+            continue
+        for privilege in _COLUMN_PRIVILEGES:
+            # issue inserts all six; resolve/revoke never read issued_at.
+            expected = privilege == "insert" or (privilege == "select" and name != "issued_at")
+            code = f"{name}:{privilege}"
+            if expected and row[privilege] is not True:
+                missing.append(code)
+            elif not expected and row[privilege] is not False:
+                excess.append(code)
+    if any(name not in STAFF_COLUMNS and any(r[p] is not False for p in _COLUMN_PRIVILEGES)
+           for name, r in rights.items()):
+        excess.append("unreviewed_column")
+    return StaffRuntimePreflight(True, unsafe, tuple(binding), tuple(invalid),
+                                 tuple(missing), tuple(excess))
+
+
+def inspect_staff_runtime(connect, *, schema, expected_role):
+    """Read-only preflight using the actual synchronous staff connection.
+
+    Does not create a schema, role, table, session or connection factory.
+    Pass an independently approved factory for the isolated staff runtime;
+    errors are redacted, and neither row contents nor credentials are read.
+    """
+    if (not callable(connect) or not isinstance(schema, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", schema)
+            or schema == "pg_catalog" or not isinstance(expected_role, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", expected_role)):
+        raise ValueError("Invalid staff preflight configuration")
+    try:
+        from psycopg.rows import dict_row
+        with connect() as conn, conn.transaction():
+            with conn.cursor(row_factory=dict_row) as cursor:
+                cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                def query(sql, value, *, one=False):
+                    # Same reviewed catalog statements, with psycopg's named
+                    # bound parameters instead of asyncpg's positional ones.
+                    cursor.execute(sql.replace("$1", "%(schema)s").replace("$2", "%(value)s"),
+                                   {"schema": schema, "value": value})
+                    return cursor.fetchone() if one else cursor.fetchall()
+                role = query(ROLE_SQL, expected_role, one=True)
+                path = query(STAFF_PATH_SQL, None, one=True)
+                relations = [STAFF_RELATION]
+                structure = query(COLUMN_SQL, relations)
+                keys = query(KEY_SQL, relations)
+                tables = query(TABLE_PRIV_SQL, relations)
+                columns = query(COLUMN_PRIV_SQL, relations)
+        return evaluate_staff_runtime(schema, role, path, structure, keys, tables, columns)
+    except Exception:
+        return StaffRuntimePreflight(False)

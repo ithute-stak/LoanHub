@@ -384,3 +384,42 @@ callback must reject the visible revoked grant before issuing anything.
 These triggers and grants are disposable test fixtures, not migrations.
 A separately approved production role and write/retention policy, including
 independent revocation-integrity and recovery proof, remains required.
+
+#### Separate staff session identity and relation binding
+
+The pinned staff store uses the unqualified `staff_gateway_sessions` relation
+on a synchronous psycopg connection factory. Its identity and relation
+resolution must be checked independently of the asynchronous borrower pool:
+
+```python
+from loanhub.persistence_preflight import inspect_staff_runtime
+
+staff = inspect_staff_runtime(
+    approved_staff_connection_factory,
+    schema=approved_staff_schema,
+    expected_role=approved_staff_role,
+)
+```
+
+The staff preflight requires the exact resolved relation and effective search
+path (`pg_catalog`, then the approved schema), no database TEMP privilege
+(which could enable temporary-table shadowing), a non-owner/non-escalating
+login, required column types/nullability and the actual primary key. Its
+read-only catalog snapshot measures effective rights, including PUBLIC.
+The existing staff store needs insert access to six session columns, select
+access to five, and table DELETE for expiry and logout; it does not require
+UPDATE, TRUNCATE, TRIGGER, REFERENCES, MAINTAIN or permission delegation.
+The review is intentionally limited to the pinned store's relation and
+schema; it is not a substitute for evaluating the entire database and
+operational key/session/retention policy. No gateway startup configuration,
+original store, schema migration, or real role is changed.
+
+The isolated review now runs the actual persistent staff login, restart,
+wrong-tenant, outage and logout checks and compiled payroll browser with
+a dedicated restricted staff login. Only the newly created disposable CI
+database temporarily removes its PUBLIC TEMP grant, restoring it during
+fixture cleanup. The fixture tests rejected privilege drift and an
+unexpected search path, inability to create or alter relations, inability
+to mutate expiry or inspect the unneeded issue timestamp, and continued
+authentication on the approved relation. Never run the fixture on an
+existing database or apply its DDL as operational setup.

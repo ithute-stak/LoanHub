@@ -360,3 +360,30 @@ the local runner has no database server or Flutter SDK. This is not a
 certification of operational RLS policy, arbitrary routines, real tenant
 mapping, key custody/retention, evidence storage, or production credentials.
 Those release gates and separately approved staging/cutover remain open.
+
+### Restricted staff runtime and exact storage binding
+
+The preceding customer effective-ACL candidate
+`ee9a970a6f154e5a0187c5fb72ac0562cca739e8` passed the
+[isolated integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52842349883),
+including the real PostgreSQL role-drift and revocation-integrity checks.
+
+Staff authentication uses a separate pinned synchronous store, with an
+unqualified relation name. The new read-only staff preflight checks the
+authenticated role, effective search path, exact relation resolution, no
+TEMP privilege, required column types/primary key, and scoped effective
+column/table rights. The disposable staff fixture now separates migration
+ownership from actual runtime login and tests denied privilege drift,
+unexpected relation path, temporary/shadow table creation, schema/table
+changes, unauthorized UPDATE/TRUNCATE and issue-timestamp access. The same
+restricted role drives real staff session restart/revocation and the compiled
+payroll dialog harness. No production role, migration, original app source,
+routing, or operational data is changed.
+
+Local evidence: 59 discovered Python tests (including nested verification
+suites) and 362 pinned upstream source hashes passed. Real staff catalog and
+storage tests require fresh isolated PostgreSQL/Flutter CI. Operational
+tenant/issuer/link provisioning, approved role policies and identity binding,
+secret/key lifecycle, evidence/retention and operational staging sign-off
+remain open; an isolated check is not an authorization to activate.
+

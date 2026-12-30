@@ -5,6 +5,7 @@ and staged gateway routes are used, not a fake session resolver.
 """
 import base64
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -709,83 +710,149 @@ async def test_persistent_vault_encryption_scope_rotation_expiry_and_outage(loca
     assert rotating(other) is None and not rotating.provision(other, other_token)
 
 
+@contextmanager
+def restricted_staff_runtime(schema):
+    """Dedicated synthetic staff role; never use this fixture on a real database."""
+    from loanhub.persistence_preflight import inspect_staff_runtime
+    role = "fixture_staff_runtime_" + uuid4().hex
+    ident, prefix = f'"{role}"', f'"{schema}".'
+    with psycopg.connect(URL, autocommit=True) as admin:
+        admin.execute(f'CREATE SCHEMA "{schema}"')
+        admin.execute(f"CREATE ROLE {ident} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
+        # The entire cluster/database is freshly created by the CI runner.
+        # TEMP is normally granted to PUBLIC; remove and restore only that
+        # synthetic database privilege while rehearsing the actual staff role.
+        public_temp = admin.execute('''
+            SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database d,
+                LATERAL pg_catalog.aclexplode(COALESCE(d.datacl,pg_catalog.acldefault('d',d.datdba))) acl
+                WHERE d.datname=current_database() AND acl.grantee=0 AND acl.privilege_type='TEMPORARY')
+        ''').fetchone()[0]
+        try:
+            if public_temp:
+                admin.execute('REVOKE TEMP ON DATABASE "batlokoa_review" FROM PUBLIC')
+            options = f"-c search_path=pg_catalog,{schema} -c statement_timeout=5000"
+            # Unqualified CREATE in this migration must target the intended
+            # schema, not pg_catalog. The runtime connection uses the safe path.
+            with psycopg.connect(URL, options=f"-c search_path={schema}") as migration:
+                migration.execute(Path("backend/app/staff_session_schema.sql").read_text())
+            admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
+            admin.execute(f'''
+                GRANT SELECT (session_digest,key_id,nonce,encrypted_record,expires_at),
+                      INSERT (session_digest,key_id,nonce,encrypted_record,issued_at,expires_at),
+                      DELETE ON {prefix}staff_gateway_sessions TO {ident}
+            ''')
+            def connect():
+                return psycopg.connect(URL, user=role, options=options)
+            report = inspect_staff_runtime(connect, schema=schema, expected_role=role)
+            assert report.ready, report
+            yield SimpleNamespace(connect=connect, role=role, admin=admin)
+        finally:
+            admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            admin.execute(f'DROP OWNED BY {ident}')
+            admin.execute(f'DROP ROLE {ident}')
+            if public_temp:
+                admin.execute('GRANT TEMP ON DATABASE "batlokoa_review" TO PUBLIC')
+
+
 @pytest.mark.asyncio
 async def test_staff_login_restart_denial_logout_and_storage_outage():
     schema = "integrated_staff_" + uuid4().hex
-    with psycopg.connect(URL, autocommit=True) as admin:
-        admin.execute(f'CREATE SCHEMA "{schema}"')
+    with restricted_staff_runtime(schema) as runtime:
+        from loanhub.persistence_preflight import inspect_staff_runtime
+        connect = runtime.connect
+        report = inspect_staff_runtime(connect, schema=schema, expected_role=runtime.role)
+        assert report.ready, report
+        ident, prefix = f'"{runtime.role}"', f'"{schema}".'
+        # Show actual privilege drift is detected, not just the presence of
+        # the expected GRANT. Restore the temporary fixture ACL before use.
+        runtime.admin.execute(f'GRANT UPDATE (expires_at) ON {prefix}staff_gateway_sessions TO {ident}')
         try:
-            def connect():
-                return psycopg.connect(URL, options=f"-c search_path={schema} -c statement_timeout=5000")
-            with connect() as conn:
-                conn.execute(Path("backend/app/staff_session_schema.sql").read_text())
-            keys = {"review":secrets.token_bytes(32)}
-            company, branch, user = uuid4(), uuid4(), uuid4()
-            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            token = jwt.encode(dict(user_id=str(user), token_type="access", session_jti="review",
-                                    exp=int(time.time())+600),key,algorithm="RS256")
-            change_during_verify = ""
-            def upstream(request):
-                assert str(request.url).startswith(API + "/")
-                if request.url.path == "/api/v1/auth/login":
-                    assert request.method == "POST"
-                    return httpx.Response(200, json=dict(token_type="bearer", access_token=token))
-                assert request.method == "GET" and request.url.path == "/api/v1/auth/me"
-                assert request.headers["authorization"] == "Bearer " + token
-                if change_during_verify:
-                    PostgresStaffSessionStore(connect, keys=keys, active_key_id="review").revoke(change_during_verify)
-                return httpx.Response(200, json=dict(id=str(user),role="loan_officer",is_active=True,
-                    is_verified=True,must_change_password=False,memberships=[dict(company_id=str(company),
-                    branch_id=str(branch),role="loan_officer",is_active=True)]))
-            with httpx.Client(transport=httpx.MockTransport(upstream),trust_env=False) as client:
-                def worker(tenant=company, connection=connect):
-                    store = PostgresStaffSessionStore(connection,keys=keys,active_key_id="review")
-                    verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),
-                        batlokoa_company_id=tenant, client=client, company_lending=True)
-                    app = FastAPI()
-                    app.state.lending_mode = "read"
-                    app.state.staff_login_config = staff_login_routes.StaffLoginConfig(PUBLIC,API,verifier,store,client)
-                    app.include_router(staff_login_routes.router)
-                    _bind(app,tenant)
-                    return app, store
-                async with browser(worker()[0]) as first:
-                    response = await first.post("/api/v1/staff/login",json={"phone":"00000000",
-                                                                           "password":"synthetic-fixture"})
-                    assert response.status_code == 200 and token not in response.text
-                    cookie = next(c for c in response.headers.get_list("set-cookie")
-                                  if c.startswith(staff_login_routes.COOKIE+"="))
-                    assert all(flag in cookie for flag in ("HttpOnly","Secure","SameSite=strict"))
-                    saved = dict(first.cookies)
-                session, csrf = saved[staff_login_routes.COOKIE], saved[staff_login_routes.CSRF_COOKIE]
-                app, store = worker()
-                async with browser(app,cookies=saved) as second:
-                    assert (await second.get("/api/v1/staff/session")).status_code == 200
-                    assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":"bad"})).status_code == 403
-                    assert store.resolve(session) is not None
-                    def unavailable():
-                        raise psycopg.OperationalError("synthetic private database error")
-                    async with browser(worker(connection=unavailable)[0],cookies=saved) as outage:
-                        for result in (await outage.get("/api/v1/staff/session"),
-                                       await outage.post("/api/v1/staff/logout",headers={"x-csrf-token":csrf})):
-                            assert result.status_code == 503 and "private" not in result.text
-                            assert "set-cookie" not in result.headers
-                    assert store.resolve(session) is not None
-                    assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":csrf})).status_code == 200
-                async with browser(worker()[0],cookies=saved) as stale:
-                    assert (await stale.get("/api/v1/staff/session")).status_code == 401
-                async with browser(worker()[0]) as fresh:
-                    assert (await fresh.post("/api/v1/staff/login",json={"phone":"00000000",
-                                    "password":"synthetic-fixture"})).status_code == 200
-                    fresh_cookies = dict(fresh.cookies)
-                async with browser(worker(uuid4())[0],cookies=fresh_cookies) as other:
-                    assert (await other.get("/api/v1/staff/session")).status_code == 401
-                async with browser(worker()[0]) as online:
-                    assert (await online.post("/api/v1/staff/login",json={"phone":"00000000",
-                                     "password":"synthetic-fixture"})).status_code == 200
-                    change_during_verify = online.cookies[staff_login_routes.COOKIE]
-                    assert (await online.get("/api/v1/staff/session")).status_code == 401
+            drift = inspect_staff_runtime(connect, schema=schema, expected_role=runtime.role)
+            assert not drift.ready and "expires_at:update" in drift.excess_access, drift
         finally:
-            admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+            runtime.admin.execute(f'REVOKE UPDATE (expires_at) ON {prefix}staff_gateway_sessions FROM {ident}')
+        def wrong_path():
+            return psycopg.connect(URL, user=runtime.role, options=f"-c search_path=public,{schema}")
+        drift = inspect_staff_runtime(wrong_path, schema=schema, expected_role=runtime.role)
+        assert not drift.ready and "search_path" in drift.invalid_binding, drift
+        for query in (
+            'CREATE TEMP TABLE staff_gateway_sessions (session_digest bytea)',
+            f'CREATE TABLE {prefix}unauthorized (id int)',
+            f'ALTER TABLE {prefix}staff_gateway_sessions ADD COLUMN unsafe text',
+            f'TRUNCATE {prefix}staff_gateway_sessions',
+            f'UPDATE {prefix}staff_gateway_sessions SET expires_at=clock_timestamp()',
+            f'SELECT issued_at FROM {prefix}staff_gateway_sessions',
+        ):
+            with connect() as conn:
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with conn.transaction():
+                        conn.execute(query)
+        assert inspect_staff_runtime(connect, schema=schema, expected_role=runtime.role).ready
+        keys = {"review":secrets.token_bytes(32)}
+        company, branch, user = uuid4(), uuid4(), uuid4()
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        token = jwt.encode(dict(user_id=str(user), token_type="access", session_jti="review",
+                                exp=int(time.time())+600),key,algorithm="RS256")
+        change_during_verify = ""
+        def upstream(request):
+            assert str(request.url).startswith(API + "/")
+            if request.url.path == "/api/v1/auth/login":
+                assert request.method == "POST"
+                return httpx.Response(200, json=dict(token_type="bearer", access_token=token))
+            assert request.method == "GET" and request.url.path == "/api/v1/auth/me"
+            assert request.headers["authorization"] == "Bearer " + token
+            if change_during_verify:
+                PostgresStaffSessionStore(connect, keys=keys, active_key_id="review").revoke(change_during_verify)
+            return httpx.Response(200, json=dict(id=str(user),role="loan_officer",is_active=True,
+                is_verified=True,must_change_password=False,memberships=[dict(company_id=str(company),
+                branch_id=str(branch),role="loan_officer",is_active=True)]))
+        with httpx.Client(transport=httpx.MockTransport(upstream),trust_env=False) as client:
+            def worker(tenant=company, connection=connect):
+                store = PostgresStaffSessionStore(connection,keys=keys,active_key_id="review")
+                verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),
+                    batlokoa_company_id=tenant, client=client, company_lending=True)
+                app = FastAPI()
+                app.state.lending_mode = "read"
+                app.state.staff_login_config = staff_login_routes.StaffLoginConfig(PUBLIC,API,verifier,store,client)
+                app.include_router(staff_login_routes.router)
+                _bind(app,tenant)
+                return app, store
+            async with browser(worker()[0]) as first:
+                response = await first.post("/api/v1/staff/login",json={"phone":"00000000",
+                                                                       "password":"synthetic-fixture"})
+                assert response.status_code == 200 and token not in response.text
+                cookie = next(c for c in response.headers.get_list("set-cookie")
+                              if c.startswith(staff_login_routes.COOKIE+"="))
+                assert all(flag in cookie for flag in ("HttpOnly","Secure","SameSite=strict"))
+                saved = dict(first.cookies)
+            session, csrf = saved[staff_login_routes.COOKIE], saved[staff_login_routes.CSRF_COOKIE]
+            app, store = worker()
+            async with browser(app,cookies=saved) as second:
+                assert (await second.get("/api/v1/staff/session")).status_code == 200
+                assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":"bad"})).status_code == 403
+                assert store.resolve(session) is not None
+                def unavailable():
+                    raise psycopg.OperationalError("synthetic private database error")
+                async with browser(worker(connection=unavailable)[0],cookies=saved) as outage:
+                    for result in (await outage.get("/api/v1/staff/session"),
+                                   await outage.post("/api/v1/staff/logout",headers={"x-csrf-token":csrf})):
+                        assert result.status_code == 503 and "private" not in result.text
+                        assert "set-cookie" not in result.headers
+                assert store.resolve(session) is not None
+                assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":csrf})).status_code == 200
+            async with browser(worker()[0],cookies=saved) as stale:
+                assert (await stale.get("/api/v1/staff/session")).status_code == 401
+            async with browser(worker()[0]) as fresh:
+                assert (await fresh.post("/api/v1/staff/login",json={"phone":"00000000",
+                                "password":"synthetic-fixture"})).status_code == 200
+                fresh_cookies = dict(fresh.cookies)
+            async with browser(worker(uuid4())[0],cookies=fresh_cookies) as other:
+                assert (await other.get("/api/v1/staff/session")).status_code == 401
+            async with browser(worker()[0]) as online:
+                assert (await online.post("/api/v1/staff/login",json={"phone":"00000000",
+                                 "password":"synthetic-fixture"})).status_code == 200
+                change_during_verify = online.cookies[staff_login_routes.COOKIE]
+                assert (await online.get("/api/v1/staff/session")).status_code == 401
 
 
 @pytest.mark.asyncio
@@ -1060,117 +1127,110 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
     from loanhub.payroll_review import CAPABILITY, PATH as PAYROLL, PayrollReviewService, install as install_payroll
 
     schema = "integrated_payroll_" + uuid4().hex
-    with psycopg.connect(URL, autocommit=True) as admin:
-        admin.execute(f'CREATE SCHEMA "{schema}"')
-        try:
-            def connect():
-                return psycopg.connect(URL, options=f"-c search_path={schema} -c statement_timeout=5000")
-            with connect() as conn:
-                conn.execute(Path("backend/app/staff_session_schema.sql").read_text())
-            keys = {"review":secrets.token_bytes(32)}
-            store = PostgresStaffSessionStore(connect, keys=keys, active_key_id="review")
-            company, other_company, user, other_user = uuid4(), uuid4(), uuid4(), uuid4()
-            branch = UUID("00000000-0000-4000-8000-000000000001")
-            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            def token(subject):
-                return jwt.encode(dict(user_id=str(subject), token_type="access", session_jti="review",
-                                       exp=int(time.time())+600),key,algorithm="RS256")
-            access, other_access = token(user), token(other_user)
-            session, csrf = store.issue(access, 600)
-            foreign, foreign_csrf = store.issue(other_access, 600)
-            def auth(request):
-                assert request.method == "GET" and str(request.url) == API + "/api/v1/auth/me"
-                presented = request.headers["authorization"]
-                if presented == "Bearer " + access:
-                    subject, tenant = user, company
-                else:
-                    assert presented == "Bearer " + other_access
-                    subject, tenant = other_user, other_company
-                return httpx.Response(200, json=dict(id=str(subject),role="loan_officer",is_active=True,
-                    is_verified=True,must_change_password=False,memberships=[dict(company_id=str(tenant),
-                    branch_id=str(branch),role="loan_officer",is_active=True)]))
-            calls = []
-            def checked(request):
-                assert request.method == "POST"
-                assert request.headers["authorization"] == "Bearer " + access
-                assert request.headers["x-company-id"] == str(company)
-                assert request.headers["x-active-role"] == "loan_officer" and "cookie" not in request.headers
-                calls.append(request.url.path)
-            def payroll(request):
-                checked(request)
-                assert str(request.url) == API + "/api/v1/company-clients/registration-payroll-check"
-                for expected in ("Sýnthetic Middle".encode(), b"Borrower", b"1992-02-29", b"111111111111",
-                                 b"%PDF-1.4\nSYNTHETIC BROWSER ID", b"%PDF-1.4\nSYNTHETIC BROWSER PAY"):
-                    assert expected in request.content
-                assert request.content.count(b'filename="document.pdf"') == 2
-                # A simulated employee mismatch cannot produce a payroll proof.
-                if b'0000422' in request.content:
-                    assert b'0000421' not in request.content
-                    return httpx.Response(409, json={"code":"MISMATCH"})
-                assert b'0000421' in request.content
-                expiry = int(time.time())+600
-                receipt=f"{expiry}."+"b"*64
-                return httpx.Response(200,json=dict(ok=True,proof=receipt,expires_at=expiry,
-                    income=dict(gross="4500.01",net="2999.90",deductions="1500.11",
-                                receipt=receipt,signature="a"*64)))
-            def budget(request):
-                checked(request)
-                assert str(request.url) == API + "/api/v1/company-clients/registration-budget"
-                data=json.loads(request.content)
-                assert "review_scope" not in data and "branch_id" not in data and "net" not in data
-                assert data["payroll"]["net"] == "2999.90"
-                assert {name:data[name] for name in ("tracked","loanhub","debt","payroll_debt","living","dependants")} == {
-                    "tracked":"600.00","loanhub":"300.00","debt":"100.00",
-                    "payroll_debt":"400.00","living":"500.00","dependants":2}
-                return httpx.Response(200,json=dict(source="matched_payslip",disposable="1599.90",
-                    estimate="499.95",monthly_commitments="1000.00",outside_payroll="600.00",
-                    allowances="300.00",minimum_remaining="900.00",remaining="1099.95",
-                    limiting_factors=["debt_ratio"],payroll_debt="400.00"))
-            with httpx.Client(transport=httpx.MockTransport(auth),trust_env=False) as client:
-                verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),batlokoa_company_id=company,
-                                                client=client,company_lending=True)
-                app = FastAPI()
-                cfg = staff_login_routes.StaffLoginConfig(PUBLIC,API,verifier,store,client)
-                app.state.staff_login_config = cfg
-                app.state.lending_mode = "read"
-                review = PayrollReviewService(company=company,key=secrets.token_bytes(32),
-                                              transport=httpx.MockTransport(payroll))
-                install_budget(app,cfg,company,transport=httpx.MockTransport(budget),review=review)
-                install_payroll(app,cfg,company,review)
-                if os.environ.get("REVIEW_BROWSER_BUILD"):
-                    await review_compiled_browser(app,credential=session,proof=csrf,foreign=foreign,
-                                                 foreign_proof=foreign_csrf,payroll=True)
-                else:
-                    app.include_router(staff_login_routes.router)
-                    def cookies(s,c):
-                        return {staff_login_routes.COOKIE:s,staff_login_routes.CSRF_COOKIE:c}
-                    async with browser(app,cookies=cookies(foreign,foreign_csrf)) as remote:
-                        response=await remote.post(CAPABILITY,json={"branch_id":str(branch)},
-                                                   headers={"x-csrf-token":foreign_csrf})
-                        assert response.status_code==403 and not calls
-                    async with browser(app,cookies=cookies(session,csrf)) as remote:
-                        headers={"x-csrf-token":csrf}
-                        assert (await remote.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==200
-                        fields=dict(branch_id=str(branch),given_names="Sýnthetic Middle",surname="Borrower",
-                                    date_of_birth="1992-02-29",national_id="111111111111",employee_no="0000421")
-                        files={"identity":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF","application/pdf"),
-                               "payslip":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF","application/pdf")}
-                        mismatch=await remote.post(PAYROLL,data={**fields,"employee_no":"0000422"},
-                            files=files,headers=headers)
-                        assert mismatch.status_code==409 and "income" not in mismatch.json()
-                        result=await remote.post(PAYROLL,data=fields,files=files,headers=headers)
-                        assert result.status_code==200
-                        data=result.json()
-                        estimate=await remote.post(BUDGET,json=dict(branch_id=str(branch),payroll=data["income"],
-                            review_scope=data["review_scope"],tracked="600.00",loanhub="300.00",debt="100.00",
-                            payroll_debt="400.00",living="500.00",dependants=2),headers=headers)
-                        assert estimate.status_code==200 and estimate.json()["estimate"]=="499.95"
-                        assert (await remote.post("/api/v1/staff/logout",headers=headers)).status_code==200
-                    async with browser(app,cookies=cookies(session,csrf)) as replay:
-                        assert (await replay.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==403
-                assert calls==["/api/v1/company-clients/registration-payroll-check",
-                               "/api/v1/company-clients/registration-payroll-check",
-                               "/api/v1/company-clients/registration-budget"]
-                assert store.resolve(session) is None and store.resolve(foreign) is not None
-        finally:
-            admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
+    with restricted_staff_runtime(schema) as runtime:
+        connect = runtime.connect
+        keys = {"review":secrets.token_bytes(32)}
+        store = PostgresStaffSessionStore(connect, keys=keys, active_key_id="review")
+        company, other_company, user, other_user = uuid4(), uuid4(), uuid4(), uuid4()
+        branch = UUID("00000000-0000-4000-8000-000000000001")
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        def token(subject):
+            return jwt.encode(dict(user_id=str(subject), token_type="access", session_jti="review",
+                                   exp=int(time.time())+600),key,algorithm="RS256")
+        access, other_access = token(user), token(other_user)
+        session, csrf = store.issue(access, 600)
+        foreign, foreign_csrf = store.issue(other_access, 600)
+        def auth(request):
+            assert request.method == "GET" and str(request.url) == API + "/api/v1/auth/me"
+            presented = request.headers["authorization"]
+            if presented == "Bearer " + access:
+                subject, tenant = user, company
+            else:
+                assert presented == "Bearer " + other_access
+                subject, tenant = other_user, other_company
+            return httpx.Response(200, json=dict(id=str(subject),role="loan_officer",is_active=True,
+                is_verified=True,must_change_password=False,memberships=[dict(company_id=str(tenant),
+                branch_id=str(branch),role="loan_officer",is_active=True)]))
+        calls = []
+        def checked(request):
+            assert request.method == "POST"
+            assert request.headers["authorization"] == "Bearer " + access
+            assert request.headers["x-company-id"] == str(company)
+            assert request.headers["x-active-role"] == "loan_officer" and "cookie" not in request.headers
+            calls.append(request.url.path)
+        def payroll(request):
+            checked(request)
+            assert str(request.url) == API + "/api/v1/company-clients/registration-payroll-check"
+            for expected in ("Sýnthetic Middle".encode(), b"Borrower", b"1992-02-29", b"111111111111",
+                             b"%PDF-1.4\nSYNTHETIC BROWSER ID", b"%PDF-1.4\nSYNTHETIC BROWSER PAY"):
+                assert expected in request.content
+            assert request.content.count(b'filename="document.pdf"') == 2
+            # A simulated employee mismatch cannot produce a payroll proof.
+            if b'0000422' in request.content:
+                assert b'0000421' not in request.content
+                return httpx.Response(409, json={"code":"MISMATCH"})
+            assert b'0000421' in request.content
+            expiry = int(time.time())+600
+            receipt=f"{expiry}."+"b"*64
+            return httpx.Response(200,json=dict(ok=True,proof=receipt,expires_at=expiry,
+                income=dict(gross="4500.01",net="2999.90",deductions="1500.11",
+                            receipt=receipt,signature="a"*64)))
+        def budget(request):
+            checked(request)
+            assert str(request.url) == API + "/api/v1/company-clients/registration-budget"
+            data=json.loads(request.content)
+            assert "review_scope" not in data and "branch_id" not in data and "net" not in data
+            assert data["payroll"]["net"] == "2999.90"
+            assert {name:data[name] for name in ("tracked","loanhub","debt","payroll_debt","living","dependants")} == {
+                "tracked":"600.00","loanhub":"300.00","debt":"100.00",
+                "payroll_debt":"400.00","living":"500.00","dependants":2}
+            return httpx.Response(200,json=dict(source="matched_payslip",disposable="1599.90",
+                estimate="499.95",monthly_commitments="1000.00",outside_payroll="600.00",
+                allowances="300.00",minimum_remaining="900.00",remaining="1099.95",
+                limiting_factors=["debt_ratio"],payroll_debt="400.00"))
+        with httpx.Client(transport=httpx.MockTransport(auth),trust_env=False) as client:
+            verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),batlokoa_company_id=company,
+                                            client=client,company_lending=True)
+            app = FastAPI()
+            cfg = staff_login_routes.StaffLoginConfig(PUBLIC,API,verifier,store,client)
+            app.state.staff_login_config = cfg
+            app.state.lending_mode = "read"
+            review = PayrollReviewService(company=company,key=secrets.token_bytes(32),
+                                          transport=httpx.MockTransport(payroll))
+            install_budget(app,cfg,company,transport=httpx.MockTransport(budget),review=review)
+            install_payroll(app,cfg,company,review)
+            if os.environ.get("REVIEW_BROWSER_BUILD"):
+                await review_compiled_browser(app,credential=session,proof=csrf,foreign=foreign,
+                                             foreign_proof=foreign_csrf,payroll=True)
+            else:
+                app.include_router(staff_login_routes.router)
+                def cookies(s,c):
+                    return {staff_login_routes.COOKIE:s,staff_login_routes.CSRF_COOKIE:c}
+                async with browser(app,cookies=cookies(foreign,foreign_csrf)) as remote:
+                    response=await remote.post(CAPABILITY,json={"branch_id":str(branch)},
+                                               headers={"x-csrf-token":foreign_csrf})
+                    assert response.status_code==403 and not calls
+                async with browser(app,cookies=cookies(session,csrf)) as remote:
+                    headers={"x-csrf-token":csrf}
+                    assert (await remote.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==200
+                    fields=dict(branch_id=str(branch),given_names="Sýnthetic Middle",surname="Borrower",
+                                date_of_birth="1992-02-29",national_id="111111111111",employee_no="0000421")
+                    files={"identity":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER ID\n%%EOF","application/pdf"),
+                           "payslip":("document.pdf",b"%PDF-1.4\nSYNTHETIC BROWSER PAY\n%%EOF","application/pdf")}
+                    mismatch=await remote.post(PAYROLL,data={**fields,"employee_no":"0000422"},
+                        files=files,headers=headers)
+                    assert mismatch.status_code==409 and "income" not in mismatch.json()
+                    result=await remote.post(PAYROLL,data=fields,files=files,headers=headers)
+                    assert result.status_code==200
+                    data=result.json()
+                    estimate=await remote.post(BUDGET,json=dict(branch_id=str(branch),payroll=data["income"],
+                        review_scope=data["review_scope"],tracked="600.00",loanhub="300.00",debt="100.00",
+                        payroll_debt="400.00",living="500.00",dependants=2),headers=headers)
+                    assert estimate.status_code==200 and estimate.json()["estimate"]=="499.95"
+                    assert (await remote.post("/api/v1/staff/logout",headers=headers)).status_code==200
+                async with browser(app,cookies=cookies(session,csrf)) as replay:
+                    assert (await replay.post(CAPABILITY,json={"branch_id":str(branch)},headers=headers)).status_code==403
+            assert calls==["/api/v1/company-clients/registration-payroll-check",
+                           "/api/v1/company-clients/registration-payroll-check",
+                           "/api/v1/company-clients/registration-budget"]
+            assert store.resolve(session) is None and store.resolve(foreign) is not None

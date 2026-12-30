@@ -166,3 +166,50 @@ class RuntimePermissionTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private", repr(report))
         with self.assertRaises(ValueError):
             await inspect_runtime_permissions(pool, schema="fixture", expected_role="invalid;sql")
+
+
+class StaffRuntimePermissionTest(unittest.TestCase):
+    def test_staff_relation_binding_and_immutable_runtime_acl(self):
+        from loanhub.persistence_preflight import (
+            STAFF_COLUMNS, STAFF_RELATION, _ROLE_EXPECT, _TABLE_PRIVILEGES,
+            _COLUMN_PRIVILEGES, evaluate_staff_runtime, inspect_staff_runtime,
+        )
+        role = dict(_ROLE_EXPECT)
+        path = dict(schemas=["pg_catalog", "staff_fixture"], expected_relation=True, temporary=False)
+        structure = [dict(relation=STAFF_RELATION, column_name=name, data_type=typ, not_null=required)
+                     for name, (typ, required) in STAFF_COLUMNS.items()]
+        keys = [dict(relation=STAFF_RELATION, kind="p", columns=("session_digest",))]
+        tables = [dict(relation=STAFF_RELATION, owns_relation=False,
+                       **{p: p == "delete" for p in _TABLE_PRIVILEGES})]
+        columns = [dict(relation=STAFF_RELATION, column_name=name,
+                        **{p: p == "insert" or (p == "select" and name != "issued_at")
+                           for p in _COLUMN_PRIVILEGES})
+                   for name in STAFF_COLUMNS]
+
+        def check(**changes):
+            return evaluate_staff_runtime("staff_fixture", **{
+                "role": role, "path": path, "structure": structure, "keys": keys,
+                "tables": tables, "columns": columns, **changes})
+
+        self.assertTrue(check().ready)
+        for change, code in (({"schemas": ["pg_catalog", "public", "staff_fixture"]}, "search_path"),
+                             ({"expected_relation": False}, "resolved_relation"),
+                             ({"temporary": True}, "temporary_schema")):
+            report = check(path={**path, **change})
+            self.assertFalse(report.ready)
+            self.assertIn(code, report.invalid_binding)
+        self.assertIn("primary_key", check(keys=[]).invalid_structure)
+        self.assertIn("delete", check(tables=[{**tables[0], "delete": False}]).missing_access)
+        for name, privilege, expected in (
+            ("issued_at", "select", "issued_at:select"),
+            ("expires_at", "update", "expires_at:update"),
+            ("encrypted_record", "delegate", "encrypted_record:delegate"),
+        ):
+            changed = [dict(r) for r in columns]
+            next(r for r in changed if r["column_name"] == name)[privilege] = True
+            self.assertIn(expected, check(columns=changed).excess_access)
+        self.assertIn("member_of_role", check(role={**role, "member_of_role": True}).unsafe_role)
+        self.assertFalse(inspect_staff_runtime(lambda: (_ for _ in ()).throw(
+            RuntimeError("private synthetic host")), schema="staff_fixture", expected_role="runtime").ready)
+        with self.assertRaises(ValueError):
+            inspect_staff_runtime(lambda: None, schema="invalid;sql", expected_role="runtime")
