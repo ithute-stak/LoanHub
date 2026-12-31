@@ -700,7 +700,7 @@ runtime model now requires an explicit profile, tenant, three image digests,
 separate read-only mounts and internal-only networking. In CI the actual
 Compose renderer is invoked with a clean environment and synthetic digest
 references; no Compose service is started. Validation rejects absent inputs
-and nineteen unsafe mutations; no deployment trigger, public routing or
+and twenty-one unsafe mutations; no deployment trigger, public routing or
 default entrypoint changes. The packaged gate additionally uses three
 sequential independent gateway containers against one disposable TLS
 database, a private ephemeral client handoff, CSRF/tenant/portal denial,
@@ -727,3 +727,13 @@ attachable, IPv6, customized IPAM or driver options and reused network names.
 Six additional adverse network cases and redacted shape-only diagnostics
 were added. Uvicorn shutdown must also have a successful lifecycle log and
 no OOM/SIGKILL. The new gate is not certified until exact-head CI passes.
+
+
+The follow-up `676e4e0feb53765e1b28a8901bbb1b4d9ebeb2b6` passed the
+network validator and the disposable database suite, but the real Compose
+renderer also materialized the omitted frontend command and all image
+entrypoints as service model keys. The gate now permits only null image
+defaults, with the exact explicit gateway command still required; non-null
+overrides are rejected and tested. No deployment, release configuration,
+or authentication boundary is loosened. Exact-head runtime CI remains
+required.

@@ -46,12 +46,17 @@ def validate(model):
             ipam.get("driver") in (None, "", "default") and
             not ipam.get("options") and not ipam.get("config"),
             "No egress, external, customized or reused networking allowed")
-    common = {"image", "profiles", "pull_policy", "networks"}
-    gateway_keys = {"command", "user", "read_only", "cap_drop", "security_opt", "environment", "volumes"}
+    # Compose materializes omitted image command/entrypoint as null.
+    # A null value retains the image contract; a non-null override is denied
+    # except for the exact explicit gateway command below.
+    common = {"image", "profiles", "pull_policy", "networks", "entrypoint", "command"}
+    gateway_keys = {"user", "read_only", "cap_drop", "security_opt", "environment", "volumes"}
     images = set()
     for name, svc in services.items():
         require(set(svc) <= common | (gateway_keys if name == "gateway" else set()),
                 "Unexpected service option")
+        require(svc.get("entrypoint") is None and (name == "gateway" or svc.get("command") is None),
+                "Unexpected image command or entrypoint override")
         require(svc.get("profiles") == ["independent-review"], "Every service must be opt-in")
         require(svc.get("pull_policy") == "never", "No automatic pull")
         require(bool(re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", svc.get("image", ""))),
@@ -95,6 +100,8 @@ def rejection_cases(model):
     cases = [
         (("services", "company", "profiles"), []),
         (("services", "borrower", "image"), "latest"),
+        (("services", "borrower", "command"), ["sh"]),
+        (("services", "gateway", "entrypoint"), ["sh"]),
         (("services", "gateway", "command"), ["python", "-m", "uvicorn", "loanhub.gateway:create_app"]),
         (("services", "gateway", "read_only"), False),
         (("services", "gateway", "user"), "0:0"),
@@ -137,6 +144,9 @@ if __name__ == "__main__":
         print("Resolved model keys:", sorted(model), file=sys.stderr)
         for name, service in model.get("services", {}).items():
             print("Service keys:", name, sorted(service), file=sys.stderr)
+            for mount in service.get("volumes", []):
+                print("Mount keys:", sorted(mount), "bind keys:",
+                      sorted(mount.get("bind") or {}), file=sys.stderr)
         for name, net in model.get("networks", {}).items():
             print("Network keys:", name, sorted(net), file=sys.stderr)
         raise
