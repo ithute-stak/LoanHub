@@ -1,0 +1,42 @@
+# Inactive, isolated configuration example. Validate with compose config only.
+# No environment defaults, host ports, external network or deployment trigger.
+name: batlokoa-independent-review
+services:
+  company:
+    profiles: [independent-review]
+    image: "${BATLOKOA_COMPANY_IMAGE:?Reviewed company image digest required}"
+    pull_policy: never
+    networks: [isolated]
+  borrower:
+    profiles: [independent-review]
+    image: "${BATLOKOA_BORROWER_IMAGE:?Reviewed borrower image digest required}"
+    pull_policy: never
+    networks: [isolated]
+  gateway:
+    profiles: [independent-review]
+    image: "${BATLOKOA_GATEWAY_IMAGE:?Reviewed gateway image digest required}"
+    pull_policy: never
+    command: ["python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_combined_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--workers", "1"]
+    user: "10001:10001"
+    networks: [isolated]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      LOANHUB_BATLOKOA_COMPANY_ID: "${BATLOKOA_COMPANY_ID:?Explicit reviewed tenant UUID required}"
+    volumes:
+      - type: bind
+        source: "${BATLOKOA_CUSTOMER_MOUNT:?Private customer mount required}"
+        target: /run/secrets/batlokoa-customer
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${BATLOKOA_STAFF_MOUNT:?Private staff mount required}"
+        target: /run/secrets/batlokoa-staff
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  isolated:
+    internal: true

@@ -785,3 +785,42 @@ review and actual pinned migration/ACL recipe are preserved; test sources
 and generated material are not included in the gateway image. This is not
 an operational migration or deployment procedure; all fixtures are destroyed
 and no network, DNS, infrastructure, live service, or release is activated.
+
+### Inactive independent runtime configuration and process recovery
+
+`compose.independent.example.yaml` is a **configuration-only review
+reference**, not a deployment recipe. All three services have an explicit
+`independent-review` profile, require separate operator-supplied immutable
+image references and never pull images automatically. The gateway explicitly
+selects the combined read-only factory; the image default remains disabled.
+Its only environment input is the reviewed tenant UUID; the customer/staff
+credential mounts must be distinct, existing, read-only private directories
+with the fixed bootstrap target paths. The resolved configuration is validated
+by `independent_config_review.py` (including digest references, no host ports,
+internal networking, no privilege escalation or overlapping credential mounts).
+No service starts as part of Compose validation; the synthetic digest-shaped
+references are not real release artifacts. The isolated network has no
+external dependencies or route to the public domain. The existing inactive
+Caddy reference remains separate; do not activate routing.
+
+The existing packaged TLS gate now also rehearses a real process boundary.
+A first non-root, read-only gateway container issues a synthetic customer
+session, a linked opaque grant and a separate synthetic staff session. It
+exits before a new container starts; only a private ephemeral client handoff
+file (0600, read-only to consumers, never logged/packaged) carries the cookies
+and synthetic credential. A second container must recover both sessions and
+the grant from the same disposable TLS database, reject cross-portal,
+wrong-CSRF and wrong-tenant access, then revoke both. A third container
+must deny replay of the customer and staff sessions, the revoked grant and
+central identity proof. All three processes use exactly the packaged factory
+and fixed mounts. An additional no-egress startup runs the exact opt-in
+Uvicorn command, checks local HTTP health and disabled financial/application
+writes, and stops cleanly. No upstream authentication service or real
+borrower registration is exercised here.
+
+Do not substitute this rehearsal for actual operational approval. A future
+cutover still requires approved tenant, provider/client and account-link proof,
+managed independent credentials/key lifecycle and retention/revocation,
+authorized payroll/document integrations, a reviewed network/routing design,
+controlled staging, and explicit release authorization. Do not start Compose,
+change public DNS or use actual credentials in this draft's review.

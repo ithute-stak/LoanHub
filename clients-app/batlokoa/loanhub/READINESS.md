@@ -689,3 +689,29 @@ for each alias, and still rejects mixed, non-loopback or widened resolver
 answers. Added a pure regression for malformed records and mixed aliases.
 This is a fixture robustness correction, not a relaxed TLS boundary. Both
 exact-head CI workflows must pass before the combined result is certified.
+
+### Inactive runtime model and cross-process recovery candidate
+
+The packaged TLS gate at `553e383219c91ee419c30594c3f0b2e6a743a247`
+passed both [integrated CI](https://github.com/ithute-stak/LoanHub/actions/runs/52895403021)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52895410423),
+including the repaired 39-case disposable PostgreSQL test. The independent
+runtime model now requires an explicit profile, tenant, three image digests,
+separate read-only mounts and internal-only networking. In CI the actual
+Compose renderer is invoked with a clean environment and synthetic digest
+references; no Compose service is started. Validation rejects absent inputs
+and thirteen unsafe mutations; no deployment trigger, public routing or
+default entrypoint changes. The packaged gate additionally uses three
+sequential independent gateway containers against one disposable TLS
+database, a private ephemeral client handoff, CSRF/tenant/portal denial,
+revocation and replay denial. A fourth container uses the explicit Uvicorn
+command and checks actual loopback HTTP health, disabled writes and stop.
+The existing isolated TLS checks remain mandatory. Actual Compose and
+container results require exact-head reviewed CI; local YAML validation is
+not a Compose or Docker rehearsal.
+
+No operational credentials, real CDAS, production databases or client data
+are used. The existing [inactive Caddy configuration](Caddyfile.example)
+and rollback exercise are unchanged. Approved tenant/provider/client/link,
+managed secrets/key lifecycle and retention, authorized payroll/document
+integration and controlled staging/cutover remain release gates.

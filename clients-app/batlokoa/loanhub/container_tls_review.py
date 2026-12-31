@@ -2,6 +2,8 @@
 
 prepare: generate synthetic keys, private mounts and SQL for a new isolated DB.
 verify: exercise the actual installed gateway with read-only mounts and no admin.
+handoff-issue/revoke/deny: exercise three fresh packaged processes with the same
+synthetic durable database, never sharing process memory or a writable mount.
 Do not copy this module or its generated output into the release image.
 """
 import asyncio
@@ -101,6 +103,15 @@ def prepare(root, migrations, staff_schema):
                             iat=now, nbf=now, exp=now + 600, token_use="access"),
                        signer, algorithm="RS256", headers={"kid": "tls-review"})
     _private_write(client / "context.json", json.dumps(dict(borrower=str(borrower), sid=str(sid), token=token)).encode())
+    # A separate central SID is needed because the original verify gate revokes
+    # its own SID. Both short-lived proofs refer to the same synthetic link.
+    next_sid = uuid4()
+    next_token = jwt.encode(dict(iss=customer.ISSUER, aud=customer.AUDIENCE, sub=str(subject),
+                                sid=str(next_sid), iat=now, nbf=now, exp=now + 600,
+                                token_use="access"), signer, algorithm="RS256",
+                            headers={"kid": "tls-review"})
+    _private_write(client / "handoff-context.json",
+                   json.dumps(dict(borrower=str(borrower), sid=str(next_sid), token=next_token)).encode())
     # The prep container exits before the DB is started. Only the isolated
     # database receives its admin password and server private key.
     for name, value in {"admin-password": secrets.token_urlsafe(48).encode(),
@@ -280,10 +291,87 @@ async def verify(root):
           "persistent sessions/grant, tenant denial, revocation and negative TLS cases verified")
 
 
+async def handoff(root, mode, handoff_file=None):
+    """Real process exit / restart; only the synthetic client retains cookies.
+
+    The app always uses its fixed bootstrap and installed stores. No issuer or
+    LoanHub endpoint is contacted: the fixture signs the proof locally and the
+    linked-grant credential is synthetic. No cookie/key value is printed to CI.
+    """
+    from backend.app.borrower_portal import SessionCredential
+    from backend.app.identity import CustomerContext
+    from backend.app.sessions import ActiveSession, SessionDenied
+
+    _verify_restrictions(root)
+    context = json.loads((root / "handoff-context.json").read_bytes())
+    sid = UUID(context["sid"])
+    app = customer.create_combined_app()
+    auth = app.state.auth_route_config
+    staff_sessions = app.state.staff_login_config.store
+    vault = auth.login.linked_grants.vault
+    claims = auth.login.verifier.verify(context["token"])
+
+    async with app.router.lifespan_context(app):
+        if mode == "handoff-issue":
+            grant = await auth.sessions.issue(claims=claims, tenant_id=COMPANY)
+            active = await auth.sessions.resolve(grant.session_token, csrf_token=grant.csrf_token,
+                                                 require_csrf=True)
+            assert active and active.central_sid == sid
+            assert active.context.customer_id == context["borrower"]
+            opaque = "bp1_" + secrets.token_urlsafe(32)
+            credential = SessionCredential(opaque, datetime.now(timezone.utc) + timedelta(minutes=3))
+            assert vault.provision_linked(active, issue=lambda: credential,
+                                          verify=lambda _, token: token if token == opaque else None)
+            staff_token = secrets.token_urlsafe(32)
+            staff_cookie, staff_csrf = staff_sessions.issue(staff_token, 600)
+            # Only stdout redirected into the secure ephemeral handoff file.
+            print(json.dumps(dict(customer=grant.session_token, csrf=grant.csrf_token,
+                                  expiry=active.expires_at.isoformat(), opaque=opaque,
+                                  staff=staff_cookie, staff_csrf=staff_csrf, staff_token=staff_token)))
+            return
+
+        assert handoff_file.is_file() and os.statvfs(handoff_file).f_flag & os.ST_RDONLY
+        info = handoff_file.stat()
+        assert info.st_uid == 10001 and stat.S_IMODE(info.st_mode) == 0o600
+        saved = json.loads(handoff_file.read_bytes())
+        expected = ActiveSession(CustomerContext(str(COMPANY), context["borrower"], claims.sub),
+                                 sid, datetime.fromisoformat(saved["expiry"]))
+        if mode == "handoff-revoke":
+            active = await auth.sessions.resolve(saved["customer"], csrf_token=saved["csrf"],
+                                                 require_csrf=True)
+            assert active == expected
+            assert vault(active).token == saved["opaque"]
+            staff_record = staff_sessions.resolve(saved["staff"])
+            assert staff_record and staff_record.csrf_token == saved["staff_csrf"]
+            assert staff_record.access_token == saved["staff_token"]
+            assert await auth.sessions.resolve(saved["customer"], csrf_token=saved["staff_csrf"],
+                                               require_csrf=True) is None
+            assert await auth.sessions.resolve(saved["staff"]) is None
+            assert staff_sessions.resolve(saved["customer"]) is None
+            assert vault(replace(active, context=replace(active.context, tenant_id=str(uuid4())))) is None
+            assert await auth.sessions.revoke_central_session(sid) == 1
+            staff_sessions.revoke(saved["staff"])
+            print("Fresh packaged process resolved both sessions and grant, denied cross-portal/tenant/CSRF, revoked both")
+        elif mode == "handoff-deny":
+            assert await auth.sessions.resolve(saved["customer"], csrf_token=saved["csrf"],
+                                               require_csrf=True) is None
+            assert staff_sessions.resolve(saved["staff"]) is None
+            assert vault(expected) is None
+            with denied(SessionDenied):
+                await auth.sessions.issue(claims=claims, tenant_id=COMPANY)
+            print("Third packaged process denied revoked sessions, stored grant and central SID replay")
+        else:
+            raise ValueError("Unknown handoff phase")
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "prepare":
         prepare(*map(Path, sys.argv[2:]))
     elif len(sys.argv) == 3 and sys.argv[1] == "verify":
         asyncio.run(verify(Path(sys.argv[2])))
+    elif len(sys.argv) == 3 and sys.argv[1] == "handoff-issue":
+        asyncio.run(handoff(Path(sys.argv[2]), sys.argv[1]))
+    elif len(sys.argv) == 4 and sys.argv[1] in ("handoff-revoke", "handoff-deny"):
+        asyncio.run(handoff(Path(sys.argv[2]), sys.argv[1], Path(sys.argv[3])))
     else:
-        raise SystemExit("Explicit isolated prepare/verify command required")
+        raise SystemExit("Explicit isolated prepare/verify/handoff command required")

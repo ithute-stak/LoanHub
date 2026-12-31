@@ -1,0 +1,111 @@
+"""Validate the resolved inert Compose model; never start or fetch an image."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import re
+import sys
+from uuid import UUID
+
+COMMAND = [
+    "python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_combined_app",
+    "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers",
+    "--workers", "1",
+]
+TARGETS = {"/run/secrets/batlokoa-customer", "/run/secrets/batlokoa-staff"}
+SERVICES = {"company", "borrower", "gateway"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def validate(model):
+    require(model.get("name") == "batlokoa-independent-review", "Unexpected project")
+    require(set(model) == {"name", "services", "networks"}, "Unexpected top-level configuration")
+    services = model["services"]
+    require(set(services) == SERVICES, "Unexpected services")
+    nets = model["networks"]
+    require(set(nets) == {"isolated"}, "Only isolated network allowed")
+    net = nets["isolated"]
+    require(net.get("internal") is True and not net.get("external") and
+            set(net) <= {"name", "internal", "driver", "external"} and
+            net.get("driver", "bridge") == "bridge", "No egress or external networking allowed")
+    common = {"image", "profiles", "pull_policy", "networks"}
+    gateway_keys = {"command", "user", "read_only", "cap_drop", "security_opt", "environment", "volumes"}
+    images = set()
+    for name, svc in services.items():
+        require(set(svc) <= common | (gateway_keys if name == "gateway" else set()),
+                "Unexpected service option")
+        require(svc.get("profiles") == ["independent-review"], "Every service must be opt-in")
+        require(svc.get("pull_policy") == "never", "No automatic pull")
+        require(bool(re.fullmatch(r"[^\s@]+@sha256:[0-9a-f]{64}", svc.get("image", ""))),
+                "Exact image digest required")
+        images.add(svc["image"])
+        require(svc.get("networks") in (["isolated"], {"isolated": None}, {"isolated": {}}),
+                "Only isolated network allowed")
+    require(len(images) == 3, "Independent images required")
+    gateway = services["gateway"]
+    require(gateway.get("command") == COMMAND, "Unexpected opt-in gateway command")
+    require(gateway.get("user") == "10001:10001" and gateway.get("read_only") is True and
+            gateway.get("cap_drop") == ["ALL"] and
+            gateway.get("security_opt") == ["no-new-privileges:true"], "Missing gateway hardening")
+    env = gateway.get("environment", {})
+    require(set(env) == {"LOANHUB_BATLOKOA_COMPANY_ID"}, "Unexpected gateway environment")
+    tenant = env["LOANHUB_BATLOKOA_COMPANY_ID"]
+    require(isinstance(tenant, str) and str(UUID(tenant)) == tenant and UUID(tenant).int != 0,
+            "Explicit canonical tenant UUID required")
+    mounts = gateway.get("volumes", [])
+    require(len(mounts) == 2 and {m.get("target") for m in mounts} == TARGETS,
+            "Distinct private mount targets required")
+    roots = []
+    for mount in mounts:
+        # Compose may omit a false optional field from normalized JSON.
+        # Long syntax defaults to no create_host_path; never accept true.
+        require(set(mount) <= {"type", "source", "target", "read_only", "bind"} and
+                mount.get("type") == "bind" and mount.get("read_only") is True and
+                mount.get("bind", {}) in ({}, {"create_host_path": False}),
+                "Only explicit existing read-only binds")
+        source = Path(mount["source"])
+        require(source.is_absolute() and source != Path("/") and ".." not in source.parts,
+                "Absolute non-root mount required")
+        roots.append(source.resolve())
+    require(roots[0] != roots[1] and not roots[0].is_relative_to(roots[1]) and
+            not roots[1].is_relative_to(roots[0]), "Overlapping credential mounts")
+
+
+def rejection_cases(model):
+    """Prove the validator rejects plausible unsafe changes to the resolved model."""
+    cases = [
+        (("services", "company", "profiles"), []),
+        (("services", "borrower", "image"), "latest"),
+        (("services", "gateway", "command"), ["python", "-m", "uvicorn", "loanhub.gateway:create_app"]),
+        (("services", "gateway", "read_only"), False),
+        (("services", "gateway", "user"), "0:0"),
+        (("services", "gateway", "cap_drop"), []),
+        (("services", "gateway", "ports"), ["8000:8000"]),
+        (("services", "gateway", "privileged"), True),
+        (("services", "gateway", "environment", "DATABASE_URL"), "synthetic"),
+        (("services", "gateway", "volumes", 0, "read_only"), False),
+        (("services", "gateway", "volumes", 0, "bind", "create_host_path"), True),
+        (("services", "gateway", "volumes", 0, "source"), model["services"]["gateway"]["volumes"][1]["source"]),
+        (("networks", "isolated", "internal"), False),
+    ]
+    for path, value in cases:
+        changed = deepcopy(model)
+        node = changed
+        for part in path[:-1]:
+            node = node[part] if isinstance(part, int) else node.setdefault(part, {})
+        node[path[-1]] = value
+        try:
+            validate(changed)
+        except ValueError:
+            continue
+        raise AssertionError(f"Unsafe configuration accepted: {path}")
+    return len(cases)
+
+
+if __name__ == "__main__":
+    model = json.load(sys.stdin)
+    validate(model)
+    print(f"Inert independent Compose model verified; {rejection_cases(model)} unsafe mutations rejected")
