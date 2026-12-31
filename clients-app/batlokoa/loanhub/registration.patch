@@ -24,13 +24,64 @@
    });
  
    @override
-@@ -122,6 +129,50 @@
+@@ -122,6 +129,101 @@
          }),
        ),
      );
 +  }
 +
-+  bool get _governmentPreparationAvailable => widget.payrollReview != null &&
++  late final StaffGateway _registrationGateway;
++  late final StaffSession _registrationStaff;
++  String? _registrationProof;
++
++  bool get _registrationSessionCurrent {
++    final gateway = widget.gateway;
++    if (!identical(gateway, _registrationGateway) ||
++        !identical(widget.staff, _registrationStaff) ||
++        gateway is! SameOriginStaffGateway) return false;
++    try {
++      final proof = _registrationProof;
++      if (proof != null && proof.isNotEmpty && proof == gateway.csrfToken?.call()) {
++        return true;
++      }
++    } catch (_) {
++      // A malformed browser proof has the same effect as a missing proof.
++    }
++    _registrationProof = null; // Never rebind an already-open registration.
++    return false;
++  }
++
++  bool get _manualPreparationAvailable => _registrationSessionCurrent &&
++      _identityChecked && !_possibleExistingIdentity && _branch != null &&
++      _checkedBranch == _branch && _checkedNationalId == _nationalId.text.trim() &&
++      (widget.staff.companyWide || widget.staff.branchIds.contains(_branch)) &&
++      (_choice['employment_status'] != 'employed' ||
++       const {'private', 'ngo', 'other'}.contains(_choice['employment_type']));
++
++  Future<void> _openManualReview() async {
++    if (!_manualPreparationAvailable) return;
++    final gateway = widget.gateway as SameOriginStaffGateway;
++    final fields = Map<String, String>.unmodifiable(_payrollRegistration());
++    final employment = _choice['employment_status'];
++    final sector = _choice['employment_type'];
++    final employer = _choice['employer_group_id'];
++    final loans = _hasExistingLoans;
++    final payments = List<String>.unmodifiable(
++        _externalDebt.map((row) => row['installment_amount']!.text));
++    bool scopeCurrent() => mounted && _step == 2 && _manualPreparationAvailable &&
++        mapEquals(fields, _payrollRegistration()) &&
++        employment == _choice['employment_status'] &&
++        sector == _choice['employment_type'] && employer == _choice['employer_group_id'] &&
++        loans == _hasExistingLoans &&
++        listEquals(payments, _externalDebt.map((row) => row['installment_amount']!.text).toList());
++    await showDialog<void>(context: context, builder: (_) => BudgetPreview(
++      gateway: gateway, branch: fields['branch_id']!, hasLoans: loans,
++      instalments: payments, scopeCurrent: scopeCurrent,
++    ));
++  }
++
++  bool get _governmentPreparationAvailable => _registrationSessionCurrent &&
++      widget.payrollReview != null &&
 +      widget.gateway is SameOriginStaffGateway && _identityChecked &&
 +      !_possibleExistingIdentity && _branch != null &&
 +      _checkedBranch == _branch && _checkedNationalId == _nationalId.text.trim() &&
@@ -75,7 +126,24 @@
    }
  
    bool _hasExistingLoans = false;
-@@ -885,9 +936,19 @@
+@@ -421,6 +523,16 @@
+   @override
+   void initState() {
+     super.initState();
++    _registrationGateway = widget.gateway;
++    _registrationStaff = widget.staff;
++    final network = widget.gateway;
++    if (network is SameOriginStaffGateway) {
++      try {
++        _registrationProof = network.csrfToken?.call();
++      } catch (_) {
++        _registrationProof = null;
++      }
++    }
+     if (!widget.staff.companyWide && widget.staff.branchIds.isNotEmpty) {
+       _branch = widget.staff.branchIds.first;
+     }
+@@ -885,9 +997,19 @@
                'other': 'Other organisation',
              }),
              _loanHubEmployerPicker(),
@@ -98,27 +166,15 @@
            ] else if (_choice['employment_status'] == 'self_employed')
              _extraField('employment_type', 'Work type / business activity'),
            _extraField('job_title', 'Job title'),
-@@ -896,6 +957,24 @@
+@@ -896,6 +1018,12 @@
            _field('Monthly income', _income, validate: _validateIncome,
                type: const TextInputType.numberWithOptions(decimal: true)),
            _extraField('salary_date', 'Salary date'),
-+          if (widget.gateway is SameOriginStaffGateway && _identityChecked &&
-+              !_possibleExistingIdentity && _checkedBranch == _branch && _branch != null &&
-+              _checkedNationalId == _nationalId.text.trim() &&
-+              (_choice['employment_status'] != 'employed' ||
-+               const {'private', 'ngo', 'other'}.contains(_choice['employment_type'])))
++          if (_manualPreparationAvailable)
 +            OutlinedButton.icon(
 +              icon: const Icon(Icons.calculate_outlined),
 +              label: const Text('Estimate monthly affordability'),
-+              onPressed: () => showDialog<void>(
-+                context: context,
-+                builder: (_) => BudgetPreview(
-+                  gateway: widget.gateway as SameOriginStaffGateway,
-+                  branch: _branch!,
-+                  hasLoans: _hasExistingLoans,
-+                  instalments: _externalDebt.map((row) => row['installment_amount']!.text).toList(),
-+                ),
-+              ),
++              onPressed: _openManualReview,
 +            ),
            const SizedBox(height: 15),
            CheckboxListTile(
@@ -344,7 +400,6 @@
      await enter(tester, 'monthly-income', '1250.00');
      await continueStep(tester);
      expect(find.text('Banking details'), findsOneWidget);
-
 --- a/lib/staff_gateway.dart
 +++ b/lib/staff_gateway.dart
 @@ -9,12 +9,25 @@
@@ -383,25 +438,56 @@
      );
    }
  }
-@@ -558,6 +572,7 @@
+@@ -536,6 +550,21 @@
+ 
+   Future<StaffSession?>? _sessionInFlight;
+   int _sessionGeneration = 0;
++  // Associate an accepted browser display snapshot with the exact readable
++  // double-submit proof which accompanied verification. It is not a bearer
++  // credential or an authorization decision; the server still verifies every
++  // request. Expando entries disappear with their session objects.
++  final _displayProofs = Expando<String>();
++
++  bool isDisplaySessionCurrent(StaffSession session) {
++    if (!browserManagedOrigin) return true;
++    try {
++      final proof = _displayProofs[session];
++      return proof != null && proof.isNotEmpty && proof == csrfToken?.call();
++    } catch (_) {
++      return false;
++    }
++  }
+ 
+   void _invalidateSessionRequests() {
+     _sessionGeneration++;
+@@ -558,6 +587,8 @@
    }
  
    Future<StaffSession?> _readSession(int generation) async {
 +    final elapsed = Stopwatch()..start();
++    final proof = browserManagedOrigin ? csrfToken?.call() : null;
      final res = await client.get(_url('/api/v1/staff/session'),
          headers: {'Accept': 'application/json', 'Cache-Control': 'no-store'});
      if (generation != _sessionGeneration) {
-@@ -577,7 +592,8 @@
+@@ -576,8 +607,16 @@
+       throw StateError('Session temporarily unavailable');
      }
      if (res.statusCode != 200) throw StateError('Session unavailable');
-     return StaffSession.fromJson(
+-    return StaffSession.fromJson(
 -        jsonDecode(res.body) as Map<String, dynamic>);
++    final session = StaffSession.fromJson(
 +        jsonDecode(res.body) as Map<String, dynamic>,
 +        requestElapsed: elapsed.elapsed);
++    if (browserManagedOrigin) {
++      if (proof == null || proof.isEmpty || proof != csrfToken?.call()) {
++        throw StateError('Staff session changed during verification');
++      }
++      _displayProofs[session] = proof;
++    }
++    return session;
    }
  
    @override
-
 --- a/lib/staff_portal.dart
 +++ b/lib/staff_portal.dart
 @@ -1,3 +1,4 @@
@@ -418,30 +504,59 @@
    final _form = GlobalKey<FormState>();
    final _phone = TextEditingController();
    final _password = TextEditingController();
-@@ -28,6 +29,46 @@
+@@ -28,6 +29,79 @@
    bool get _canShareLocation => _locationReleased && widget.gateway is StaffLocationLoginGateway;
    bool _useRecoveryCode = false;
    StaffSession? _session;
 +  Timer? _displayExpiry;
++  Timer? _displayScopeWatch;
 +  Stopwatch? _displayElapsed;
++  StaffGateway? _displayGateway;
++
++  bool _displayScopeCurrent(StaffSession session) {
++    final gateway = widget.gateway;
++    return identical(gateway, _displayGateway) &&
++        (gateway is! SameOriginStaffGateway || gateway.isDisplaySessionCurrent(session));
++  }
 +
 +  void _setSession(StaffSession? session) {
 +    _displayExpiry?.cancel();
++    _displayScopeWatch?.cancel();
 +    _displayExpiry = null;
++    _displayScopeWatch = null;
 +    _displayElapsed = null;
++    _displayGateway = session == null ? null : widget.gateway;
++    if (session != null && !_displayScopeCurrent(session)) {
++      setState(() {
++        _session = null;
++        _error = 'Your staff session changed. Sign in again.';
++      });
++      _displayGateway = null;
++      return;
++    }
 +    setState(() => _session = session);
-+    final lifetime = session?.displayLifetime;
-+    if (session != null && lifetime != null) {
++    if (session == null) return;
++    final lifetime = session.displayLifetime;
++    if (lifetime != null) {
 +      _displayElapsed = Stopwatch()..start();
 +      _displayExpiry = Timer(lifetime, () => _expireSession(session));
 +    }
++    final gateway = widget.gateway;
++    if (gateway is SameOriginStaffGateway && gateway.browserManagedOrigin) {
++      _displayScopeWatch = Timer.periodic(const Duration(seconds: 1), (_) {
++        if (!_displayScopeCurrent(session)) {
++          _expireSession(session, changed: true);
++        }
++      });
++    }
 +  }
 +
-+  void _expireSession(StaffSession expected) {
++  void _expireSession(StaffSession expected, {bool changed = false}) {
 +    if (!mounted || !identical(_session, expected)) return;
 +    _setSession(null);
 +    setState(() {
-+      _error = 'Your staff session expired. Sign in again.';
++      _error = changed ? 'Your staff session changed. Sign in again.'
++          : 'Your staff session expired. Sign in again.';
 +    });
 +    // Private staff screens and dialogs are pushed above this portal.
 +    // Return to this specific route (not the app root on mobile).
@@ -456,8 +571,12 @@
 +    final session = _session;
 +    final elapsed = _displayElapsed;
 +    final lifetime = session?.displayLifetime;
-+    if (state == AppLifecycleState.resumed && session != null &&
-+        elapsed != null && lifetime != null && elapsed.elapsed >= lifetime) {
++    if (state != AppLifecycleState.resumed || session == null) return;
++    if (!_displayScopeCurrent(session)) {
++      // Clear only this tab's private screens, never sign out a replacement
++      // session belonging to another tab.
++      _expireSession(session, changed: true);
++    } else if (elapsed != null && lifetime != null && elapsed.elapsed >= lifetime) {
 +      _expireSession(session);
 +    }
 +  }
@@ -465,7 +584,7 @@
    bool _loading = true;
    bool _busy = false;
    bool _hidePassword = true;
-@@ -36,13 +77,14 @@
+@@ -36,13 +110,14 @@
    @override
    void initState() {
      super.initState();
@@ -481,7 +600,7 @@
      } catch (_) {
        if (mounted) setState(() => _error = 'Unable to verify staff session');
      } finally {
-@@ -81,7 +123,7 @@
+@@ -81,7 +156,7 @@
                    phone, password, otp: otp, recoveryCode: recoveryCode)
                : await widget.gateway.login(phone, password);
        if (mounted) {
@@ -490,7 +609,16 @@
          _password.clear();
          _secondFactor.clear();
          _shareLoginLocation = false;
-@@ -100,7 +142,7 @@
+@@ -97,10 +172,16 @@
+   }
+ 
+   Future<void> _logout() async {
++    final session = _session;
++    if (session == null) return;
++    if (!_displayScopeCurrent(session)) {
++      _expireSession(session, changed: true);
++      return;
++    }
      setState(() { _busy = true; _error = null; });
      try {
        await widget.gateway.logout();
@@ -499,17 +627,18 @@
      } catch (_) {
        if (mounted) setState(() => _error =
            'Secure sign-out was not completed. Please retry.');
-@@ -111,6 +153,9 @@
+@@ -111,6 +192,11 @@
  
    @override
    void dispose() {
 +    WidgetsBinding.instance.removeObserver(this);
 +    _displayExpiry?.cancel();
++    _displayScopeWatch?.cancel();
 +    _displayElapsed = null;
++    _displayGateway = null;
      _phone.dispose();
      _password.dispose();
      _secondFactor.dispose();
-
 --- a/test/staff_gateway_test.dart
 +++ b/test/staff_gateway_test.dart
 @@ -21,6 +21,7 @@
@@ -536,7 +665,7 @@
          }), 200);
        }),
        origin: Uri.parse('https://batlokoa.example'),
-@@ -142,8 +145,27 @@
+@@ -142,8 +145,56 @@
        'authenticated': true, 'role': 'COMPANY_OWNER',
        'company_id': 'company', 'branch_ids': [],
        'company_wide_scope': true,
@@ -563,11 +692,46 @@
 +    expect(valid.displayLifetime, const Duration(milliseconds: 59750));
 +  });
 +
++  test('browser verification rejects a replaced or missing proof and binds display snapshot', () async {
++    String? proof = 'synthetic-first';
++    final pending = Completer<http.Response>();
++    var calls = 0;
++    final reply = http.Response(jsonEncode({
++      'authenticated': true, 'role': 'LOAN_OFFICER',
++      'company_id': 'synthetic-company', 'branch_ids': ['synthetic-branch'],
++      'company_wide_scope': false, 'expires_in': 60,
++    }), 200);
++    final gateway = SameOriginStaffGateway(
++      client: MockClient((_) async {
++        calls++;
++        if (calls == 1) return await pending.future;
++        return reply;
++      }), origin: Uri.parse('https://example.invalid'),
++      csrfToken: () => proof, browserManagedOrigin: true);
++    final first = gateway.session();
++    final denied = expectLater(first, throwsStateError);
++    proof = 'synthetic-replacement';
++    pending.complete(reply);
++    await denied;
++    final current = (await gateway.session())!;
++    expect(gateway.isDisplaySessionCurrent(current), isTrue);
++    proof = null;
++    expect(gateway.isDisplaySessionCurrent(current), isFalse);
++    await expectLater(gateway.session(), throwsStateError);
++    expect(calls, 3);
++  });
++
  }
-
 --- a/test/staff_portal_test.dart
 +++ b/test/staff_portal_test.dart
-@@ -7,7 +7,8 @@
+@@ -1,3 +1,6 @@
++import 'dart:convert';
++import 'package:http/http.dart' as http;
++import 'package:http/testing.dart';
+ import 'package:flutter/material.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:batlokoa/staff_gateway.dart';
+@@ -7,7 +10,8 @@
  class FakeStaffGateway implements StaffGateway {
    StaffSession? current;
    bool allowLogin;
@@ -577,7 +741,7 @@
    @override Future<StaffSession?> session() async => current;
    @override Future<StaffSession> login(String phone, String password) async {
      if (!allowLogin) throw StateError('Denied');
-@@ -20,7 +21,7 @@
+@@ -20,7 +24,7 @@
        Map<String, dynamic> draft) async =>
        throw StateError('Preflight disabled in this fixture');
    @override Future<void> logout() async { current = null; }
@@ -586,7 +750,7 @@
  
  }
  
-@@ -87,4 +88,54 @@
+@@ -87,4 +91,143 @@
          findsOneWidget);
    });
  
@@ -638,6 +802,95 @@
 +    await tester.pageBack();
 +    await tester.pumpAndSettle();
 +    expect(find.text('Open staff portal'), findsOneWidget);
++  });
++
++  testWidgets('replaced browser proof clears private staff screens without logging out the other session',
++      (tester) async {
++    tester.view.physicalSize = const Size(1280, 1000);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.resetPhysicalSize);
++    addTearDown(tester.view.resetDevicePixelRatio);
++    String? proof = 'synthetic-original';
++    final paths = <String>[];
++    final client = MockClient((request) async {
++      paths.add(request.url.path);
++      if (request.url.path == '/api/v1/staff/session') {
++        return http.Response(jsonEncode({
++          'authenticated': true, 'role': 'LOAN_OFFICER',
++          'company_id': 'synthetic-company', 'branch_ids': ['synthetic-branch'],
++          'company_wide_scope': false, 'expires_in': 60,
++        }), 200);
++      }
++      if (request.url.path == '/api/v1/staff/clients') {
++        return http.Response(jsonEncode({'clients': [{
++          'account_id': 'synthetic-account',
++          'account_reference': 'SYNTHETIC-PRIVATE-REFERENCE',
++          'company_id': 'synthetic-company', 'branch_id': 'synthetic-branch',
++          'full_name': 'Synthetic Private Borrower', 'status': 'active',
++        }]}), 200);
++      }
++      throw StateError('Unexpected staff action: ${request.url.path}');
++    });
++    addTearDown(client.close);
++    final gateway = SameOriginStaffGateway(client: client,
++      origin: Uri.parse('https://example.invalid'), csrfToken: () => proof,
++      browserManagedOrigin: true);
++    await tester.pumpWidget(MaterialApp(home: StaffPortal(gateway: gateway)));
++    await tester.pumpAndSettle();
++    final open = find.text('View clients');
++    await tester.ensureVisible(open);
++    await tester.pumpAndSettle();
++    expect(open.hitTestable(), findsOneWidget);
++    await tester.tap(open.hitTestable());
++    await tester.pumpAndSettle();
++    final directory = find.text('Client directory');
++    expect(directory.hitTestable(), findsOneWidget);
++    await tester.tap(directory.hitTestable());
++    await tester.pumpAndSettle();
++    expect(find.text('SYNTHETIC-PRIVATE-REFERENCE'), findsOneWidget);
++    proof = 'synthetic-replacement';
++    await tester.pump(const Duration(seconds: 1));
++    await tester.pumpAndSettle();
++    expect(find.text('SYNTHETIC-PRIVATE-REFERENCE'), findsNothing);
++    expect(find.text('Employee sign in'), findsOneWidget);
++    expect(find.textContaining('Your staff session changed'), findsOneWidget);
++    expect(paths, ['/api/v1/staff/session', '/api/v1/staff/clients']);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('stale sign out does not revoke a replaced staff session before the timer ticks',
++      (tester) async {
++    String? proof = 'synthetic-original';
++    final paths = <String>[];
++    final client = MockClient((request) async {
++      paths.add(request.url.path);
++      if (request.url.path != '/api/v1/staff/session') {
++        throw StateError('Unexpected staff action: ${request.url.path}');
++      }
++      return http.Response(jsonEncode({
++        'authenticated': true, 'role': 'LOAN_OFFICER',
++        'company_id': 'synthetic-company', 'branch_ids': ['synthetic-branch'],
++        'company_wide_scope': false, 'expires_in': 60,
++      }), 200);
++    });
++    addTearDown(client.close);
++    final gateway = SameOriginStaffGateway(client: client,
++      origin: Uri.parse('https://example.invalid'), csrfToken: () => proof,
++      browserManagedOrigin: true);
++    await tester.pumpWidget(MaterialApp(home: StaffPortal(gateway: gateway)));
++    await tester.pumpAndSettle();
++    await tester.tap(find.text('Account').last);
++    await tester.pumpAndSettle();
++    final signOut = find.byKey(const Key('staff-logout'));
++    await tester.ensureVisible(signOut);
++    await tester.pumpAndSettle();
++    proof = 'synthetic-replacement';
++    await tester.tap(signOut);
++    await tester.pumpAndSettle();
++    expect(find.text('Employee sign in'), findsOneWidget);
++    expect(find.textContaining('Your staff session changed'), findsOneWidget);
++    expect(paths, ['/api/v1/staff/session']);
++    await tester.pumpWidget(const SizedBox.shrink());
 +  });
 +
  }

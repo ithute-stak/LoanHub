@@ -911,3 +911,43 @@ manifest, staged application syntax and browser runner syntax pass. The
 new compiled browser scenario and full CI require reviewed CI results before
 claiming acceptance. No operational IdP, tenant, key, payroll, real account
 link, staging, domain or financial release gate is approved by this rehearsal.
+
+The exact-head [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52956347103)
+on `c34b794ee63664794c1c5866d5b59abe453672c9` passed both jobs. The
+[compiled log](https://github.com/ithute-stak/LoanHub/actions/runs/52956347103/job/163958189216)
+confirms 212 Flutter tests, 150 informational analyzer findings (no analyzer
+warnings/errors), all web builds, packaged TLS, offline routing/rollback,
+and four persistent browser cases including the new real rendered cross-origin
+borrower sign-in journey. The [database log](https://github.com/ithute-stak/LoanHub/actions/runs/52956347103/job/163958189477)
+records 40 PostgreSQL cases, ten warnings, no skips. [Full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52956353943) also passed at this exact head. The browser uses simulated
+authorization and provider responses; it does not certify an operational IdP.
+
+### Staff shared-browser session replacement and manual affordability candidate
+
+Previously, an already-rendered staff directory and a manually prepared
+budget could remain visible within the old display lease after the browser's
+shared session changed. The staged UI now binds accepted staff display
+snapshots to the opening session's readable CSRF proof, rejects a proof that
+changed while session verification was in flight, watches the proof while a
+private route is displayed, and checks it on resume. It clears that tab and
+its child routes on change without making a logout request for the replacement
+account. Sign-out itself also rechecks the opening proof so a stale user action
+before the next timer tick does not revoke the replacement session. Server per-request authorization and the bounded display lease remain
+mandatory. This mechanism is a local privacy safeguard, not a new bearer token
+or a substitute for server revocation.
+
+Manual and matched-payroll budget dialogs now retain an immutable registration
+scope and opening proof, reject invalidated or stale results, clear values
+and messages on observed scope loss, and cannot silently rebind to a new
+borrower or staff session. The manual review remains advisory; no manual
+government fallback, policy changes, registration submission, customer writes
+or financial actions. Added gateway, shell and full manual registration widget
+regressions for active and idle session replacement and retained debt declarations,
+including the exact 0.10 + 0.20 cent sum. The compiled ordinary staff browser
+case now also replaces the synthetic cookie pair while the directory is idle,
+demands local clearing without an extra API request, then restores the original
+synthetic pair to finish the existing durable logout checks. The pinned
+originals (362 source hashes), application staging and browser script syntax
+were checked locally; the new Flutter/Chromium acceptance requires exact-head
+CI. This does not claim immediate remote revocation without observing a local
+cookie change or display expiry, nor operational staging approval.

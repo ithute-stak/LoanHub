@@ -553,6 +553,18 @@ async function main() {
     await waitLabel(pageSocket,clientRef);
     await noLabels(pageSocket,[foreignName,'TEST-NID']);
 
+    // Simulate another tab replacing the shared synthetic session pair while
+    // the original private directory is idle. The current view must clear
+    // without sending a logout or a read on behalf of the replacement account.
+    const beforeReplacement=apiCalls.length;
+    await cookie(pageSocket,sessionName,supplied.foreign,true);
+    await cookie(pageSocket,csrfName,supplied.foreignProof,false);
+    await waitLabel(pageSocket,'Employee sign in');
+    await waitLabel(pageSocket,'Your staff session changed');
+    await noLabels(pageSocket,privateLabels);
+    assert.equal(apiCalls.length,beforeReplacement);
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
     await navigation(pageSocket,'/');
     await waitLabel(pageSocket,'Employee workspace');
     await clickLabel(pageSocket,'Sign out');
@@ -592,7 +604,7 @@ async function main() {
     assert(!staticCalls.includes('/borrower/main.dart.js'));
     assert.deepEqual(crossOrigin,[]);
     assert.deepEqual(unexpected,[]);
-    console.log('Compiled company staff workspace: tenant denial, persistent session restore, scoped directory, safe retry, existing identity advisory, fresh navigation, synthetic MFA rejection/retry and durable logout passed');
+    console.log('Compiled company staff workspace: tenant denial, persistent session restore, scoped directory, safe retry, existing identity advisory, fresh navigation, idle session replacement clearing, synthetic MFA rejection/retry and durable logout passed');
     return;
   }
 

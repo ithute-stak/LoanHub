@@ -133,30 +133,55 @@ class _BudgetPreviewState extends State<BudgetPreview> {
   bool busy = false;
   String? message;
   String? _sessionProof;
+  bool _scopeInvalidated = false;
   Timer? _expiryTimer;
 
   DateTime get _now => widget.clock?.call() ?? DateTime.now();
-  bool get _scopeAvailable => widget.scopeCurrent?.call() ?? true;
+  bool get _scopeAvailable {
+    if (_scopeInvalidated) return false;
+    try {
+      final proof = _sessionProof;
+      return proof != null && proof.isNotEmpty &&
+          proof == widget.gateway.csrfToken?.call() &&
+          (widget.scopeCurrent?.call() ?? true);
+    } catch (_) {
+      return false;
+    }
+  }
   bool get _payrollAvailable => _scopeAvailable &&
       (widget.payroll?.currentAt(_now) ?? !widget.requiresMatchedPayroll);
 
   void _watchExpiry() {
     _expiryTimer?.cancel();
-    final payroll = widget.payroll;
-    if (payroll == null || !payroll.currentAt(_now)) return;
-    // Do not leave a stale estimate visible after its receipt expires.
+    if (!_payrollAvailable) {
+      _clearUnavailable();
+      return;
+    }
+    // Manual and verified estimates both belong to the opening session.
+    // Never keep the amounts visible after its proof changes, even while idle.
     _expiryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!payroll.currentAt(_now) || !_scopeAvailable) {
+      if (!_payrollAvailable) {
         timer.cancel();
-        if (mounted) setState(() => message = null);
+        if (mounted) setState(_clearUnavailable);
       }
     });
+  }
+
+  void _clearUnavailable() {
+    if (!_scopeAvailable) _scopeInvalidated = true;
+    message = null;
+    values.clear();
+    form = GlobalKey<FormState>();
   }
 
   @override
   void initState() {
     super.initState();
-    _sessionProof = widget.gateway.csrfToken?.call();
+    try {
+      _sessionProof = widget.gateway.csrfToken?.call();
+    } catch (_) {
+      _scopeInvalidated = true;
+    }
     _watchExpiry();
   }
 
@@ -169,6 +194,7 @@ class _BudgetPreviewState extends State<BudgetPreview> {
         oldWidget.hasLoans != widget.hasLoans ||
         !listEquals(oldWidget.instalments, widget.instalments) ||
         oldWidget.requiresMatchedPayroll != widget.requiresMatchedPayroll) {
+      if (!identical(oldWidget.gateway, widget.gateway)) _scopeInvalidated = true;
       message = null;
       values.clear();
       form = GlobalKey<FormState>();
@@ -183,7 +209,12 @@ class _BudgetPreviewState extends State<BudgetPreview> {
   }
 
   Future<void> calculate(String tracked) async {
-    if (busy || !_payrollAvailable || form.currentState?.validate() != true) return;
+    if (busy) return;
+    if (!_payrollAvailable) {
+      setState(_clearUnavailable);
+      return;
+    }
+    if (form.currentState?.validate() != true) return;
     final payroll = widget.payroll;
     final branch = widget.branch;
     final hasLoans = widget.hasLoans;
@@ -241,7 +272,13 @@ class _BudgetPreviewState extends State<BudgetPreview> {
       if (mounted) setState(() => message =
           'Estimated monthly instalment limit M${data["estimate"]}. This is not loan approval.');
     } catch (_) {
-      if (mounted) setState(() => message = 'Estimate unavailable. Check your session and amounts.');
+      if (mounted) setState(() {
+        if (!_payrollAvailable) {
+          _clearUnavailable();
+        } else {
+          message = 'Estimate unavailable. Check your session and amounts.';
+        }
+      });
     } finally {
       if (mounted) setState(() => busy = false);
     }

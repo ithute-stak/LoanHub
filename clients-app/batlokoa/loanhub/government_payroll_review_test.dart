@@ -69,7 +69,7 @@ Future<void> next(WidgetTester tester) async {
 }
 
 Future<void> reachGovernment(WidgetTester tester, SameOriginStaffGateway service,
-    {PayrollReviewAccess? access}) async {
+    {PayrollReviewAccess? access, String sectorName = 'Government'}) async {
   await tester.pumpWidget(MaterialApp(home: StaffClientRegistrationScreen(
       staff: staff, gateway: service, payrollReview: access)));
   await tester.pumpAndSettle();
@@ -91,7 +91,7 @@ Future<void> reachGovernment(WidgetTester tester, SameOriginStaffGateway service
   await tester.ensureVisible(sector);
   await tester.tap(sector);
   await tester.pumpAndSettle();
-  await tester.tap(find.text('Government').last);
+  await tester.tap(find.text(sectorName).last);
   await tester.pumpAndSettle();
   final employer = find.byKey(const Key('register-employer-group'));
   await tester.ensureVisible(employer);
@@ -171,6 +171,77 @@ void main() {
     expect(find.textContaining('Payroll verification is not enabled in this review'), findsOneWidget);
     expect(find.byKey(const Key('register-government-payroll')), findsNothing);
     expect(find.text('Estimate monthly affordability'), findsNothing);
+  });
+
+  testWidgets('private employment estimate carries exact tracked instalments and clears an idle replaced session',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var proof = 'synthetic-session';
+    final budgetCalls = <http.Request>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/api/v1/staff/clients/registration-budget') {
+        budgetCalls.add(request);
+        return response({'source': 'manual', 'estimate': '125.50'});
+      }
+      return registrationReply(request);
+    });
+    addTearDown(client.close);
+    await reachGovernment(tester, gateway(client, () => proof), sectorName: 'Private company');
+    Future<void> tap(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+    final hasLoans = find.byKey(const Key('register-existing-loans'));
+    await tap(hasLoans);
+    for (final entry in ['0.10', '0.20'].asMap().entries) {
+      await tap(find.text('Add external debt'));
+      await enterRegistration(tester, 'debt-${entry.key}-installment_amount', entry.value);
+    }
+    final open = find.text('Estimate monthly affordability');
+    await tap(hasLoans);
+    await tap(open);
+    expect(find.textContaining('Re-enable existing loans'), findsOneWidget);
+    expect(find.text('Estimate'), findsNothing);
+    expect(budgetCalls, isEmpty);
+    await tap(find.text('Close'));
+    await tap(hasLoans);
+    await tap(open);
+    final dialog = find.byType(AlertDialog);
+    final fields = find.descendant(of: dialog, matching: find.byType(TextFormField));
+    const amounts = ['5000', '1000', '1', '0', '0', '0.30'];
+    expect(fields, findsNWidgets(6));
+    for (var i = 0; i < amounts.length; ++i) {
+      await tester.ensureVisible(fields.at(i));
+      await tester.enterText(fields.at(i), amounts[i]);
+    }
+    tester.testTextInput.hide();
+    await tap(find.text('Estimate'));
+    expect(budgetCalls, hasLength(1));
+    final request = budgetCalls.single;
+    expect(request.headers['x-csrf-token'], 'synthetic-session');
+    expect(jsonDecode(request.body), {
+      'branch_id': branch, 'tracked': '0.30', 'net': '5000', 'living': '1000',
+      'dependants': 1, 'loanhub': '0', 'debt': '0', 'payroll_debt': '0.30',
+    });
+    expect(find.textContaining('M125.50'), findsOneWidget);
+    proof = 'synthetic-replacement';
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('M125.50'), findsNothing);
+    expect(find.textContaining('Registration or staff session changed'), findsOneWidget);
+    expect(fields, findsNothing);
+    expect(find.text('Estimate'), findsNothing);
+    await tap(find.text('Close'));
+    // A stale visible button may not open a dialog for a replacement session.
+    if (open.evaluate().isNotEmpty) await tap(open);
+    expect(dialog, findsNothing);
+    expect(budgetCalls, hasLength(1));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('injected government review carries current identity and documents into signed budget only',

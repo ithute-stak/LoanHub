@@ -45,6 +45,7 @@ void main() {
     expect(find.text('Estimate'), findsNothing);
     expect(find.byType(TextFormField), findsNothing);
     expect(calls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('manual estimate uses same-origin gateway and clears on edit', (tester) async {
@@ -90,10 +91,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, hasLength(2));
     expect(find.textContaining('M125.50'), findsNothing);
-    expect(find.textContaining('Estimate unavailable'), findsOneWidget);
-    await tester.tap(find.text('Estimate'));
-    await tester.pumpAndSettle();
+    expect(find.textContaining('Registration or staff session changed'), findsOneWidget);
+    expect(find.text('Estimate'), findsNothing);
+    expect(find.byType(TextFormField), findsNothing);
+    // Even a later cookie change back does not restore the old dialog.
+    session = 'synthetic';
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Estimate'), findsNothing);
     expect(calls, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('matched proof must bind the verified balanced income and expiry', () {
