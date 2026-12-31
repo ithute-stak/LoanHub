@@ -988,6 +988,122 @@ async def test_independent_staff_factory_without_attendance_release(monkeypatch)
                 assert conn.execute("SELECT count(*) FROM staff_gateway_sessions").fetchone()[0] == 0
 
 
+def test_staff_mount_bootstrap_is_inert_and_pins_database_transport(monkeypatch):
+    """Review actual mount factory and libpq arguments without any network connection."""
+    import importlib.util
+    from unittest.mock import patch
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    from backend.app import main as original_main
+    from loanhub import gateway, staff_bootstrap
+
+    company = uuid4()
+    key, ca_key = (rsa.generate_private_key(public_exponent=65537,key_size=2048) for _ in range(2))
+    public = key.public_key()
+    pem = public.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+    pin = hashlib.sha256(public.public_bytes(
+        serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"synthetic staff DB CA")])
+    now = datetime.now(timezone.utc)
+    ca = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True,path_length=None),critical=True)
+          .sign(ca_key,hashes.SHA256()).public_bytes(serialization.Encoding.PEM))
+    password = secrets.token_urlsafe(48)
+    plan = dict(version=1,mode=staff_bootstrap.MODE,company_id=str(company),
+        public_origin=PUBLIC,loanhub_origin=API,loanhub_key_sha256=pin,
+        expected_schema="synthetic_schema",expected_role="synthetic_login",
+        staff_identity_reviewed=True,persistent_session_policy_reviewed=True,
+        client_directory_reviewed=False,identity_review_reviewed=False,
+        database_host="private-fixture.invalid",database_port=55432,database_name="synthetic_staff",
+        database_ca_sha256=hashlib.sha256(ca).hexdigest())
+    env = {"LOANHUB_BATLOKOA_COMPANY_ID":str(company)}
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        def write(name, raw):
+            path = root/name
+            path.write_bytes(raw)
+            path.chmod(0o600)
+        def manifest(value):
+            write("registration.json",json.dumps(value).encode())
+        manifest(plan)
+        write("loanhub-public.pem",pem)
+        write("session-keys.json",json.dumps(dict(active_key_id="review",keys={
+            "review":base64.b64encode(secrets.token_bytes(32)).decode()})).encode())
+        write("database-password",password.encode())
+        write("database-ca.pem",ca)
+        marker, calls = object(), []
+        def no_network(**kwargs):
+            # Actual libpq option parser, not a connection. The password and
+            # certificate never leave the synthetic fixture or get logged.
+            parsed = conninfo_to_dict(make_conninfo(**kwargs))
+            assert parsed["host"] == plan["database_host"] and parsed["port"] == str(plan["database_port"])
+            assert parsed["dbname"] == plan["database_name"] and parsed["user"] == plan["expected_role"]
+            assert parsed["password"] == password
+            assert parsed["sslmode"] == "verify-full" and parsed["gssencmode"] == "disable"
+            assert parsed["sslcertmode"] == "disable"
+            assert parsed["options"] == "-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=pg_catalog,synthetic_schema"
+            assert parsed["sslrootcert"].startswith("/proc/self/fd/")
+            assert Path(parsed["sslrootcert"]).read_bytes() == ca
+            assert "hostaddr" not in parsed and "service" not in parsed
+            calls.append(True)
+            return marker
+        def fresh_app():
+            spec = importlib.util.spec_from_file_location("backend.app._staff_mount_review",original_main.__file__)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            monkeypatch.setattr(original_main,"app",module.app)
+            return module.app
+        with patch.dict(os.environ,env,clear=True), monkeypatch.context() as m:
+            m.setattr(staff_bootstrap,"MOUNT",root)
+            m.setattr(psycopg,"connect",no_network)
+            with patch.object(httpx,"Client",side_effect=AssertionError("unexpected HTTP client")):
+                # A valid-looking private mount alone cannot activate the default.
+                default = fresh_app()
+                assert gateway.create_app() is default
+                assert getattr(default.state,"staff_login_config",None) is None
+                app = fresh_app()
+                assert staff_bootstrap.create_app() is app
+                assert not calls
+                cfg = app.state.staff_login_config
+                assert type(cfg.store) is PostgresStaffSessionStore and cfg.client is None
+                assert app.state.lending_mode == "read"
+                assert not getattr(app.state,"staff_attendance_enabled",False)
+                assert not getattr(app.state,"staff_client_directory_enabled",False)
+                assert not getattr(app.state,"staff_registration_identity_review_enabled",False)
+            assert cfg.store._connect() is marker and len(calls) == 1
+            with patch.dict(os.environ,{"PGHOSTADDR":"192.0.2.1"}):
+                with pytest.raises(psycopg.OperationalError):
+                    cfg.store._connect()
+                with pytest.raises(ValueError):
+                    staff_bootstrap._assemble(root,os.environ)
+            write("database-ca.pem",ca+b"\n")
+            with pytest.raises(psycopg.OperationalError):
+                cfg.store._connect()
+            write("database-ca.pem",ca)
+            assert cfg.store._connect() is marker and len(calls) == 2
+            for key_name,value in (
+                ("company_id",str(uuid4())),("loanhub_key_sha256","0"*64),
+                ("database_ca_sha256","0"*64),("expected_role","pg_read_all_data"),
+                ("database_host","private-fixture.invalid,other.invalid"),
+            ):
+                manifest({**plan,key_name:value})
+                with pytest.raises(ValueError):
+                    staff_bootstrap._assemble(root,os.environ)
+            manifest(plan)
+            (root/"database-password").chmod(0o644)
+            with pytest.raises(ValueError):
+                staff_bootstrap._assemble(root,os.environ)
+            (root/"database-password").chmod(0o600)
+            write("loanhub-public.pem",pem+b"-----BEGIN PRIVATE KEY-----\ninvalid\n-----END PRIVATE KEY-----\n")
+            with pytest.raises(ValueError):
+                staff_bootstrap._assemble(root,os.environ)
+            assert len(calls) == 2
+
+
 @pytest.mark.asyncio
 async def test_existing_linked_grant_callback_restart_and_isolation(local_database, restricted_runtime):
     """Real persistent callback and vault with the actual opaque API contract."""

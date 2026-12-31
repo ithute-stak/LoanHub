@@ -613,3 +613,55 @@ workers, foreign membership denial and replay after logout. The public
 assembly itself performs no I/O; only the private synthetic test injects a
 mock upstream after admission. No existing operational store or release
 configuration is modified.
+
+#### Offline preparation of the independent staff bootstrap
+
+The independent staff option now has an explicit alternative factory
+`loanhub.staff_bootstrap:create_app`. This is a prepared code path, **not
+a deployed configuration**. The normal image command remains
+`loanhub.gateway:create_app`; merely placing a mount beside it cannot
+activate the independent staff path. Do not launch the alternative on an
+existing service until all operational evidence and approvals are complete.
+It does not configure the customer OIDC/link bootstrap.
+
+The alternative factory reads only five fixed files under
+`/run/secrets/batlokoa-staff/`. The mount is operator-owned, read-only
+and private to the approved gateway runtime (0700 directory and 0400
+or 0600 regular files owned by root or the runtime UID; the runtime must
+have read access). No path comes from browser or environment input.
+Symlinks, hardlinks, nonregular files, oversized files, duplicate JSON
+fields and group/world permissions are rejected. No real config, keys,
+passwords, certificate files or mount are included in the repository.
+
+| Filename | Required contents (not supplied here) |
+| --- | --- |
+| `registration.json` | Exactly version 1, mode `reviewed_independent_read_only`, approved existing `company_id` equal to the configured tenant, `public_origin`, `loanhub_origin`, `loanhub_key_sha256`, `expected_schema`, `expected_role`, independent identity and persistent-session approvals, separate directory and identity-review booleans, `database_host`, `database_port`, `database_name`, and `database_ca_sha256`. The exact field names are defined in `staff_bootstrap.FIELDS`. |
+| `loanhub-public.pem` | One approved RSA SubjectPublicKeyInfo public-key PEM; its DER SHA-256 must equal the reviewed fingerprint. No private key material. |
+| `session-keys.json` | Exactly `active_key_id` and `keys`: a bounded ring of distinct canonical base64-encoded 32-byte encryption keys, independently generated and securely retained by the operator. |
+| `database-password` | A distinct generated credential as a literal, not a DSN, without trailing newline or whitespace. |
+| `database-ca.pem` | The independently reviewed current CA certificate bundle, with exact byte SHA-256 and CA constraints; no private key or unrelated text. |
+
+No DB connection, HTTP client, credentials provisioning, schema migration
+or attendance activation occurs during admission. When explicitly used
+later, the original encrypted staff store receives a connection factory
+with the exact approved DNS host, port, database name, restricted user,
+credential and search path. This factory fixes TLS hostname verification
+(`verify-full`), disables GSS encryption and ambient client certificates,
+and refuses libpq environment overrides (including address, service,
+password-file and options variables). The verified CA file descriptor is
+held across the synchronous connection, avoiding a name/symlink swap
+during that call; immutable mounts and separate permission/role review
+are still required. This Linux path requires procfs and a libpq version
+supporting the explicit options; it fails closed rather than downgrading
+TLS. No deployment or compose service is activated by the overlay.
+
+The synthetic review checks the actual alternate public factory and
+normal default, exact libpq argument parsing, fixed trust file descriptor,
+wrong tenant/verification key/CA fingerprint, unsafe mounts, changed CA,
+ambient overrides and zero admission I/O. It deliberately substitutes
+a no-network connection boundary after construction, so it certifies
+configuration and parsing, not a real TLS handshake or operational role
+approval. The independent actual disposable PostgreSQL authentication and
+storage tests remain required. Operational configuration, verified TLS and
+runtime role/retention approval, and the separate OIDC customer bootstrap
+remain release prerequisites.

@@ -531,3 +531,30 @@ isolated CI is required. Operational tenant/key/identity/session-role and
 retention approvals, authorized payroll/document integration and controlled
 staging remain unverified; the independent option is not an activated staff
 portal or 99% release evidence.
+
+### Independent staff private-mount preparation
+
+Added an explicit alternate staff bootstrap for the separately reviewed
+read-only assembly; the normal gateway image command remains unchanged.
+It reads a fixed private mount of approved tenant/role/host registration,
+public verification key, encrypted-session key ring, password and pinned
+current CA. No credentials, configuration values or actual mount are shipped.
+It refuses ambiguous mount files, duplicate/extra JSON fields, wrong
+tenant/origins/fingerprints, unapproved flags and ambient libpq overrides.
+The future connection factory fixes TLS hostname verification, disables
+GSS/client-certificate overrides, pins the CA descriptor during the
+connection and constrains the search path to the registered schema.
+No connection, database mutation or upstream request occurs at admission.
+
+Local evidence: 70 discovered Python cases (six new pure configuration
+and mount cases), all 362 original hashes and staged syntax. A new named
+isolated gate uses the actual staged alternate factory, verifies the normal
+default stays inactive even with the fixture mount, parses actual libpq
+arguments without opening a connection, checks certificate descriptor
+contents/digest, rejects changed trust, ambient overrides, wrong tenant/key
+and unsafe mount, and proves zero startup I/O. Fresh integrated and full CI
+are required. This does not attest a real database TLS handshake, actual
+tenant identity, managed key custody, runtime role/ACL, upstream login
+registration, recovery/retention or operational staging. Customer OIDC
+bootstrap and authorized payroll/document integration remain separate
+release blockers. Finance writes and registration submission remain closed.
