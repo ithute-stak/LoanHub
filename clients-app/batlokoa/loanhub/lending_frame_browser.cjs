@@ -95,6 +95,27 @@ function createFixture(build,json,apiCalls,staticCalls,unexpected) {
     finish:()=>{assert(delayed);delayed();}};
 }
 
+// Watch the actual iframe fetch promise, not top-level DevTools network events:
+// a child frame can drop an unread response after the scope check, so a body
+// loadingFinished event is not guaranteed. Preserve the native promise and
+// request unchanged; the browser must still receive a successful response.
+function observeDocumentResponse(frame){
+  const context=frame.contentWindow,nativeFetch=context.fetch;
+  const result={requested:0,settled:0,status:null};
+  context.__lendingFrameResponseReview=result;
+  context.fetch=function(...args){
+    const pending=Reflect.apply(nativeFetch,context,args);
+    if(args[0]==='./documents'){
+      result.requested++;
+      pending.then(response=>{
+        result.status=response.status;result.settled++;
+      },()=>{result.settled++;});
+    }
+    return pending;
+  };
+  return true;
+}
+
 async function review(fixture,{socket,navigation,evaluate,until,cookie,apiCalls,staticCalls,unexpected,sleep}){
   // The iframe uses the actual HTML/CSS/JS module and normal host menu event,
   // not a substitute implementation. Only synthetic route responses are mocked.
@@ -131,22 +152,19 @@ async function review(fixture,{socket,navigation,evaluate,until,cookie,apiCalls,
   await waitText('No validated documents available.');
   await click('#close');
   await click('#records tbody tr:first-child button');
+  assert(await evaluate(socket,'('+observeDocumentResponse.toString()+')('+frame+')'));
   await button('Documents');
   await until(()=>fixture.hasPending(),'delayed synthetic document metadata');
   await click('#close');
   await click('#records tbody tr:nth-child(2) button');
   await waitText(client2.full_name);
-  // Wait for the actual delayed browser response, rather than just checking
-  // the DOM before its network result arrived.
-  let responseId,done=false;
-  socket.on('Network.responseReceived',event=>{
-    if(event.response.url.endsWith(prefix+'documents'))responseId=event.requestId;
-  });
-  socket.on('Network.loadingFinished',event=>{
-    if(responseId&&event.requestId===responseId)done=true;
-  });
+  // The response must actually reach the iframe before we assert that the
+  // old dialog did not change the new one. No application body read is forced.
+  const observed=()=>evaluate(socket,frame+'.contentWindow.__lendingFrameResponseReview');
+  assert.deepEqual(await observed(),{requested:1,settled:0,status:null});
   fixture.finish();
-  await until(()=>done,'delayed frame response delivered to browser');
+  await until(async()=>(await observed()).settled===1,'delayed frame fetch settled');
+  assert.deepEqual(await observed(),{requested:1,settled:1,status:200});
   await sleep(250);
   assert(await evaluate(socket,doc+'.querySelector("dialog").open && '+
     doc+'.querySelector("dialog h2").textContent === '+JSON.stringify(client2.full_name)));
@@ -173,4 +191,4 @@ async function review(fixture,{socket,navigation,evaluate,until,cookie,apiCalls,
   assert.deepEqual(unexpected,[]);
   console.log('Actual staged lending frame: read-only loan/document metadata, close/switch dismissal, idle proof replacement and no rebind passed against synthetic fixture');
 }
-module.exports={createFixture,review};
+module.exports={createFixture,observeDocumentResponse,review};

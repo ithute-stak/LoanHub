@@ -1106,3 +1106,28 @@ or picker check is weakened or removed. The complete 17 static contracts
 now pass locally, including the 19 customer, 8 staff, 18 DOM and new
 fixture checks. Fresh exact-head CI is required; do not count the failed
 candidate as accepted.
+
+The corrected `d8e2cff877bb6c557f89a3f43b00474993f7854d` passed [the
+expanded persistence/contract job](https://github.com/ithute-stak/LoanHub/actions/runs/52967230501/job/163994335353):
+53 top-level contracts, 18 Node cases (no skips), 40 PostgreSQL tests
+(ten warnings), and retained exact-handler reviews. Its [SDK/browser
+job](https://github.com/ithute-stak/LoanHub/actions/runs/52967230501/job/163994335844)
+compiled both portals, passed 224 Flutter tests and reached the actual
+native frame's delayed document review. It timed out waiting for a
+`Network.loadingFinished` event after the response was released; the
+fixture logged exactly the five expected calls, no unexpected requests and
+no renderer errors. The response body can be dropped after the frame's
+scope check. Do not count the actual frame rehearsal as passing.
+
+Follow-up test-only instrumentation observes the real iframe fetch promise
+without changing the request, replacing the returned native promise,
+forcing a body read, or altering application code. The test asserts exactly
+one delayed request before the borrower switch and an actual HTTP 200
+settlement after release before checking the next client's dialog and
+idle proof replacement. A local fixture test checks request/return
+identity, delivery observation, and rejected promises; all 17 local static
+contracts (including imported 19 customer and 8 staff synthetic cases),
+18 DOM cases and 362-file manifest verification passed. Full compiled
+Chromium review is again mandatory; no local no-egress browser environment
+was available. No existing check, release guard or deployment trigger
+changed.
