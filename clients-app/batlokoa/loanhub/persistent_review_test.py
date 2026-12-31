@@ -280,7 +280,7 @@ def browser(app, *, cookies=None):
 
 
 async def review_compiled_browser(app, *, credential=None, proof=None, foreign=None, foreign_proof=None,
-                                  payroll=False, staff=False, oidc_fixture=None):
+                                  payroll=False, staff=False, staff_lending=False, oidc_fixture=None):
     """Connect the real compiled UI to the real persistent routes over TLS.
 
     The original LoanHub and IdP transports are mocked by the calling test;
@@ -300,7 +300,7 @@ async def review_compiled_browser(app, *, credential=None, proof=None, foreign=N
     scripts = Path(os.environ["REVIEW_BROWSER_SCRIPTS"]).resolve(strict=True)
     # Static mounts are test-only, after the authenticated API routes. The
     # actual Caddy/Nginx routing is rehearsed separately with packaged images.
-    assert sum((payroll, staff, oidc_fixture is not None)) <= 1
+    assert sum((payroll, staff, staff_lending, oidc_fixture is not None)) <= 1
     if oidc_fixture is not None:
         assert all(value is None for value in (credential, proof, foreign, foreign_proof))
     assert all((build / name / "index.html").is_file() for name in ("company", "borrower"))
@@ -352,7 +352,8 @@ async def review_compiled_browser(app, *, credential=None, proof=None, foreign=N
                     node_args.append("--experimental-websocket")
                 process = await asyncio.create_subprocess_exec(*node_args, str(scripts / "browser_review.cjs"),
                     str(build), str(chrome), "--oidc-gateway" if oidc_fixture else
-                    "--payroll-gateway" if payroll else "--staff-gateway" if staff else "--persistent-gateway",
+                    "--payroll-gateway" if payroll else "--staff-gateway" if staff else
+                    "--staff-lending-gateway" if staff_lending else "--persistent-gateway",
                     env=env, cwd=home,
                     stdin=asyncio.subprocess.PIPE, start_new_session=True)
                 payload = json.dumps({} if oidc_fixture else dict(credential=credential, proof=proof,
@@ -2111,6 +2112,123 @@ async def test_compiled_staff_directory_and_existing_identity_workflow():
             assert store.resolve(session) is None and store.resolve(foreign) is None
             assert login_attempts == ["000001", "000002"]
             assert len(issued)==1 and store.resolve(issued[0]) is None
+
+
+@pytest.mark.asyncio
+async def test_compiled_staff_lending_workspace_read_only_and_isolation():
+    """Actual compiled staff host, staged lending router, restricted persistent store.
+
+    The only provider is an explicit GET-only synthetic LoanHub transport.
+    The ordinary non-browser job rehearses the precise same scope and durable
+    revocation boundary; the SDK job also exercises the real Flutter/iframe.
+    """
+    from backend.app import company_lending
+    from loanhub.staff_lending_fixture import (
+        LendingWorkflowFixture, DESK, FIRST_REF, SECOND_REF, LOAN_REF,
+        DOCUMENT_REF, FOREIGN_MARKER, PRIVATE_MARKER)
+
+    compiled = bool(os.environ.get("REVIEW_BROWSER_BUILD"))
+    f = LendingWorkflowFixture(delayed=compiled)
+    schema = "integrated_lending_browser_" + uuid4().hex
+    with restricted_staff_runtime(schema) as runtime:
+        store_keys = {"review": secrets.token_bytes(32)}
+        store = PostgresStaffSessionStore(runtime.connect, keys=store_keys, active_key_id="review")
+        session, csrf = store.issue(f.token, 600)
+        foreign, foreign_csrf = store.issue(f.foreign_token, 600)
+        with httpx.Client(transport=httpx.MockTransport(f.respond), trust_env=False,
+                          follow_redirects=False) as client:
+            verifier = LoanHubStaffVerifier(origin=API, public_key=f.key.public_key(),
+                batlokoa_company_id=f.company, client=client, company_lending=True)
+            app = FastAPI()
+            app.state.staff_login_config = staff_login_routes.StaffLoginConfig(PUBLIC, API, verifier, store, client)
+            app.state.lending_mode = "read"
+            app.include_router(company_lending.router)
+            if compiled:
+                await review_compiled_browser(app, credential=session, proof=csrf, foreign=foreign,
+                    foreign_proof=foreign_csrf, staff_lending=True)
+                assert f.searches == ["", "fixture-failure", "", "fixture-failure"], f.searches
+                assert f.loan_borrowers == [str(f.borrower)]
+                assert f.profile_accounts == [str(f.account), str(f.account), str(f.second_account)]
+                assert f.first_profile_started.is_set() and f.release_first_profile.is_set()
+                assert f.foreign_user in f.identity_reads and f.user in f.identity_reads
+            else:
+                app.include_router(staff_login_routes.router)
+                def cookies(credential, proof):
+                    return {staff_login_routes.COOKIE: credential, staff_login_routes.CSRF_COOKIE: proof}
+                async with browser(app, cookies=cookies(foreign, foreign_csrf)) as remote:
+                    denied = await remote.post(DESK+"clients", json={}, headers={"x-csrf-token": foreign_csrf})
+                    assert denied.status_code == 401 and not f.provider_reads
+                async with browser(app, cookies=cookies(session, csrf)) as remote:
+                    current = await remote.get("/api/v1/staff/session")
+                    assert current.status_code == 200 and current.json()["branch_ids"] == [str(f.branch)]
+                    denied = await remote.post(DESK+"clients", json={}, headers={"x-csrf-token": "synthetic-wrong"})
+                    assert denied.status_code == 403 and not f.provider_reads
+
+                    async def read(op, payload=None):
+                        response = await remote.post(DESK+op, json=payload or {}, headers={"x-csrf-token": csrf})
+                        assert "no-store" in response.headers["cache-control"]
+                        return response
+
+                    screen = await remote.get(DESK+"workspace.html")
+                    assert screen.status_code == 200 and "frame-ancestors 'self'" in screen.headers["content-security-policy"]
+                    assert "no-store" in screen.headers["cache-control"]
+                    dashboard = await read("dashboard-overview")
+                    assert dashboard.status_code == 200 and dashboard.json()["book"]["items"][0]["balance"] == "120.01"
+                    access = dashboard.json()["access"]
+                    assert not any(access[k] for k in ("write", "cash", "verify_kyc", "create_staff"))
+                    assert FOREIGN_MARKER.encode() not in dashboard.content
+                    clients = await read("clients")
+                    assert clients.status_code == 200
+                    assert [row["account_reference"] for row in clients.json()["rows"]] == [FIRST_REF, SECOND_REF]
+                    assert PRIVATE_MARKER.encode() not in clients.content
+                    target = {"target": str(f.account)}
+                    kyc = await read("kyc", target)
+                    assert kyc.status_code == 200 and kyc.json()["identity_verified"] is True
+                    loans = await read("client-loans", target)
+                    assert loans.status_code == 200
+                    loan, = loans.json()["rows"]
+                    assert (loan["loan_reference"], loan["balance"]) == (LOAN_REF, "120.01")
+                    assert [row["total_due"] for row in loan["schedule"]] == ["120.01"]
+                    assert PRIVATE_MARKER.encode() not in loans.content
+                    documents = await read("documents", target)
+                    assert documents.status_code == 200 and documents.json()["rows"][0]["reference"] == DOCUMENT_REF
+                    assert PRIVATE_MARKER.encode() not in documents.content
+                    second = await read("documents", {"target": str(f.second_account)})
+                    assert second.status_code == 200 and second.json()["rows"] == []
+                    failed = await read("clients", {"search": "fixture-failure"})
+                    assert failed.status_code == 403 and FOREIGN_MARKER.encode() not in failed.content
+                    assert (await read("clients", {"search": "fixture-failure"})).json() == clients.json()
+                    f.wrong_borrower = True
+                    failed = await read("client-loans", target)
+                    assert failed.status_code == 502 and FOREIGN_MARKER.encode() not in failed.content
+                    f.wrong_borrower = False
+                    f.wrong_profile = True
+                    failed = await read("documents", target)
+                    assert failed.status_code == 403 and DOCUMENT_REF.encode() not in failed.content
+                    f.wrong_profile = False
+                    # Explicitly use the legitimate cashier-capable branch
+                    # manager in read mode; no provider POST may leave Desk.
+                    f.role = "branch_manager"
+                    for op, payload in (("preview", {"target":str(f.loan_id), "amount":"10.00"}),
+                            ("repay", {"target":str(f.loan_id), "amount":"10.00"}),
+                            ("disburse", {"target":str(f.loan_id)}), ("settle", {"target":str(f.loan_id)}),
+                            ("quote", {"target":str(f.loan_id)}), ("register", {}),
+                            ("verify-kyc", target), ("issue-access", target)):
+                        assert (await read(op, payload)).status_code == 403, op
+                    f.role = "loan_officer"
+                    # The read is in flight at the exact provider boundary.
+                    # A second store object revokes the real persisted cookie.
+                    separate = PostgresStaffSessionStore(runtime.connect, keys=store_keys,
+                                                           active_key_id="review")
+                    f.on_profile = lambda: separate.revoke(session)
+                    late = await read("documents", target)
+                    assert late.status_code == 401 and DOCUMENT_REF.encode() not in late.content
+                    assert PRIVATE_MARKER.encode() not in late.content
+                async with browser(app, cookies=cookies(session, csrf)) as replay:
+                    assert (await replay.get("/api/v1/staff/session")).status_code == 401
+                    assert (await replay.post(DESK+"clients", json={}, headers={"x-csrf-token": csrf})).status_code == 401
+            assert store.resolve(session) is None and store.resolve(foreign) is None
+    print("Persistent staff lending: staged gateway, exact scoped reads, no provider writes, durable session denial passed")
 
 
 @pytest.mark.asyncio

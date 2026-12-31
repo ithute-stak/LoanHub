@@ -358,5 +358,118 @@ class StaffFlow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.revocations, 0)
 
 
+class StaffLendingWorkflow(unittest.IsolatedAsyncioTestCase):
+    """Full read chain with the same strict mock used by persistent browser CI."""
+
+    async def asyncSetUp(self):
+        from loanhub.staff_lending_fixture import LendingWorkflowFixture
+        self.fixture = f = LendingWorkflowFixture()
+        self.record = Session(f.token, "fixture-proof",
+            datetime.now(timezone.utc) + timedelta(minutes=5), uuid4())
+        self.upstream = httpx.Client(transport=httpx.MockTransport(f.respond), trust_env=False)
+        verifier = LoanHubStaffVerifier(origin=API, public_key=f.key.public_key(),
+            batlokoa_company_id=f.company, client=self.upstream, company_lending=True)
+        self.app = FastAPI()
+        self.app.state.lending_mode = "read"
+        self.app.state.staff_login_config = SimpleNamespace(public_origin=PUBLIC, loanhub_origin=API,
+            verifier=verifier, client=self.upstream, store=SimpleNamespace(
+                resolve=lambda cookie: self.record if cookie == "fixture" else None,
+                revoke=lambda _: None))
+        self.app.include_router(company_lending.router)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url=PUBLIC,
+            headers={"origin": PUBLIC, "sec-fetch-site": "same-origin", "x-csrf-token": "fixture-proof"},
+            cookies={login.COOKIE: "fixture", login.CSRF_COOKIE: "fixture-proof"})
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        self.upstream.close()
+
+    async def read(self, op, payload=None):
+        response = await self.client.post(DESK + op, json=payload or {})
+        self.assertIn("no-store", response.headers["cache-control"])
+        return response
+
+    async def test_complete_client_lending_projection(self):
+        from loanhub.staff_lending_fixture import FIRST_REF, SECOND_REF, LOAN_REF, DOCUMENT_REF, PRIVATE_MARKER, FOREIGN_MARKER
+        f = self.fixture
+        dashboard = await self.read("dashboard-overview")
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertFalse(dashboard.json()["access"]["write"])
+        self.assertFalse(dashboard.json()["access"]["cash"])
+        self.assertEqual(dashboard.json()["book"]["items"][0]["balance"], "120.01")
+        self.assertNotIn(FOREIGN_MARKER.encode(), dashboard.content)
+        clients = await self.read("clients")
+        self.assertEqual(clients.status_code, 200)
+        self.assertEqual([r["account_reference"] for r in clients.json()["rows"]], [FIRST_REF, SECOND_REF])
+        self.assertNotIn(PRIVATE_MARKER.encode(), clients.content)
+        target = {"target": str(f.account)}
+        view = await self.read("client-loans", target)
+        self.assertEqual(view.status_code, 200)
+        loan, = view.json()["rows"]
+        self.assertEqual((loan["loan_reference"], loan["balance"]), (LOAN_REF, "120.01"))
+        self.assertEqual([row["total_due"] for row in loan["schedule"]], ["120.01"])
+        self.assertNotIn(PRIVATE_MARKER.encode(), view.content)
+        docs = await self.read("documents", target)
+        self.assertEqual(docs.status_code, 200)
+        self.assertEqual([r["reference"] for r in docs.json()["rows"]], [DOCUMENT_REF])
+        self.assertNotIn(PRIVATE_MARKER.encode(), docs.content)
+        kyc = await self.read("kyc", target)
+        self.assertEqual(kyc.status_code, 200)
+        self.assertTrue(kyc.json()["identity_verified"])
+        self.assertFalse(kyc.json()["eligible"])
+        for op in ("client-loans", "documents"):
+            second = await self.read(op, {"target": str(f.second_account)})
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(second.json()["rows"], [])
+
+    async def test_inconsistent_provider_data_is_not_released(self):
+        from loanhub.staff_lending_fixture import FOREIGN_MARKER, DOCUMENT_REF, PRIVATE_MARKER
+        f = self.fixture
+        failed = await self.read("clients", {"search": "fixture-failure"})
+        self.assertEqual(failed.status_code, 403)
+        self.assertNotIn(FOREIGN_MARKER.encode(), failed.content)
+        self.assertEqual((await self.read("clients", {"search": "fixture-failure"})).status_code, 200)
+        f.wrong_borrower = True
+        failed = await self.read("client-loans", {"target": str(f.account)})
+        self.assertEqual(failed.status_code, 502)
+        self.assertNotIn(FOREIGN_MARKER.encode(), failed.content)
+        f.wrong_borrower = False
+        f.wrong_profile = True
+        failed = await self.read("documents", {"target": str(f.account)})
+        self.assertEqual(failed.status_code, 403)
+        self.assertNotIn(DOCUMENT_REF.encode(), failed.content)
+        self.assertNotIn(PRIVATE_MARKER.encode(), failed.content)
+
+    async def test_read_mode_never_calls_provider_non_read_method(self):
+        # A legitimate verified branch-manager role has cashier permission
+        # in the original app; the independent read-only release must still
+        # prevent cash preview and every financial or registration command.
+        f = self.fixture
+        f.role = "branch_manager"
+        for op, payload in (
+                ("preview", {"target": str(f.loan_id), "amount": "10.00"}),
+                ("repay", {"target": str(f.loan_id), "amount": "10.00"}),
+                ("quote", {"target": str(f.loan_id)}),
+                ("disburse", {"target": str(f.loan_id)}),
+                ("settle", {"target": str(f.loan_id)}),
+                ("register", {}), ("verify-kyc", {"target": str(f.account)}),
+                ("issue-access", {"target": str(f.account)})):
+            with self.subTest(op=op):
+                result = await self.read(op, payload)
+                self.assertEqual(result.status_code, 403, op)
+        self.assertTrue(all(path.startswith("/api/v1/loans/") for path, _ in f.provider_reads))
+        # Independently execute the final outbound guard, without going
+        # through an individual command's own release-mode condition.
+        cfg = self.app.state.staff_login_config
+        desk = company_lending.Desk(self.upstream, cfg, cfg.verifier.verify(f.token),
+                                   self.record, "read")
+        before = list(f.provider_reads)
+        for method in ("POST", "PUT", "PATCH", "DELETE"):
+            with self.assertRaises(company_lending.Denied) as denied:
+                desk.call("loans/", method)
+            self.assertEqual(denied.exception.status, 403)
+        self.assertEqual(f.provider_reads, before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

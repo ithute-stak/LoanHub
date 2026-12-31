@@ -41,6 +41,7 @@ def prepare(work):
     shutil.copyfile(ROOT / "loanhub/linked_grant_contract_review.py", gateway / "loanhub/linked_grant_contract_review.py")
     shutil.copyfile(ROOT / "loanhub/registration_contract_review.py", gateway / "loanhub/registration_contract_review.py")
     shutil.copyfile(ROOT / "loanhub/staff_flow.py", gateway / "loanhub/staff_flow.py")
+    shutil.copyfile(ROOT / "loanhub/staff_lending_fixture.py", gateway / "loanhub/staff_lending_fixture.py")
 
 
 if __name__ == "__main__":

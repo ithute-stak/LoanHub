@@ -545,7 +545,19 @@
  
  router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
  UI = Path(__file__).with_name("lending_ui")
-@@ -589,6 +590,24 @@
+@@ -175,6 +176,11 @@
+                         "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
+ 
+     def call(self, path, method="GET", body=None, params=None, pdf=False, upload=None, attachment=False):
++        # The independent release admits read mode only. Even if a future
++        # command forgets its own mode guard, no non-read provider method
++        # can leave this desk in read mode. Advisory budget/identity handlers
++        # have separate explicit contracts and are not routed through Desk.
++        require(self.mode != "read" or method == "GET", 403)
+         response = self.client.request(method, self.root + path, headers=self.headers,
+                                        **({"data":body, "files":upload} if upload else {"json":body}),
+                                        params=params, follow_redirects=False, timeout=25)
+@@ -589,6 +595,24 @@
              else:
                  result = self.call(path)
              self.scope(result, "clients", q.target)
@@ -570,7 +582,16 @@
              return pick(result, "status eligible identity_verified address_verified phone_verified reviewed_at expires_at revision")
          if op=="client-loans":
              client=self.one("clients",q.target)
-@@ -876,6 +895,10 @@
+@@ -742,7 +766,7 @@
+             return {"rows":[compact(x,"settlements") for x in rows]}
+         require(op in ("preview","repay","quote","settle","disburse"),404)
+         require(self.role in CASHIERS, 403)
+-        if op=="repay":
++        if op in ("preview","repay"):
+             require(cash,403)
+         if op in ("preview","repay"):
+             require(q.amount)
+@@ -876,6 +900,10 @@
                      verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
          with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
              result = Desk(client,cfg,employee,record,mode).run(op,q,upload)

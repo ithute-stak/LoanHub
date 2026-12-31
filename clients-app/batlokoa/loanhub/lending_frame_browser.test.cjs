@@ -62,6 +62,13 @@ async function responseObserver(){
  assert.equal(context.fetch('./documents',{promise:failed}),failed);
  reject(new Error('synthetic failure'));await assert.rejects(failed);
  assert.deepEqual(result,{requested:2,settled:2,status:null});
+ const context2={fetch(_route,options){return options.promise;}};
+ assert(observeDocumentResponse({contentWindow:context2},1));
+ const firstOnly=Promise.resolve({status:200}),second=Promise.resolve({status:403});
+ assert.equal(context2.fetch('./documents',{promise:firstOnly}),firstOnly);
+ assert.equal(context2.fetch('./documents',{promise:second}),second);
+ await Promise.all([firstOnly,second]);
+ assert.deepEqual(context2.__lendingFrameResponseReview,{requested:1,settled:1,status:200});
  console.log('Iframe response observer preserves native request and promise, tracks delivery and rejects failure');
 }
 responseObserver().catch(error=>{console.error(error);process.exitCode=1});

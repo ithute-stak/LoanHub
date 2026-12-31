@@ -1131,3 +1131,74 @@ contracts (including imported 19 customer and 8 staff synthetic cases),
 Chromium review is again mandatory; no local no-egress browser environment
 was available. No existing check, release guard or deployment trigger
 changed.
+
+## 31 December — actual lending workspace through persisted staff identity
+
+The preceding exact draft head `19d30192e0d5d09dc4d854afea5e69ba1b3f6643`
+passed [integrated CI](https://github.com/ithute-stak/LoanHub/actions/runs/52968294993)
+and [LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52968301627).
+The SDK job independently confirmed actual staged native iframe read-only
+metadata, close/switch dismissal, idle proof replacement and no rebind
+against the standalone mock BFF. 224 widgets, 152 informational analyzer
+findings with no errors/warnings, 18 DOM cases, 53 top-level contracts,
+40 PostgreSQL cases (ten warnings, no skips), four existing persistent
+browser scenarios and packaged routing/rollback passed. This closes the
+prior pending standalone native-frame acceptance, not the separate real
+gateway or operational acceptance.
+
+The next package joins the ordinary compiled Flutter host (its actual
+Loan management / Loan clients controls) to the actual staged staff
+lending router over the existing loopback TLS/PG harness. It uses a
+strictly synthetic GET-only upstream transport and restricted persistent
+staff credentials generated inside the test, with a scoped two-client
+directory, KYC status, exact-cent active schedule excluding superseded
+instalments, document metadata, simultaneous pending-read switch, foreign
+branch response denial and fresh retry, idle cookie replacement and
+durable logout/replay. The fixture is excluded from the packaged runtime.
+No document content is downloaded, no new client or transaction is made,
+and the existing four browser cases are retained. A separate mandatory
+non-browser execution runs the same gateway/provider boundary, wrong
+borrower/profile denial and actual persisted revocation immediately before
+a late metadata response is released. Five browser cases and at least 41
+PG cases are now mandatory, not optional/skipped.
+
+A new local synthetic regression exposed an existing read-mode
+inconsistency: the cashier-capable branch-manager cash preview reached the
+mock provider using a POST despite the independent read-only release (the
+fixture rejected it; no external request was made). The staged overlay now
+requires cash mode for preview as well as repayment and applies a final
+GET-only guard at the lending desk's provider boundary in read mode. This
+does not alter normal read APIs or the separate scoped advisory budget
+and identity handlers; neither the pinned source nor the other lending
+modes are modified. The focused three new ASGI cases passed after the fix
+(correct projection, wrong scope/borrower/profile denial, and no outbound
+non-read methods); the existing eight staff ASGI cases, 19 customer
+ASGI cases, 18 DOM cases, full 17 static contracts and 362-file manifest
+passed with a temporary home, clean environment and no-external-network
+Python audit hook. Local source syntax/Node observer tests passed. No
+local Flutter SDK or PostgreSQL runtime was available; fresh exact-head
+CI must certify the actual combined browser/PG package before it is
+credited. A green mock or code-only gate does not approve provider access.
+
+### Before/after acceptance ledger (unchanged engineering and release gates)
+
+The existing checklist is gate-based rather than percentage-weighted.
+The prior 96% development / 83% release values were estimates, not an
+authorized numerical scoring rubric. Do not invent points or weight a
+synthetic success as operational approval. Record explicit gate movement:
+
+| Existing engineering acceptance item | Before this run | Candidate evidence |
+| --- | --- | --- |
+| Native staged frame isolation, standalone | Awaiting exact Chromium retry | PASS, exact `19d30192` SDK job |
+| Integrated staff lending path, persistent | Open (standalone/mock BFF only) | Implemented actual joined workflow; pending SDK/PG CI |
+| Read-only lending boundary | Existing transaction guards; untested cash preview | Reproduced mock-only failure, fixed with explicit cash+outbound guards; local scoped regression PASS, CI pending |
+| Full exact-head release review | PASS at `19d30192` | New candidate requires its own green review |
+| All six operator/human acceptance gates | Open | Unchanged, no real operational evidence |
+
+External inputs remain exactly the six approvals in [OPERATOR_HANDOFF.md](OPERATOR_HANDOFF.md):
+existing tenant/branch/link scope, identity provider/client callback/trust
+and grant lifecycle, managed database/credential/retention/recovery,
+authorized government payroll/document audit/storage and affordability
+policy with consent, separate controlled staging authorization and
+evidence, and signed release/cutover/rollback/monitoring decision. None is
+part of the automation's authorized synthetic scope.

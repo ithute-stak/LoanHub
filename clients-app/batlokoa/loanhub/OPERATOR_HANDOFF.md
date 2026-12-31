@@ -23,8 +23,9 @@ each item.
 - [ ] Source snapshot: all 362 pinned source hashes match, imported workflows
   inert; integration additions only in `loanhub/`.
 - [ ] Flutter: analysis with warnings/errors visible; actual SDK widget tests,
-  separate company and borrower release builds, and four mandatory compiled
-  persistent-browser scenarios complete with no skipped cases.
+  separate company and borrower release builds, and five mandatory compiled
+  persistent-browser scenarios complete with no skipped cases (including the
+  staff lending frame through the actual persistent gateway).
 - [ ] Authentication and authorization: signed synthetic identities, stored
   session and grant expiry, tenant and branch denial, protected staff
   directory/identity review, stale result dismissal, and durable sign-out.

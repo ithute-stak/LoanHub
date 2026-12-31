@@ -16,12 +16,13 @@ const home = process.env.HOME;
 assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
 const payroll = process.argv[4] === '--payroll-gateway';
 const staff = process.argv[4] === '--staff-gateway';
+const staffLending = process.argv[4] === '--staff-lending-gateway';
 const oidc = process.argv[4] === '--oidc-gateway';
 const fixtureIssuer = 'https://auth.ithute.co.ls';
 const stateName = '__Host-batlokoa_login_state';
-const sessionName = (payroll || staff) ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
-const csrfName = (payroll || staff) ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
-const persistent = process.argv[4] === '--persistent-gateway' || payroll || staff || oidc;
+const sessionName = (payroll || staff || staffLending) ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
+const csrfName = (payroll || staff || staffLending) ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
+const persistent = process.argv[4] === '--persistent-gateway' || payroll || staff || staffLending || oidc;
 assert(process.argv.length === (persistent ? 5 : 4));
 // Only synthetic opaque credentials, passed on stdin rather than the command
 // line or disk. The Python test verifies their real database lifecycle.
@@ -397,7 +398,15 @@ async function main() {
       if (url.pathname.startsWith('/api/')) {
         const call=[request.method,url.pathname];
         apiCalls.push(call);
-        const allowed = payroll ? ['POST /api/v1/staff/clients/registration-payroll-capability',
+        const lendingPrefix='/api/v1/staff/lending/';
+        const lendingAssets=['workspace.html','app.css','app.js','portfolio.js','administration.js'];
+        if(staffLending&&request.method==='GET'&&lendingAssets.some(asset=>url.pathname===lendingPrefix+asset)){
+          staticCalls.push(url.pathname);
+        }
+        const allowed = staffLending ? ['GET /api/v1/staff/session','POST /api/v1/staff/logout',
+          ...lendingAssets.map(asset=>'GET '+lendingPrefix+asset),
+          ...['dashboard-overview','clients','kyc','client-loans','documents'].map(op=>'POST '+lendingPrefix+op)]
+          : payroll ? ['POST /api/v1/staff/clients/registration-payroll-capability',
           'POST /api/v1/staff/clients/registration-payroll-check','POST /api/v1/staff/clients/registration-budget',
           'POST /api/v1/staff/logout'] : staff ? ['GET /api/v1/staff/session','POST /api/v1/staff/login',
           'GET /api/v1/staff/clients','GET /api/v1/staff/clients/registration-branches',
@@ -501,6 +510,14 @@ async function main() {
     assert.deepEqual(crossOrigin,[]);
     assert.deepEqual(unexpected,[]);
     console.log('Compiled borrower login: actual button, foreign account denial, linked cross-origin callback, HttpOnly persistent session, schedule and logout passed');
+    return;
+  }
+
+  if (staffLending) {
+    await lendingFrame.reviewPersistentLending({socket:pageSocket,navigation,evaluate,until,cookie,apiCalls,
+      staticCalls,unexpected,sleep,clickLabel,waitLabel,noLabels,supplied,credential,proof});
+    assert.deepEqual(crossOrigin,[]);
+    assert.deepEqual(unexpected,[]);
     return;
   }
 

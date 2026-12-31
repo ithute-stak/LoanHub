@@ -305,6 +305,9 @@ class Contracts(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as work:
             stage(Path(work))
+            fixture = Path(work) / "gateway/loanhub/staff_lending_fixture.py"
+            self.assertFalse(fixture.exists())  # test-only; never packaged
+            fixture.write_text(source("loanhub/staff_lending_fixture.py"), encoding="utf-8")
             subprocess.run([sys.executable, "-B", "-"], input=source("loanhub/staff_flow.py"),
                            text=True, cwd=Path(work) / "gateway", check=True)
 
