@@ -866,3 +866,16 @@ and the real persistent store issues a fresh session only after verified
 membership. The normal UI revalidates that session, restores the employee
 workspace and signs it out. Local actual-route fixture sanity also passed with the volatile store and blocked sockets. This does not prove an operational MFA service,
 and no real credentials or outbound provider access are used.
+
+The candidate `ddb86f7ea4b53ca18dcc1f6b5e27ec85aa6ad136` passed the
+[40-case real PostgreSQL job](https://github.com/ithute-stak/LoanHub/actions/runs/52949530505/job/163935429683)
+including both lifetime caps and the synthetic accepted/rejected staff login
+contract (ten warnings, no skips). The [Flutter job](https://github.com/ithute-stak/LoanHub/actions/runs/52949530505/job/163935430020)
+reported 211 passing widgets and one failed expiry widget test before
+compilation: the test tapped a Home action under the bottom navigation, so
+the private directory had never opened. The strict lifetime parser test passed.
+The correction follows the visible directory navigation already demonstrated
+in the ordinary compiled staff review, demands a hittable control and asserts
+the directory and fixture row rendered before simulating expiry. No assertion
+or security control was removed. The corrected candidate requires fresh
+analysis, widget tests, builds, actual Chromium, persistence and full CI.

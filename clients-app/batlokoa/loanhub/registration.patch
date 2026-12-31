@@ -586,12 +586,16 @@
  
  }
  
-@@ -87,4 +88,41 @@
+@@ -87,4 +88,54 @@
          findsOneWidget);
    });
  
 +  testWidgets('expired staff lease closes private directory and clears the shell',
 +      (tester) async {
++    tester.view.physicalSize = const Size(1280, 1000);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.resetPhysicalSize);
++    addTearDown(tester.view.resetDevicePixelRatio);
 +    final gateway = FakeStaffGateway(
 +      current: const StaffSession(role: 'LOAN_OFFICER',
 +        companyId: 'verified-company', branchIds: ['verified-branch'],
@@ -612,9 +616,18 @@
 +    ))));
 +    await tester.tap(find.text('Open staff portal'));
 +    await tester.pumpAndSettle();
-+    await tester.ensureVisible(find.byKey(const Key('staff-find-clients')));
-+    await tester.tap(find.byKey(const Key('staff-find-clients')));
++    // Use the same visible navigation as the compiled-browser review,
++    // rather than tapping the offscreen Home quick-action card.
++    expect(find.text('Employee workspace'), findsOneWidget);
++    await tester.ensureVisible(find.text('View clients'));
 +    await tester.pumpAndSettle();
++    expect(find.text('View clients').hitTestable(), findsOneWidget);
++    await tester.tap(find.text('View clients').hitTestable());
++    await tester.pumpAndSettle();
++    expect(find.text('Client directory').hitTestable(), findsOneWidget);
++    await tester.tap(find.text('Client directory').hitTestable());
++    await tester.pumpAndSettle();
++    expect(find.text('Authorized client directory'), findsOneWidget);
 +    expect(find.text('PRIVATE-FIXTURE-REFERENCE'), findsOneWidget);
 +    await tester.pump(const Duration(seconds: 10));
 +    await tester.pumpAndSettle();
