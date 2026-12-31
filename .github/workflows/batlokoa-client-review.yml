@@ -1,0 +1,237 @@
+name: Batlokoa integrated Flutter review
+# Only this draft's branch, not main or imported upstream workflows.
+on:
+  push:
+    branches: [feat/batlokoa-client-app]
+    paths:
+      - 'clients-app/batlokoa/**'
+      - '.github/workflows/batlokoa-client-review.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: batlokoa-client-review
+  cancel-in-progress: true
+
+jobs:
+  flutter-review:
+    if: github.ref == 'refs/heads/feat/batlokoa-client-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clients-app/batlokoa
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: false
+      - name: Verify toolchain and prepare disposable source and caches
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter --version --machine | python3 -c 'import json,sys; assert json.load(sys.stdin)["frameworkVersion"] == "3.50.4"'
+          flutter config --no-analytics
+          flutter precache --web --linux
+          work="$(mktemp -d --tmpdir="$RUNNER_TEMP" batlokoa-review.XXXXXXXX)"
+          python3 -B -m loanhub.stage "$work"
+          (cd "$work" && flutter pub get)
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+      - name: Analyze, widget-test and compile both portals without network access
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          # The isolated network namespace contains only its own loopback.
+          # It is used after SDK/package acquisition, not for deployment.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env PATH="$2" HOME="$3" PUB_CACHE="$4" CI=true FLUTTER_SUPPRESS_ANALYTICS=true sh "$5" "$6" --review-picker
+          ' _ "$(id -un)" "$PATH" "$HOME" "${PUB_CACHE:-$HOME/.pub-cache}" "$PWD/loanhub/compile_web.sh" "$REVIEW_WORK"
+      - name: Validate compiled portal assets and independent base paths
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          python3 -B -m loanhub.web_build "$REVIEW_WORK/build"
+          python3 -B loanhub/verify_import.py
+      - name: Prepare independent review-image dependencies
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          # Acquisition only; no image publication, credential or service call.
+          for image in nginx:stable-alpine python:3.12-slim caddy:2-alpine postgres:16-bookworm; do
+            docker pull "$image"
+            docker image inspect --format '{{json .RepoDigests}}' "$image"
+          done
+          mkdir "$REVIEW_WORK/wheel-cache"
+          python3 -m pip download --disable-pip-version-check --only-binary=:all: \
+            -r "$REVIEW_WORK/gateway/backend/requirements.txt" --dest "$REVIEW_WORK/wheel-cache"
+      - name: Package independent images and rehearse private routing rollback
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          sh loanhub/package_review.sh "$REVIEW_WORK" "$REVIEW_WORK/wheel-cache"
+          sh loanhub/routing_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Certify actual packaged gateway database TLS in a loopback-only container namespace
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          sh loanhub/container_tls_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Prepare local browser test dependencies
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          # Ephemeral runner toolchain acquisition only. Do not install a
+          # trust anchor in the runner's normal account or system trust store.
+          command -v google-chrome
+          if ! command -v certutil; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libnss3-tools
+          fi
+          google-chrome --version
+          node --version
+          # Prepare a second manifest-staged gateway and PostgreSQL test tools
+          # before entering isolation; the actual gateway never calls services.
+          mkdir "$REVIEW_WORK/persistent-browser"
+          python3 -B -m loanhub.persistence_stage "$REVIEW_WORK/persistent-browser"
+          python3 -m venv "$REVIEW_WORK/persistent-browser/venv"
+          "$REVIEW_WORK/persistent-browser/venv/bin/python" -m pip install --disable-pip-version-check \
+            -r backend/requirements-dev.txt "python-multipart>=0.0.20,<1"
+          pgbin="$(pg_config --bindir)"
+          for name in initdb pg_ctl createdb; do test -x "$pgbin/$name"; done
+      - name: Exercise compiled portals in isolated Chromium with trusted disposable TLS
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          browserhome="$REVIEW_WORK/browser-home"
+          mkdir -m 0700 "$browserhome"
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C.UTF-8 GITHUB_ACTIONS=true \
+              sh "$4" "$5" "$6" "$7"
+          ' _ "$(id -un)" "$PATH" "$browserhome" "$PWD/loanhub/browser_review.sh" \
+              "$REVIEW_WORK/build" "$(command -v google-chrome)" "$PWD/loanhub/browser_review.cjs"
+      - name: Exercise compiled portals against real persistent gateway over private TLS
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          work="$REVIEW_WORK/persistent-browser"
+          # Fresh loopback-only network namespace. Lower the unprivileged port
+          # threshold only in this namespace so the browser uses the exact
+          # canonical HTTPS origin, never a rewritten Origin or TLS bypass.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            test "$(ip -o link show | wc -l)" -eq 1
+            sysctl -qw net.ipv4.ip_unprivileged_port_start=443
+            exec runuser -u "$1" -- env -i PATH="$2" HOME="$3" LANG=C.UTF-8 GITHUB_ACTIONS=true \
+              sh "$4" "$3" "$3/venv/bin/python" "$5" "$6" "$7" "$8"
+          ' _ "$(id -un)" "$PATH" "$work" "$PWD/loanhub/run_persistence_review.sh" \
+              "$(pg_config --bindir)" "$REVIEW_WORK/build" "$(command -v google-chrome)" "$PWD/loanhub"
+      - name: Remove temporary review outputs
+        if: always()
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          if [[ "$REVIEW_WORK" == "$RUNNER_TEMP"/batlokoa-review.* ]]; then
+            rm -rf -- "$REVIEW_WORK"
+          fi
+
+  persistence-review:
+    if: github.ref == 'refs/heads/feat/batlokoa-client-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients-app/batlokoa
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Stage manifest-verified gateway fixtures and test dependencies
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d --tmpdir="$RUNNER_TEMP" batlokoa-persistence.XXXXXXXX)"
+          printf 'work=%s\n' "$work" >> "$GITHUB_OUTPUT"
+          python3 -B -m loanhub.persistence_stage "$work"
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --disable-pip-version-check -r backend/requirements-dev.txt "python-multipart>=0.0.20,<1" "PyYAML>=6,<7"
+          pgbin="$(pg_config --bindir)"
+          for name in initdb pg_ctl createdb; do test -x "$pgbin/$name"; done
+          printf 'pgbin=%s\n' "$pgbin" >> "$GITHUB_OUTPUT"
+      - name: Verify simulated CDAS, signed payroll and existing-link grant API contracts without network
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          set -euo pipefail
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m unittest loanhub.test_budget loanhub.test_payroll_review loanhub.test_staff_read_scope loanhub.test_persistence_preflight loanhub.test_contracts
+            runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.payroll_contract_review "$3"
+            cd "$2/gateway"
+            runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.linked_grant_contract_review "$3"
+            runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.registration_contract_review "$3"
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              "$2/venv/bin/python" -B -m loanhub.staff_flow
+          ' _ "$(id -un)" "$REVIEW_WORK" "$GITHUB_WORKSPACE/apps/backend"
+      - name: Certify persistent customer and staff sessions in a disposable PostgreSQL cluster
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+          REVIEW_PGBIN: ${{ steps.prepare.outputs.pgbin }}
+        run: |
+          set -euo pipefail
+          # No external database, production config, or HTTP service. PostgreSQL
+          # binds only a private Unix socket in a no-egress namespace.
+          sudo unshare --net -- bash -euc '
+            ip link set lo up
+            test -z "$(ip route show default)"
+            test -z "$(ip -6 route show default)"
+            exec runuser -u "$1" -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$2" LANG=C.UTF-8 \
+              sh "$3" "$2" "$2/venv/bin/python" "$4"
+          ' _ "$(id -un)" "$REVIEW_WORK" "$PWD/loanhub/run_persistence_review.sh" "$REVIEW_PGBIN"
+      - name: Remove disposable gateway and database
+        if: always()
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.prepare.outputs.work }}
+        run: |
+          if [[ "$REVIEW_WORK" == "$RUNNER_TEMP"/batlokoa-persistence.* ]]; then
+            rm -rf -- "$REVIEW_WORK"
+          fi

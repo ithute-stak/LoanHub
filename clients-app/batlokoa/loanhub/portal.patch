@@ -1,0 +1,1221 @@
+--- a/backend/app/lending_ui/app.js
++++ b/backend/app/lending_ui/app.js
+@@ -37,28 +37,78 @@
+ const value=(k,v)=>v==null?'—':amounts.has(k)?money(v):typeof v==='boolean'?(v?'Yes':'No'):Array.isArray(v)?v.join(', '):k==='status'?pretty(v):String(v);
+ function el(tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;e.className=cls;return e}
+ let access,view='dashboard',page=0,rows=[],generation=0,posting=false,query='',filter='',serverQuery='';
++class DiscardedView extends Error {}
+ function message(e){
++ if(e instanceof DiscardedView)return;
+  const node=modal.open?$('#alert'):$('#notice');node.classList.add('error');node.textContent=e.message||'Unable to contact LoanHub.';
+ }
+ function button(title,action,cls=''){
+  const b=el('button',title,cls);b.type='button';b.onclick=async()=>{
+- if(b.disabled||posting)return;b.disabled=true;
++ if(b.disabled||posting)return;
++ if(hostFrame&&!currentScope())return;
++ b.disabled=true;
+  try{await action()}catch(e){message(e)}finally{b.disabled=false}
+  };return b
+ }
+-function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;syncMenu();$('#scope').textContent='Sign in again through Staff home'}
+-let initialProof;
+-function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
+-setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
++let scopeEnded=false,dialogRevision=0,initialProof;
++function expire(){
++ if(hostFrame&&scopeEnded)return;
++ if(hostFrame)scopeEnded=true;
++ generation++;portfolioFilters=null;rows=[];
++ if(modal.open)modal.close();
++ panel.replaceChildren();
++ for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();
++ access=null;syncMenu();
++ if(hostFrame){
++   $('#notice').textContent='';$('#receipt').textContent='';$('h1').textContent='Staff workspace';
++   $('h2').textContent='';$('#alert').textContent='';
++ }
++ $('#scope').textContent='Sign in again through Staff home'
++}
++function readProof(){
++ if(!hostFrame)return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1];
++ try{
++   const entries=document.cookie.split(';').map(x=>x.trim()).filter(x=>x.startsWith('__Host-batlokoa_staff_csrf='));
++   if(entries.length!==1)return undefined;
++   const value=entries[0].slice('__Host-batlokoa_staff_csrf='.length);
++   return /^[A-Za-z0-9_-]+$/.test(value)?value:undefined
++ }catch(_){return undefined}
++}
++// An integrated document never rebinds to a replacement browser session.
++// This display check supplements (and never replaces) the server's auth.
++function currentScope(){
++ if(!hostFrame)return true;
++ if(scopeEnded)return false;
++ if(!initialProof||readProof()!==initialProof){expire();return false}
++ return true
++}
++function discardUnlessCurrent(requested,dialog){
++ if(hostFrame&&(!currentScope()||requested!==generation||
++    (dialog!==null&&(!modal.open||dialog!==dialogRevision))))throw new DiscardedView()
++}
++function observeScope(){
++ if(hostFrame){
++   if(!scopeEnded&&initialProof)currentScope()
++ }else if(access&&readProof()!==initialProof)expire()
++}
++setInterval(observeScope,2000);
++if(hostFrame){
++ window.addEventListener('focus',observeScope);
++ document.addEventListener('visibilitychange',observeScope);
++}
+ async function call(op,payload={},pdf=false,retry=true){
+- const requested=generation;
+- const proof=readProof();if(!initialProof)initialProof=proof;
++ const requested=generation,requestedDialog=modal.open?dialogRevision:null;
++ const proof=readProof();if(!initialProof&&!scopeEnded)initialProof=proof;
++ if(hostFrame)discardUnlessCurrent(requested,requestedDialog);
+  if(!proof||proof!==initialProof){expire();throw Error('Staff sign-in required.')}
+  const file=payload.file;
+  const route=op==='create-staff'?'../manage/members':file?'upload/'+payload.target+'/'+payload.choice:op;
+  const headers={'Content-Type':file?file.type:'application/json','X-CSRF-Token':decodeURIComponent(proof)};
+  if(file)headers['X-Account-Reference']=payload.confirm;
+- const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
++ let res;
++ try{res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)})}
++ catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++ discardUnlessCurrent(requested,requestedDialog);
+  if(requested===generation && op.endsWith('-overview')){
+    const ref=res.headers.get('X-Batlokoa-Request');
+    if(ref)$('#receipt').textContent='Gateway '+res.status+' · Ref '+ref;
+@@ -68,6 +118,7 @@
+    if(Number.isInteger(seconds)&&seconds>0&&seconds<=90){
+      $('#notice').textContent='LoanHub is busy. Retrying this view in '+seconds+' seconds…';
+      await new Promise(resolve=>setTimeout(resolve,seconds*1000));
++     discardUnlessCurrent(requested,requestedDialog);
+      if(requested!==generation)return null;
+      return call(op,payload,pdf,false);
+    }
+@@ -76,6 +127,7 @@
+  if(res.status===401)expire();
+  if(res.status===403){
+  const reason=await res.json().catch(()=>null);
++ discardUnlessCurrent(requested,requestedDialog);
+  if(reason?.code==='STAFF_IDENTITY_UNVERIFIED'){
+  expire();
+  $('#scope').textContent='Staff verification required';
+@@ -91,10 +143,15 @@
+  if(res.status===409&&op==='register')throw Error('Check the directory for an existing national ID or phone number before trying again.');
+  if(!res.ok)throw Error(({413:'File exceeds 5 MiB.',415:'Choose a PDF, PNG or JPEG.',401:'Session expired. Return to Staff home.',403:'Access denied for this role, branch or session.',404:'Record unavailable.',409:'LoanHub blocked this action. Refresh and check policy requirements.',422:'Check the amount, dates, reference and required fields.',429:'Please wait before trying again.',503:'Lending is unavailable for this deployment or session.'})[res.status]||'LoanHub did not confirm this request.');
+  if(pdf){
+-  const blob=await res.blob();if(!['application/pdf','image/jpeg','image/png'].includes(blob.type))throw Error('Document unavailable.');
++  let blob;
++  try{blob=await res.blob()}catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++  discardUnlessCurrent(requested,requestedDialog);if(!['application/pdf','image/jpeg','image/png'].includes(blob.type))throw Error('Document unavailable.');
+   const a=el('a');a.href=URL.createObjectURL(blob);a.download='Batlokoa-'+op+'.'+({'image/jpeg':'jpg','image/png':'png'}[blob.type]||'pdf');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);return
+  }
+- return res.json()
++ let data;
++ try{data=await res.json()}catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++ discardUnlessCurrent(requested,requestedDialog);
++ return data
+ }
+ function details(obj){
+  const list=el('dl');for(const [k,v] of Object.entries(obj)){
+@@ -114,11 +171,13 @@
+  }wrap.append(t);return wrap
+ }
+ function show(title,...children){
++ if(hostFrame&&!currentScope())return;
++ dialogRevision++;
+  $('h2').textContent=title;panel.replaceChildren(...children);$('#alert').textContent='';
+  if(!modal.open)modal.showModal();modal.scrollTop=0
+ }
+ $('#close').onclick=()=>{if(!posting)modal.close()};
+-modal.onclose=()=>{panel.replaceChildren();modal.querySelector("h2").textContent=''};
++modal.onclose=()=>{if(hostFrame&&modal.open)return;dialogRevision++;panel.replaceChildren();modal.querySelector("h2").textContent=''};
+ modal.oncancel=e=>{if(posting)e.preventDefault()};
+ function controls(...items){const d=el('div','','actions');d.append(...items.filter(Boolean));return d}
+ function draw(){
+@@ -289,6 +348,7 @@
+  ['acknowledged','I verified this customer in person and checked their registered phone and current KYC','checkbox']])))
+ }
+ async function openRow(r,fromClient=false){
++ if(hostFrame&&(!currentScope()||!access))return;
+  const view=fromClient?'loans':document.querySelector('nav .active').dataset.view;
+  const a=access, target=r.id, actions=controls(), children=[details(r),actions];
+  const add=(name,f)=>actions.append(button(name,f));
+@@ -296,6 +356,23 @@
+  const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
+  let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
+  if(view==='clients'&&r.status==='active')add('Documents',()=>documents(r));
++ if(hostFrame&&view==='clients'&&a.lender&&r.status==='active')add('KYC status',async()=>{
++   const requested=generation;
++   const current=()=>requested===generation&&a===access&&modal.open&&panel.contains(actions)&&readProof()===initialProof;
++   let review;
++   try{review=await call('kyc',{target})}
++   catch(error){if(current())throw error;return}
++   if(!current())return;
++   const checks=['identity_verified','address_verified','phone_verified'];
++   if(!review||typeof review.status!=='string'||!review.status.trim()||
++       checks.some(key=>typeof review[key]!=='boolean'))throw Error('KYC status unavailable.');
++   const {status,identity_verified,address_verified,phone_verified,reviewed_at,expires_at}=review;
++   const note=status==='verified'&&!verified(review)
++     ? 'Verification details are incomplete. Refer this record to compliance.'
++     : 'Read only. Contact an authorised manager for changes.';
++   show('KYC · '+r.full_name,details({account_reference:r.account_reference,status,
++     identity_verified,address_verified,phone_verified,reviewed_at,expires_at}),el('p',note));
++ });
+  if(!hostFrame&&view==='clients'&&r.status==='active')add('KYC review',async()=>{
+  const review=await call('kyc',{target});
+  const items=[details(r),details(review)];
+@@ -410,11 +487,13 @@
+ const reloadButton=$('#reload');
+ async function refreshView(){
+  if(posting||modal.open||reloadButton.disabled)return;
++ if(hostFrame&&scopeEnded)return;
++ if(hostFrame&&initialProof&&!currentScope())return;
+  if(!access){location.reload();return}
+  reloadButton.disabled=true;
+  try{await load()}catch(e){message(e)}finally{reloadButton.disabled=false}
+ }
+ reloadButton.onclick=refreshView;
+ if(hostFrame)hostFrame.addEventListener('batlokoa-refresh',refreshView);
+-window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
++window.addEventListener('pageshow',e=>{if(e.persisted&&(!hostFrame||currentScope()))location.reload()});
+ start().catch(message)
+--- a/backend/app/auth_routes.py
++++ b/backend/app/auth_routes.py
+@@ -106,13 +106,18 @@
+             response = HTMLResponse(
+                 '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
+                 '<title>Batlokoa | Sign-in help</title><main><h1>We could not verify your account</h1>'
+-                '<p>Use your verified phone number. For first-time access, enter the latest code '
+-                'from your branch within ten minutes. If the problem continues, contact your branch.</p>'
+-                '<a href="/">Return to Batlokoa</a></main></html>',
++                '<p>Use your verified phone number and existing linked account. '
++                'If you need to link an account or the problem continues, contact your branch.</p>'
++                '<a href="/borrower/">Return to borrower sign-in</a></main></html>',
+                 status_code=401, headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
+                                           "Content-Security-Policy":"default-src 'none'; frame-ancestors 'none'"})
++    except Exception:
++        # Persistent storage can be temporarily unavailable. Do not expose a
++        # traceback or pretend that the credentials were rejected.
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
++                            headers={"Cache-Control": "no-store"})
+     else:
+-        response = RedirectResponse(config.public_origin.rstrip("/") + "/",
++        response = RedirectResponse(config.public_origin.rstrip("/") + "/borrower/",
+                                     status_code=303,
+                                     headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+         max_age = max(0, int((grant.expires_at - datetime.now(timezone.utc)).total_seconds()))
+@@ -134,8 +139,13 @@
+     if config is None:
+         return unavailable()
+     token = request.cookies.get(SESSION_COOKIE, "")
+-    active = await config.sessions.resolve(token)
+-    return JSONResponse({"authenticated": active is not None},
++    try:
++        active = await config.sessions.resolve(token)
++    except Exception:
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
++                            headers={"Cache-Control": "no-store"})
++    return JSONResponse({"authenticated": active is not None and
++                         active.context.tenant_id == str(config.login.tenant_id)},
+                         headers={"Cache-Control": "no-store"})
+ 
+ 
+@@ -152,12 +162,17 @@
+     if not csrf or request.cookies.get('__Host-batlokoa_csrf') != csrf:
+         return JSONResponse({'code': 'CSRF_REJECTED'}, status_code=403,
+                             headers={'Cache-Control': 'no-store'})
+-    active = await config.sessions.resolve(
+-        token, csrf_token=csrf, require_csrf=True)
+-    if active is None:
+-        return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401,
++    try:
++        active = await config.sessions.resolve(
++            token, csrf_token=csrf, require_csrf=True)
++        if active is None or active.context.tenant_id != str(config.login.tenant_id):
++            return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401,
++                                headers={"Cache-Control": "no-store"})
++        await config.sessions.revoke(token)
++    except Exception:
++        # Never clear a still-active cookie or return success on a storage outage.
++        return JSONResponse({"code": "AUTH_UNAVAILABLE"}, status_code=503,
+                             headers={"Cache-Control": "no-store"})
+-    await config.sessions.revoke(token)
+     response = JSONResponse({"logged_out": True},
+                             headers={"Cache-Control": "no-store"})
+     response.delete_cookie(SESSION_COOKIE, secure=True, httponly=True,
+--- a/backend/app/sessions.py
++++ b/backend/app/sessions.py
+@@ -17,7 +17,10 @@
+ from datetime import datetime, timedelta, timezone
+ from uuid import UUID, uuid4
+
+-import asyncpg
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    import asyncpg
+
+ from .auth_verification import CentralAccessClaims
+ from .identity import CustomerContext
+--- a/backend/app/borrower_portal.py
++++ b/backend/app/borrower_portal.py
+@@ -1,8 +1,8 @@
+ """Batlokoa web loans. The session store and borrower grant broker own identity."""
+-from dataclasses import dataclass
++from dataclasses import dataclass, field
+ import base64
+ from datetime import date, datetime, timezone
+-from typing import Annotated, Literal
++from typing import Annotated, Callable, Literal
+ from urllib.parse import urlsplit
+ from uuid import UUID
+ 
+@@ -14,19 +14,37 @@
+ 
+ from .auth_routes import SESSION_COOKIE, AuthRouteConfig
+ from .borrower_credential_gate import GuardedBorrowerTokenSource
++from .sessions import ActiveSession
+ 
+ router = APIRouter(prefix="/api/v1/me/portal", include_in_schema=False)
+ Money = Annotated[StrictInt, Field(ge=0, le=999999999999999)]
++
++
++@dataclass(frozen=True)
++class SessionCredential:
++    """Opaque server-side borrower token and its authenticated grant deadline."""
++    token: str = field(repr=False)
++    expires_at: datetime
++
++    def current(self):
++        return (isinstance(self.token, str) and bool(self.token)
++                and isinstance(self.expires_at, datetime)
++                and self.expires_at.tzinfo is not None
++                and self.expires_at > datetime.now(timezone.utc))
+ 
+ 
+ @dataclass(frozen=True)
+ class Portal:
+     company: UUID
+     origin: str
+-    tokens: GuardedBorrowerTokenSource
++    tokens: GuardedBorrowerTokenSource | None
+     applications: bool = False
+     transport: httpx.AsyncBaseTransport | None = None
+     signing: bool = False
++    document_review: bool = True
++    session_credential: Callable[[ActiveSession], SessionCredential | None] | None = None
++    session_tokens: Callable[[ActiveSession, str], str | None] | None = None
++    recheck_remote_grant: bool = False
+ 
+     def __post_init__(self):
+         parts = urlsplit(self.origin)
+@@ -146,7 +164,8 @@
+     agreement = action in ("review", "sign")
+     if (not isinstance(config, Portal) or not isinstance(auth, AuthRouteConfig)
+             or (action == "applications" and config.applications is not True)
+-            or (action == "sign" and config.signing is not True)):
++            or (action == "sign" and config.signing is not True)
++            or (action == "review" and config.document_review is not True)):
+         return reply(503, {"code": "DISABLED"})
+     origin = auth.public_origin.rstrip("/")
+     csrf = request.cookies.get("__Host-batlokoa_csrf", "")
+@@ -189,9 +208,34 @@
+             body = proposal.model_dump(mode="json")
+             body.update(company_id=str(config.company), borrower_id=str(borrower))
+         source = getattr(auth.login, "provisioner", None)
+-        token = (await source.resolve(session) if source else
+-                 await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
++        credential = None
++        if config.session_credential is not None:
++            # The integrated app accepts only a credential bound to the exact
++            # authenticated central session. Never fall back to activation or a
++            # tenant/borrower-only token source, even when no grant is found.
++            if source is not None or config.session_tokens is None:
++                return reply(503, {"code": "DISABLED"})
++            credential = await run_in_threadpool(config.session_credential, session)
++            if not isinstance(credential, SessionCredential) or not credential.current():
++                return reply(403, {"code": "FORBIDDEN"})
++            token = await run_in_threadpool(config.session_tokens, session, credential.token)
++            if token != credential.token:
++                return reply(403, {"code": "FORBIDDEN"})
++        else:
++            token = (await source.resolve(session) if source else
++                     await run_in_threadpool(config.tokens, str(config.company), str(borrower)))
+         if not token:
++            return reply(403, {"code": "FORBIDDEN"})
++        # The remote credential check can outlast the borrower session.
++        # Stop before sending a portfolio request for a revoked login.
++        current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                              csrf_token=csrf, require_csrf=write)
++        if current is None or current.context != context or current.central_sid != session.central_sid:
++            return reply(401, {"code": "SIGN_IN"})
++        session = current
++        if (credential is not None and
++                (await run_in_threadpool(config.session_credential, session) != credential
++                 or not credential.current())):
+             return reply(403, {"code": "FORBIDDEN"})
+         url = config.origin + "/api/v1/borrower-portal" + suffix
+         async with httpx.AsyncClient(transport=config.transport, trust_env=False, timeout=10,
+@@ -205,6 +249,33 @@
+         data = model.model_validate_json(result.content)
+         if data.company_id != config.company or data.borrower_id != borrower:
+             raise ValueError
++        # A logout, expired session or changed account during an upstream read
++        # must not release the returning private data to the old session.
++        current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                              csrf_token=csrf, require_csrf=write)
++        if current is None or current.context != context or current.central_sid != session.central_sid:
++            return reply(401, {"code": "SIGN_IN"})
++        session = current
++        # A grant can be revoked separately from the local sign-in cookie.
++        # Do not deliver a returning response after its credential is revoked.
++        if (credential is not None and
++                (await run_in_threadpool(config.session_credential, session) != credential
++                 or not credential.current())):
++            return reply(403, {"code": "FORBIDDEN"})
++        if config.recheck_remote_grant:
++            # Opaque grants may be revoked by a separate LoanHub login while
++            # this portfolio read is in flight. Recheck their live context.
++            if (credential is None or await run_in_threadpool(
++                    config.session_tokens, session, credential.token) != credential.token):
++                return reply(403, {"code": "FORBIDDEN"})
++            current = await auth.sessions.resolve(request.cookies.get(SESSION_COOKIE, ""),
++                                                  csrf_token=csrf, require_csrf=write)
++            if current is None or current.context != context or current.central_sid != session.central_sid:
++                return reply(401, {"code": "SIGN_IN"})
++            session = current
++            if (await run_in_threadpool(config.session_credential, session) != credential
++                    or not credential.current()):
++                return reply(403, {"code": "FORBIDDEN"})
+         public = data.model_dump(mode="json", exclude={"company_id", "borrower_id"})
+         if agreement:
+             if data.agreement.id != item.id:
+@@ -214,14 +285,28 @@
+             if config.signing is not True:
+                 public["agreement"]["can_sign"] = False
+         if not write:
++            public["agreement_documents_available"] = config.document_review is True
+             if config.signing is not True:
+                 for row in public["agreements"]:
+                     row["can_sign"] = False
+             if config.applications is not True:
+                 public["product"] = None
+             expiry = getattr(session, "expires_at", None)
+-            public["expires_in"] = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
+-                                    if expiry is not None else 60)
++            if credential is not None:
++                # A short-lived grant must also bound how long the browser
++                # can render private data, even if the local login lasts longer.
++                if expiry is None or not credential.current():
++                    return reply(403, {"code": "FORBIDDEN"})
++                expiry = min(expiry, credential.expires_at)
++            lifetime = (max(0, int((expiry - datetime.now(timezone.utc)).total_seconds()))
++                        if expiry is not None else 60)
++            if credential is not None:
++                # The opaque LoanHub grant can last up to 15 minutes, but
++                # the private Flutter view only accepts a five-minute lease.
++                lifetime = min(lifetime, 300)
++                if lifetime < 1:
++                    return reply(403, {"code": "FORBIDDEN"})
++            public["expires_in"] = lifetime
+             public["csrf"] = csrf
+         return reply(200, public)
+     except Exception:
+@@ -229,7 +314,8 @@
+ 
+ 
+ def configure_portal(app, *, auth: AuthRouteConfig, origin: str, company: UUID,
+-                     public_key, token_for, applications: bool = False, signing: bool = False):
++                     public_key, token_for=None, applications: bool = False, signing: bool = False,
++                     document_review: bool = True, session_token_for=None, linked_grants=None):
+     """Install at startup with an existing OIDC session store and borrower token vault."""
+     from .loanhub_grant_broker import LoanHubBorrowerGrantBroker
+     from .loanhub_identity_verifier import LoanHubIdentityVerifier
+@@ -249,6 +335,33 @@
+ 
+     verifier = LoanHubIdentityVerifier(base_url=origin, public_key=public_key,
+                                       resolve_remote_borrower_context=account_context)
+-    broker = LoanHubBorrowerGrantBroker(token_for=token_for, verify_token_for=verifier)
+-    app.state.borrower_portal = Portal(company, origin, GuardedBorrowerTokenSource(broker), applications, signing=signing)
++    if linked_grants is not None:
++        from loanhub.linked_grant import ExistingLinkedGrantService, API
++        if (origin != API or type(linked_grants) is not ExistingLinkedGrantService
++                or auth.login.linked_grants is not linked_grants
++                or linked_grants.company != company or linked_grants.vault is not session_token_for
++                or token_for is not None or applications or signing or document_review):
++            raise ValueError("Opaque grants require existing-link-only read-only mode")
++    if callable(token_for) == callable(session_token_for):
++        raise ValueError("Exactly one trusted credential source is required")
++    tokens = None
++    session_tokens = None
++    if linked_grants is not None:
++        session_tokens = linked_grants.verify
++    elif session_token_for is not None:
++        def verify_session(session, credential):
++            context = session.context
++            if UUID(context.tenant_id) != company or not context.auth_subject:
++                return None
++            broker = LoanHubBorrowerGrantBroker(
++                token_for=lambda t, b: credential if (t,b) == (context.tenant_id,context.customer_id) else None,
++                verify_token_for=verifier)
++            return GuardedBorrowerTokenSource(broker)(context.tenant_id, context.customer_id)
++        session_tokens = verify_session
++    else:
++        broker = LoanHubBorrowerGrantBroker(token_for=token_for, verify_token_for=verifier)
++        tokens = GuardedBorrowerTokenSource(broker)
++    app.state.borrower_portal = Portal(company, origin, tokens, applications,
++        signing=signing, document_review=document_review, session_credential=session_token_for,
++        session_tokens=session_tokens, recheck_remote_grant=linked_grants is not None)
+     app.state.auth_route_config = auth
+--- a/backend/app/staff_clients_routes.py
++++ b/backend/app/staff_clients_routes.py
+@@ -15,9 +15,11 @@
+     LoanHubStaffClientDirectory,
+     StaffDirectoryUnavailable,
+ )
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
+ from .staff_authorization import StaffAccessDenied
+ from .staff_login_routes import COOKIE, NO_STORE, _config
++from .staff_registration_read_origin import safe_staff_read_origin
+ 
+ router = APIRouter()
+ 
+@@ -46,13 +48,18 @@
+     ):
+         return _error("STAFF_CLIENT_DIRECTORY_DISABLED", 503)
+ 
++    if not safe_staff_read_origin(request, cfg.public_origin):
++        return _error("FORBIDDEN_ORIGIN", 403)
+     cookie = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(cookie)
++    try:
++        record = cfg.store.resolve(cookie)
++    except StaffVerificationTemporary:
++        return _error("STAFF_VERIFICATION_TEMPORARY", 503)
+     if record is None:
+         return _error("UNAUTHENTICATED", 401)
+ 
+     try:
+-        verified = cfg.verifier.verify(record.access_token)
++        verified = verified_lending_staff(cfg, record)
+         results = directory.search(
+             verified_staff=verified,
+             staff_access_token=record.access_token,
+@@ -60,6 +67,12 @@
+             branch_id=branch_id,
+             limit=limit,
+         )
++        try:
++            if not staff_session_current(cfg, cookie, record):
++                return _error("UNAUTHENTICATED", 401)
++        except StaffVerificationTemporary:
++            # A store outage is not a reason to revoke a valid session.
++            return _error("STAFF_VERIFICATION_TEMPORARY", 503)
+         return JSONResponse(
+             {"clients": [
+                 {
+@@ -74,10 +87,12 @@
+             ]},
+             headers=NO_STORE,
+         )
++    except StaffVerificationTemporary:
++        return _error("STAFF_VERIFICATION_TEMPORARY", 503)
++    except (StaffAccessDenied, StaffIdentityUnverified):
++        return _error("FORBIDDEN_STAFF_SCOPE", 403)
+     except StaffVerificationUnavailable:
+         cfg.store.revoke(cookie)
+         return _error("UNAUTHENTICATED", 401)
+-    except StaffAccessDenied:
+-        return _error("FORBIDDEN_STAFF_SCOPE", 403)
+     except (StaffDirectoryUnavailable, ValueError, TypeError, KeyError):
+         return _error("CLIENT_DIRECTORY_UNAVAILABLE", 503)
+--- a/backend/app/company_lending.py
++++ b/backend/app/company_lending.py
+@@ -19,6 +19,7 @@
+ 
+ from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationThrottled, StaffVerificationUnavailable
+ from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config
++from loanhub.gateway import staff_session_current
+ 
+ router = APIRouter(prefix="/api/v1/staff/lending", include_in_schema=False)
+ UI = Path(__file__).with_name("lending_ui")
+@@ -175,6 +176,11 @@
+                         "X-Company-ID":self.company, "X-Active-Role":self.role.lower()}
+ 
+     def call(self, path, method="GET", body=None, params=None, pdf=False, upload=None, attachment=False):
++        # The independent release admits read mode only. Even if a future
++        # command forgets its own mode guard, no non-read provider method
++        # can leave this desk in read mode. Advisory budget/identity handlers
++        # have separate explicit contracts and are not routed through Desk.
++        require(self.mode != "read" or method == "GET", 403)
+         response = self.client.request(method, self.root + path, headers=self.headers,
+                                        **({"data":body, "files":upload} if upload else {"json":body}),
+                                        params=params, follow_redirects=False, timeout=25)
+@@ -215,6 +221,25 @@
+         item = compact(row, "loans")
+         item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
+             for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
++        if self.mode == "read":
++            # Validate the current read projection, not the lending policy. Never
++            # display duplicate instalments or silently round provider money.
++            seen = set()
++            for entry in item["schedule"]:
++                uid = canonical(entry["id"])
++                require(uid not in seen, 502)
++                seen.add(uid)
++            for values, fields in [(item, ("principal_amount", "total_repayable",
++                    "amount_paid", "balance", "installment_amount")), *(
++                    (entry, ("total_due", "paid_amount")) for entry in item["schedule"])]:
++                for key in fields:
++                    try:
++                        amount = Decimal(str(values[key]))
++                        require(amount.is_finite() and abs(amount) < 10**13 and
++                                amount == amount.quantize(Decimal(".01")), 502)
++                    except (ArithmeticError, TypeError, ValueError, KeyError):
++                        raise Denied(502)
++                    values[key] = format(amount, ".2f")
+         return item
+ 
+     def administration(self, op, q, write):
+@@ -589,12 +614,33 @@
+             else:
+                 result = self.call(path)
+             self.scope(result, "clients", q.target)
++            if self.mode == "read":
++                # A review is tied to the exact account and branch just resolved,
++                # including for company-wide staff. Do not display stale or
++                # contradictory upstream KYC flags as a verified snapshot.
++                require(canonical(result["branch_id"]) == canonical(client["branch_id"]), 409)
++                require(isinstance(result.get("status"), str)
++                        and 0 < len(result["status"]) <= 50, 502)
++                require(all(type(result.get(key)) is bool for key in
++                            ("eligible", "identity_verified", "address_verified", "phone_verified")), 502)
++                require(not result["eligible"] or result["status"] in
++                        {"not_started", "documents_pending", "under_review"}, 502)
++                require(isinstance(result.get("revision"), str)
++                        and 0 < len(result["revision"]) <= 256, 502)
++                for key in ("reviewed_at", "expires_at"):
++                    value = result.get(key)
++                    if value is not None:
++                        require(isinstance(value, str) and len(value) <= 64, 502)
++                        datetime.fromisoformat(value)
+             return pick(result, "status eligible identity_verified address_verified phone_verified reviewed_at expires_at revision")
+         if op=="client-loans":
+             client=self.one("clients",q.target)
+             borrower=canonical(client["borrower_id"])
+             loans=self.call("loans/",params={"borrower_id":borrower,"limit":500})
+-            require(len(loans)<500 and all(canonical(row["borrower_id"])==borrower for row in loans),502)
++            require(isinstance(loans, list) and len(loans)<500 and
++                    all(canonical(row["borrower_id"])==borrower for row in loans),502)
++            if self.mode == "read":
++                require(len({canonical(row["id"]) for row in loans}) == len(loans),502)
+             return {"rows":[self.facility(row) for row in loans]}
+         if op in LIST:
+             return self.listing(op, q)
+@@ -742,7 +788,7 @@
+             return {"rows":[compact(x,"settlements") for x in rows]}
+         require(op in ("preview","repay","quote","settle","disburse"),404)
+         require(self.role in CASHIERS, 403)
+-        if op=="repay":
++        if op in ("preview","repay"):
+             require(cash,403)
+         if op in ("preview","repay"):
+             require(q.amount)
+@@ -876,6 +922,10 @@
+                     verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
+         with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
+             result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
++        # The independent gateway permits only read mode. Do not release
++        # a pending portfolio, KYC or attachment response after its login ends.
++        if mode == "read":
++            require(staff_session_current(cfg, cookie, record), 401)
+         if op == "access" or op in OVERVIEWS:
+             permissions = result if op == "access" else result["access"]
+             permissions["create_staff"] = (employee.role == "COMPANY_OWNER" and permissions["write"] and
+--- a/backend/app/staff_national_id_check_routes.py
++++ b/backend/app/staff_national_id_check_routes.py
+@@ -17,7 +17,8 @@
+ from .loanhub_registration_review import (
+     LoanHubRegistrationReview, RegistrationIdentityReviewUnavailable,
+ )
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
+ from .staff_authorization import StaffAccessDenied
+ from .staff_login_routes import COOKIE, CSRF_COOKIE, NO_STORE, _config, _same_origin
+ 
+@@ -47,7 +48,10 @@
+     if not _same_origin(request, cfg.public_origin):
+         return deny("FORBIDDEN_ORIGIN", 403)
+     cookie = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(cookie)
++    try:
++        record = cfg.store.resolve(cookie)
++    except StaffVerificationTemporary:
++        return deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     if record is None:
+         return deny("UNAUTHENTICATED", 401)
+     csrf = request.headers.get("x-csrf-token", "")
+@@ -56,7 +60,11 @@
+         request.cookies.get(CSRF_COOKIE) != csrf):
+         return deny("CSRF_REJECTED", 403)
+     try:
+-        identity = cfg.verifier.verify(record.access_token)
++        identity = verified_lending_staff(cfg, record)
++    except StaffVerificationTemporary:
++        return deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++    except (StaffIdentityUnverified, StaffAccessDenied):
++        return deny("FORBIDDEN_STAFF_SCOPE", 403)
+     except StaffVerificationUnavailable:
+         cfg.store.revoke(cookie)
+         return deny("UNAUTHENTICATED", 401)
+@@ -91,6 +99,12 @@
+     except (RegistrationIdentityReviewUnavailable, ValueError, TypeError):
+         return deny("IDENTITY_CHECK_UNAVAILABLE", 503)
+ 
++    try:
++        if not staff_session_current(cfg, cookie, record):
++            return deny("UNAUTHENTICATED", 401)
++    except StaffVerificationTemporary:
++        return deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++
+     possible_match = (
+         result.identity_match_found or result.legacy_capture_found
+         or result.decision != "new_identity_candidate"
+--- a/backend/app/staff_registration_preflight_routes.py
++++ b/backend/app/staff_registration_preflight_routes.py
+@@ -14,7 +14,8 @@
+ from fastapi.responses import JSONResponse
+ from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
+ 
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
+ from .loanhub_registration_review import (
+     LoanHubRegistrationReview, RegistrationIdentityReviewUnavailable,
+ )
+@@ -61,7 +62,10 @@
+     if not _same_origin(request, cfg.public_origin):
+         return _deny("FORBIDDEN_ORIGIN", 403)
+     cookie = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(cookie)
++    try:
++        record = cfg.store.resolve(cookie)
++    except StaffVerificationTemporary:
++        return _deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     if record is None:
+         return _deny("UNAUTHENTICATED", 401)
+     csrf = request.headers.get("x-csrf-token", "")
+@@ -73,7 +77,11 @@
+         return _deny("CSRF_REJECTED", 403)
+     # Verify the staff token before parsing potentially sensitive client data.
+     try:
+-        identity = cfg.verifier.verify(record.access_token)
++        identity = verified_lending_staff(cfg, record)
++    except StaffVerificationTemporary:
++        return _deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++    except (StaffIdentityUnverified, StaffAccessDenied):
++        return _deny("FORBIDDEN_STAFF_SCOPE", 403)
+     except StaffVerificationUnavailable:
+         cfg.store.revoke(cookie)
+         return _deny("UNAUTHENTICATED", 401)
+@@ -153,6 +161,12 @@
+                 "requires_human_review": True,
+                 "can_commit": False,
+             }
++    try:
++        if not staff_session_current(cfg, cookie, record):
++            return _deny("UNAUTHENTICATED", 401)
++    except StaffVerificationTemporary:
++        return _deny("STAFF_VERIFICATION_UNAVAILABLE", 503)
++
+     return JSONResponse({
+         "validated": True,
+         "identity_review_required": True,
+--- a/backend/app/staff_registration_branches_routes.py
++++ b/backend/app/staff_registration_branches_routes.py
+@@ -6,9 +6,12 @@
+ from fastapi import APIRouter, Request
+ from fastapi.responses import JSONResponse
+ 
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
++from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
+ from .staff_login_routes import COOKIE, NO_STORE, _config
+-from .staff_registration_employer_routes import _ALLOWED_ROLES, _fail
++from .staff_registration_employer_routes import _fail
+ from .staff_registration_read_origin import safe_staff_read_origin
+ 
+ router = APIRouter()
+@@ -47,18 +50,24 @@
+     if not safe_staff_read_origin(request, cfg.public_origin):
+         return _fail("FORBIDDEN_ORIGIN", 403)
+     cookie = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(cookie)
++    try:
++        record = cfg.store.resolve(cookie)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     if record is None:
+         return _fail("UNAUTHENTICATED", 401)
+     try:
+-        staff = cfg.verifier.verify(record.access_token)
++        staff = verified_lending_staff(cfg, record)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
++    except (StaffIdentityUnverified, StaffAccessDenied):
++        return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     except StaffVerificationUnavailable:
+         cfg.store.revoke(cookie)
+         return _fail("UNAUTHENTICATED", 401)
+-    if (not staff.active or staff.role not in _ALLOWED_ROLES or
+-            (not staff.company_wide_scope and not staff.branch_ids) or
+-            (staff.company_wide_scope and staff.role not in
+-             {"COMPANY_OWNER", "COMPANY_ADMIN"})):
++    try:
++        require_staff_read_scope(staff, expected_company_id=cfg.verifier._company_id)
++    except StaffAccessDenied:
+         return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     try:
+         with httpx.Client(trust_env=False, follow_redirects=False, timeout=6) as client:
+@@ -77,6 +86,10 @@
+                     "content-type", "").lower()):
+             return _fail("DIRECTORY_UNAVAILABLE", 503)
+         branches = _verified_branches(response.json(), staff)
++        if not staff_session_current(cfg, cookie, record):
++            return _fail("UNAUTHENTICATED", 401)
+         return JSONResponse({"branches": branches}, headers=NO_STORE)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError):
+         return _fail("DIRECTORY_UNAVAILABLE", 503)
+--- a/backend/app/staff_registration_employer_routes.py
++++ b/backend/app/staff_registration_employer_routes.py
+@@ -9,17 +9,15 @@
+ from fastapi import APIRouter, Request
+ from fastapi.responses import JSONResponse
+ 
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
++from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
+ from .staff_login_routes import COOKIE, NO_STORE, _config
+ 
+ from .staff_registration_read_origin import safe_staff_read_origin
+ 
+ router = APIRouter()
+-_ALLOWED_ROLES = frozenset({
+-    "COMPANY_OWNER", "COMPANY_ADMIN", "BRANCH_MANAGER",
+-    "LOAN_OFFICER", "CREDIT_ANALYST",
+-})
+-
+ 
+ def _fail(code: str, status: int) -> JSONResponse:
+     return JSONResponse({"code": code}, status_code=status, headers=NO_STORE)
+@@ -53,18 +51,24 @@
+     if not safe_staff_read_origin(request, cfg.public_origin):
+         return _fail("FORBIDDEN_ORIGIN", 403)
+     cookie = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(cookie)
++    try:
++        record = cfg.store.resolve(cookie)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     if record is None:
+         return _fail("UNAUTHENTICATED", 401)
+     try:
+-        staff = cfg.verifier.verify(record.access_token)
++        staff = verified_lending_staff(cfg, record)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
++    except (StaffIdentityUnverified, StaffAccessDenied):
++        return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     except StaffVerificationUnavailable:
+         cfg.store.revoke(cookie)
+         return _fail("UNAUTHENTICATED", 401)
+-    if (not staff.active or staff.role not in _ALLOWED_ROLES or
+-            (not staff.company_wide_scope and not staff.branch_ids) or
+-            (staff.company_wide_scope and staff.role not in
+-             {"COMPANY_OWNER", "COMPANY_ADMIN"})):
++    try:
++        require_staff_read_scope(staff, expected_company_id=cfg.verifier._company_id)
++    except StaffAccessDenied:
+         return _fail("FORBIDDEN_STAFF_SCOPE", 403)
+     try:
+         with httpx.Client(trust_env=False, follow_redirects=False, timeout=6) as client:
+@@ -83,6 +87,10 @@
+                     "content-type", "").lower()):
+             return _fail("DIRECTORY_UNAVAILABLE", 503)
+         employers = _validated_employers(response.json())
++        if not staff_session_current(cfg, cookie, record):
++            return _fail("UNAUTHENTICATED", 401)
+         return JSONResponse({"employers": employers}, headers=NO_STORE)
++    except StaffVerificationTemporary:
++        return _fail("STAFF_VERIFICATION_UNAVAILABLE", 503)
+     except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError):
+         return _fail("DIRECTORY_UNAVAILABLE", 503)
+--- a/backend/app/staff_registration_readiness_routes.py
++++ b/backend/app/staff_registration_readiness_routes.py
+@@ -10,10 +10,13 @@
+ from fastapi import APIRouter, Request
+ from fastapi.responses import JSONResponse
+ 
+-from .loanhub_staff_verifier import StaffVerificationUnavailable
+-from .staff_authorization import StaffAccessDenied, StaffPermission, require_staff_permission
++from .loanhub_staff_verifier import StaffIdentityUnverified, StaffVerificationTemporary, StaffVerificationUnavailable
++from loanhub.gateway import staff_session_current, verified_lending_staff
++from .staff_authorization import StaffAccessDenied
++from loanhub.staff_read_scope import require_staff_read_scope
+ from .staff_registration_command_routes import production_registration_approved
+-from .staff_login_routes import COOKIE, NO_STORE, _config, _same_origin
++from .staff_login_routes import COOKIE, NO_STORE, _config
++from .staff_registration_read_origin import safe_staff_read_origin
+ 
+ router = APIRouter()
+ 
+@@ -24,27 +27,28 @@
+     config = _config(request)
+     if config is None:
+         return JSONResponse({"code": "REGISTRATION_UNAVAILABLE"}, status_code=503, headers=NO_STORE)
+-    if not _same_origin(request, config.public_origin):
++    if not safe_staff_read_origin(request, config.public_origin):
+         return JSONResponse({"code": "FORBIDDEN_ORIGIN"}, status_code=403, headers=NO_STORE)
+     session_id = request.cookies.get(COOKIE, "")
+-    record = config.store.resolve(session_id)
++    try:
++        record = config.store.resolve(session_id)
++    except StaffVerificationTemporary:
++        return JSONResponse({"code": "STAFF_VERIFICATION_UNAVAILABLE"}, status_code=503, headers=NO_STORE)
+     if record is None:
+         return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401, headers=NO_STORE)
+     try:
+-        staff = config.verifier.verify(record.access_token)
++        staff = verified_lending_staff(config, record)
++    except StaffVerificationTemporary:
++        return JSONResponse({"code": "STAFF_VERIFICATION_UNAVAILABLE"}, status_code=503, headers=NO_STORE)
++    except (StaffIdentityUnverified, StaffAccessDenied):
++        return JSONResponse({"code": "FORBIDDEN_STAFF_SCOPE"}, status_code=403, headers=NO_STORE)
+     except StaffVerificationUnavailable:
+         config.store.revoke(session_id)
+         return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401, headers=NO_STORE)
+ 
+-    # Readiness is not branch-specific, but a staff member must be allowed
+-    # to register in at least one assigned branch (or have valid company-wide
+-    # scope). The command separately verifies the actual selected branch.
++    # Advisory availability is not write authorization and is not branch-specific.
+     try:
+-        require_staff_permission(
+-            staff, expected_company_id=staff.company_id,
+-            branch_id=next(iter(staff.branch_ids), staff.company_id),
+-            permission=StaffPermission.REGISTER_CLIENT,
+-        )
++        require_staff_read_scope(staff, expected_company_id=config.verifier._company_id)
+     except StaffAccessDenied:
+         return JSONResponse({"code": "FORBIDDEN_STAFF_SCOPE"}, status_code=403, headers=NO_STORE)
+ 
+@@ -90,6 +94,8 @@
+             raise ValueError("Inconsistent approval status")
+         if available and production_registration_approved() is not True:
+             raise ValueError("Local release is not approved")
++        if not staff_session_current(config, session_id, record):
++            return JSONResponse({"code": "UNAUTHENTICATED"}, status_code=401, headers=NO_STORE)
+         return JSONResponse(
+             {
+                 "registration_available": available,
+@@ -102,6 +108,8 @@
+             },
+             headers=NO_STORE,
+         )
++    except StaffVerificationTemporary:
++        return JSONResponse({"code": "STAFF_VERIFICATION_UNAVAILABLE"}, status_code=503, headers=NO_STORE)
+     except (httpx.HTTPError, ValueError, TypeError, KeyError, UnicodeError):
+         return JSONResponse(
+             {"code": "REGISTRATION_READINESS_UNAVAILABLE"},
+--- a/backend/app/staff_login_routes.py
++++ b/backend/app/staff_login_routes.py
+@@ -281,15 +281,34 @@
+     if cfg is None:
+         return _response("STAFF_LOGIN_DISABLED", 503)
+     session = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(session)
+-    if record is None:
+-        return _response("UNAUTHENTICATED", 401)
+-    try:
+-        identity = cfg.verifier.verify(record.access_token)
++    try:
++        record = cfg.store.resolve(session)
++        if record is None:
++            return _response("UNAUTHENTICATED", 401)
++        try:
++            identity = cfg.verifier.verify(record.access_token)
++        except StaffVerificationTemporary:
++            raise
++        except StaffVerificationUnavailable:
++            cfg.store.revoke(session)
++            return _response("UNAUTHENTICATED", 401)
++        # Verification may take longer than the login's remaining lifetime.
++        from loanhub.gateway import staff_session_current
++        if not staff_session_current(cfg, session, record):
++            return _response("UNAUTHENTICATED", 401)
++        # A positive, bounded lifetime prevents a previously authorized staff
++        # view from persisting after its server session or signed grant expires.
++        # Decode expiry only after verification of the exact stored token.
++        now = datetime.now(timezone.utc)
++        token_expiry = jwt.decode(record.access_token,
++                                  options={"verify_signature": False})["exp"]
++        remaining = min(600, int((record.expires_at - now).total_seconds()),
++                        int(token_expiry - now.timestamp()))
++        if remaining <= 0:
++            return _response("UNAUTHENTICATED", 401)
+     except StaffVerificationTemporary:
+         return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+-    except StaffVerificationUnavailable:
+-        cfg.store.revoke(session)
++    except (jwt.PyJWTError, ValueError, TypeError, KeyError, OverflowError):
+         return _response("UNAUTHENTICATED", 401)
+     return JSONResponse({
+         "authenticated": True,
+@@ -297,6 +316,7 @@
+         "company_id": str(identity.company_id),
+         "branch_ids": sorted(map(str, identity.branch_ids)),
+         "company_wide_scope": identity.company_wide_scope,
++        "expires_in": remaining,
+     }, headers=NO_STORE)
+ 
+ 
+@@ -331,7 +351,10 @@
+     if not _same_origin(request, cfg.public_origin):
+         return _response("FORBIDDEN_ORIGIN", 403)
+     session = request.cookies.get(COOKIE, "")
+-    record = cfg.store.resolve(session)
++    try:
++        record = cfg.store.resolve(session)
++    except StaffVerificationTemporary:
++        return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+     csrf = request.headers.get("x-csrf-token", "")
+     # An absent or expired local session is already logged out. A same-origin
+     # request may clear stale cookies, but an active session still needs CSRF.
+@@ -340,7 +363,10 @@
+                 not secrets.compare_digest(csrf, record.csrf_token) or
+                 request.cookies.get(CSRF_COOKIE) != csrf):
+             return _response("CSRF_REJECTED", 403)
+-        cfg.store.revoke(session)
++        try:
++            cfg.store.revoke(session)
++        except StaffVerificationTemporary:
++            return _response("STAFF_VERIFICATION_TEMPORARY", 503)
+         _record_logout_event(request, cfg, record)
+     response = JSONResponse({"logged_out": True}, headers=NO_STORE)
+     response.delete_cookie(COOKIE, secure=True, httponly=True,
+--- a/backend/app/oidc_login.py
++++ b/backend/app/oidc_login.py
+@@ -90,6 +90,7 @@
+     id_token_verifier: IdTokenVerifier
+     sessions: SessionIssuer
+     provisioner: object | None = None
++    linked_grants: object | None = None
+ 
+     def __post_init__(self) -> None:
+         issuer = self.issuer.rstrip("/")
+@@ -102,10 +103,14 @@
+                 self.verifier.issuer.rstrip("/") != issuer or
+                 self.verifier.audience != self.client_id):
+             raise ValueError("OIDC endpoints, client ID or verifier are not trusted")
++        if self.linked_grants is not None and self.provisioner is not None:
++            raise ValueError("Existing-only linked login cannot enable activation")
+         if not self.redirect_uri.endswith("/api/v1/auth/callback"):
+             raise ValueError("Callback URI must be the pre-registered BFF endpoint")
+ 
+     async def begin(self, *, activation: str = "") -> tuple[str, str]:
++        if activation and self.linked_grants is not None:
++            raise LoginDenied("Activation is unavailable")
+         state = secrets.token_urlsafe(32)
+         nonce = secrets.token_urlsafe(32)
+         verifier = secrets.token_urlsafe(48)
+@@ -139,6 +144,8 @@
+         pending = await self.transactions.consume(state=state)
+         if pending is None or not hmac.compare_digest(pending.state, state):
+             raise LoginDenied("Expired or already used login transaction")
++        if self.linked_grants is not None and pending.activation:
++            raise LoginDenied("Activation is unavailable")
+         try:
+             tokens = await self.exchanger.exchange(
+                 code=code, code_verifier=pending.code_verifier,
+@@ -154,5 +161,26 @@
+                 return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id, ttl_seconds=ttl)
+         except Exception as exc:
+             raise LoginUnavailable("Authentication exchange failed") from exc
+-        return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        if self.linked_grants is None:
++            return await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        # This is an opt-in existing-link-only login. Issue a private session
++        # first; its persistent store must independently resolve an active link.
++        # Never return a cookie or attempt an activation if provisioning fails.
++        from starlette.concurrency import run_in_threadpool
++        grant = await self.sessions.issue(claims=claims, tenant_id=self.tenant_id)
++        try:
++            session = await self.sessions.resolve(grant.session_token)
++            if (session is None or not await run_in_threadpool(
++                    self.linked_grants.provision, session, claims, tokens.id_token, pending.nonce)):
++                raise LoginDenied("Existing account unavailable")
++            current = await self.sessions.resolve(grant.session_token)
++            if current is None or current != session:
++                raise LoginDenied("Existing account unavailable")
++            return grant
++        except Exception:
++            try:
++                await self.sessions.revoke(grant.session_token)
++            except Exception:
++                pass  # The unreturned random session cookie remains secret.
++            raise LoginUnavailable("Existing account unavailable") from None
+ 
+--- a/backend/app/loanhub_registration_review.py
++++ b/backend/app/loanhub_registration_review.py
+@@ -12,9 +12,9 @@
+ import httpx
+ 
+ from .staff_authorization import (
+-    StaffAccessDenied, StaffPermission, VerifiedStaffIdentity,
+-    require_staff_permission,
++    StaffAccessDenied, VerifiedStaffIdentity,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class RegistrationIdentityReviewUnavailable(Exception):
+@@ -46,9 +46,11 @@
+         self, *, staff: VerifiedStaffIdentity,
+         access_token: str, branch_id: UUID, national_id: str,
+     ) -> RegistrationIdentityReview:
+-        require_staff_permission(
++        if not isinstance(branch_id, UUID):
++            raise StaffAccessDenied("Selected branch required")
++        require_staff_read_scope(
+             staff, expected_company_id=staff.company_id,
+-            branch_id=branch_id, permission=StaffPermission.REGISTER_CLIENT,
++            branch_id=branch_id,
+         )
+         if (
+             not isinstance(national_id, str)
+@@ -97,18 +99,20 @@
+             if (
+                 not isinstance(data, dict)
+                 or data.get("can_commit") is not False
+-                or type(data.get("requires_human_review")) is not bool
++                or data.get("requires_human_review") is not True
+                 or type(data.get("identity_match_found")) is not bool
+                 or type(data.get("legacy_capture_found")) is not bool
+                 or data.get("decision") not in {
+                     "manual_review_required",
+                     "new_identity_candidate",
+                 }
++                or (data.get("decision") == "new_identity_candidate"
++                    and (data["identity_match_found"] or data["legacy_capture_found"]))
+             ):
+                 raise RegistrationIdentityReviewUnavailable(
+                     "Untrusted registration review result"
+                 )
+-            # Ignore the upstream human-review hint for clearance purposes:
++            # Even a coherent candidate assessment is advisory only:
+             # the Batlokoa gateway always requires an independent review.
+             return RegistrationIdentityReview(
+                 decision=data["decision"],
+--- a/backend/app/loanhub_staff_clients.py
++++ b/backend/app/loanhub_staff_clients.py
+@@ -14,10 +14,9 @@
+ 
+ from .staff_authorization import (
+     StaffAccessDenied,
+-    StaffPermission,
+     VerifiedStaffIdentity,
+-    require_staff_permission,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class StaffDirectoryUnavailable(Exception):
+@@ -57,7 +56,7 @@
+     ) -> list[StaffClientSummary]:
+         """Read a restricted list, rejecting mismatched records wholesale.
+ 
+-        A company's owner/admin can request cross-branch reads; other staff
++        A company's owner, owner-copy or admin can request cross-branch reads; other staff
+         members must have exactly one verified branch assignment. LoanHub
+         applies the definitive company and branch restrictions.
+         """
+@@ -73,34 +72,11 @@
+             raise ValueError("Invalid page size")
+         if branch_id is not None and not isinstance(branch_id, UUID):
+             raise ValueError("Invalid branch")
+-        if verified_staff.company_wide_scope:
+-            if verified_staff.role not in {"COMPANY_OWNER", "COMPANY_ADMIN"}:
+-                raise StaffAccessDenied("Management scope required")
+-            # Require a concrete, validated branch for any explicit branch
+-            # filter; no browser-provided role or company is trusted.
+-            if branch_id is None:
+-                if not verified_staff.active:
+-                    raise StaffAccessDenied("Inactive account")
+-            else:
+-                require_staff_permission(
+-                    verified_staff,
+-                    expected_company_id=verified_staff.company_id,
+-                    branch_id=branch_id,
+-                    permission=StaffPermission.VIEW_CLIENTS,
+-                )
+-        else:
+-            if len(verified_staff.branch_ids) != 1:
+-                raise StaffAccessDenied("A single verified branch is required")
+-            only_branch = next(iter(verified_staff.branch_ids))
+-            if branch_id is not None and branch_id != only_branch:
+-                raise StaffAccessDenied("Different branch is not authorized")
+-            branch_id = only_branch
+-            require_staff_permission(
+-                verified_staff,
+-                expected_company_id=verified_staff.company_id,
+-                branch_id=branch_id,
+-                permission=StaffPermission.VIEW_CLIENTS,
+-            )
++        require_staff_read_scope(
++            verified_staff, expected_company_id=verified_staff.company_id, branch_id=branch_id,
++        )
++        if not verified_staff.company_wide_scope:
++            branch_id = next(iter(verified_staff.branch_ids))
+         try:
+             def call(client: httpx.Client) -> httpx.Response:
+                 return client.get(
+--- a/backend/app/staff_client_registration.py
++++ b/backend/app/staff_client_registration.py
+@@ -13,8 +13,9 @@
+ from uuid import UUID
+ 
+ from .staff_authorization import (
+-    VerifiedStaffIdentity, StaffPermission, require_staff_permission,
++    StaffAccessDenied, VerifiedStaffIdentity,
+ )
++from loanhub.staff_read_scope import require_staff_read_scope
+ 
+ 
+ class RegistrationReviewRequired(Exception):
+@@ -55,10 +56,11 @@
+ ) -> RegistrationPreflight:
+     if not isinstance(draft, ClientRegistrationDraft):
+         raise ValueError("Registration draft required")
+-    require_staff_permission(
++    if not isinstance(draft.branch_id, UUID):
++        raise StaffAccessDenied("Selected branch required")
++    require_staff_read_scope(
+         staff, expected_company_id=staff.company_id,
+         branch_id=draft.branch_id,
+-        permission=StaffPermission.REGISTER_CLIENT,
+     )
+     for field in (draft.first_name, draft.last_name, draft.district):
+         if not isinstance(field, str) or not 1 <= len(field.strip()) <= 100:

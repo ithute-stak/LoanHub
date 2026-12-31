@@ -1,0 +1,12 @@
+**
+!build/
+!build/web/
+!build/web/**
+!deploy/
+!deploy/nginx.conf
+!Dockerfile.web
+!backend/
+!backend/app/
+!backend/app/**
+!backend/requirements.txt
+!Dockerfile.gateway
