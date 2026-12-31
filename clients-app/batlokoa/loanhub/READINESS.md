@@ -951,3 +951,15 @@ originals (362 source hashes), application staging and browser script syntax
 were checked locally; the new Flutter/Chromium acceptance requires exact-head
 CI. This does not claim immediate remote revocation without observing a local
 cookie change or display expiry, nor operational staging approval.
+
+The candidate `f84843976664a0dc3adc8a5c6073e802d930ff00` passed the
+[40-case persistence job](https://github.com/ithute-stak/LoanHub/actions/runs/52958476420/job/163965202938)
+(ten warnings, no skips). The [SDK job](https://github.com/ithute-stak/LoanHub/actions/runs/52958476420/job/163965203234)
+ran 216 Flutter tests: 215 passed, including the new exact-cent manual
+registration workflow, stale sign-out and in-flight proof replacement cases.
+One new idle directory regression failed because the real gateway exposed
+a responsive dashboard card whose fixed desktop row height overflowed by
+two pixels. Correct the staged action-grid row space in both desktop and
+narrow layouts rather than suppressing the render error, changing viewport,
+or skipping the session-clearing assertion. Original source remains pinned;
+new exact-head SDK, compiled-browser and full PR checks are required.

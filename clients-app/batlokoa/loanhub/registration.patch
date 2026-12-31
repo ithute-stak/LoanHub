@@ -894,3 +894,17 @@
 +  });
 +
  }
+--- a/lib/staff_workspace_shell.dart
++++ b/lib/staff_workspace_shell.dart
+@@ -428,7 +428,10 @@
+       return GridView.count(
+         crossAxisCount: columns,
+         crossAxisSpacing: 12, mainAxisSpacing: 12,
+-        mainAxisExtent: (available >= 900 ? 132 : 187) * scale,
++        // A three-line action description and two-line heading can exceed
++        // the old 132px desktop row when a verified staff gateway exposes
++        // the attendance and client tiles together. Keep room for both.
++        mainAxisExtent: (available >= 900 ? 148 : 208) * scale,
+         shrinkWrap: true,
+         physics: const NeverScrollableScrollPhysics(),
+         children: items,
