@@ -674,3 +674,18 @@ The cloud workspace does not contain Docker/PostgreSQL or Flutter; exact
 packaged-runtime and full CI remain required for this new candidate.
 Operational tenant/IdP approval, credentials, lifecycle/retention and
 authorized payroll/document integration and staging/cutover remain separate.
+
+The first packaged gate at `581083c124052442d799bb4ca0fc5b8d6d4d0951`
+[passed in the real built image](https://github.com/ithute-stak/LoanHub/actions/runs/52893707028/job/163751674504):
+immutable CA, both actual drivers, exact assembled factory, restricted ACL,
+durable grants/sessions, cross-portal and wrong-tenant denial, negative TLS and
+the financial guards, with 210 Flutter tests, both release builds, test-only
+payroll build, three persistent browser cases and rollback. The separately
+hosted persistence job passed 38 cases but the physical TLS fixture stopped
+before starting its cluster because the runner's hosts file contained a
+malformed record whose first field was not an IP address. The follow-up ignores
+invalid address records (never resolves them), preserves all valid addresses
+for each alias, and still rejects mixed, non-loopback or widened resolver
+answers. Added a pure regression for malformed records and mixed aliases.
+This is a fixture robustness correction, not a relaxed TLS boundary. Both
+exact-head CI workflows must pass before the combined result is certified.

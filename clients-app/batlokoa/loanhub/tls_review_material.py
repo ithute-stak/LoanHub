@@ -6,6 +6,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
+import ipaddress
 import re
 import secrets
 
@@ -24,6 +25,26 @@ ADMIN = "batlokoa_tls_owner"
 C_ROLE, S_ROLE = "tls_customer_login", "tls_staff_login"
 C_SCHEMA, S_SCHEMA = "tls_customer_schema", "tls_staff_schema"
 PORT = 55440
+
+
+def host_records(raw):
+    """Collect only syntactically valid, explicit address records for review.
+
+    Keep *all* valid addresses for each alias so the caller can reject any
+    mixed non-loopback mapping. Never query an invalid or implicit record.
+    """
+    records = {}
+    for line in raw.splitlines():
+        columns = line.split("#", 1)[0].split()
+        if len(columns) < 2:
+            continue
+        try:
+            address = ipaddress.ip_address(columns[0])
+        except ValueError:
+            continue
+        for alias in columns[1:]:
+            records.setdefault(alias, set()).add(str(address))
+    return records
 
 
 def _private_write(path, data):

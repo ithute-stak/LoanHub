@@ -34,6 +34,20 @@ def synthetic_ca(*, ca=True, expired=False):
 
 
 class StaffBootstrapValidation(unittest.TestCase):
+    def test_loopback_review_records_ignore_non_address_and_keep_mixed_mappings(self):
+        from loanhub.tls_review_material import host_records
+        raw = """127.0.0.1 fixture-ok fixture-alt
+# ignored comment
+runner-host.invalid not-a-valid-record
+::1 ipv6-a ipv6-b
+192.0.2.12 fixture-ok
+"""
+        records = host_records(raw)
+        self.assertEqual(records["fixture-ok"], {"127.0.0.1", "192.0.2.12"})
+        self.assertEqual(records["fixture-alt"], {"127.0.0.1"})
+        self.assertEqual(records["ipv6-a"], {"::1"})
+        self.assertNotIn("not-a-valid-record", records)
+
     def setUp(self):
         self.company = uuid4()
         self.env = {"LOANHUB_BATLOKOA_COMPANY_ID":str(self.company)}

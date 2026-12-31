@@ -39,7 +39,7 @@ from loanhub.persistence_preflight import (
 from test_persistent_review import SOCKET
 from tls_review_material import (
     DB, ADMIN, C_ROLE, S_ROLE, C_SCHEMA, S_SCHEMA, PORT,
-    _private_write, _certificate, _mounts, _sync_tls, grant_fixture_customer_runtime,
+    _private_write, _certificate, _mounts, _sync_tls, grant_fixture_customer_runtime, host_records,
 )
 
 def _loopback_aliases():
@@ -48,14 +48,7 @@ def _loopback_aliases():
     # that are *already* in /etc/hosts, never write host/DNS configuration.
     assert os.geteuid() != 0
     assert {name for _,name in socket.if_nameindex()} == {"lo"}
-    aliases = {}
-    for line in Path("/etc/hosts").read_text().splitlines():
-        columns = line.split("#",1)[0].split()
-        if len(columns)<2:
-            continue
-        address = ipaddress.ip_address(columns[0])
-        for alias in columns[1:]:
-            aliases.setdefault(alias,set()).add(str(address))
+    aliases = host_records(Path("/etc/hosts").read_text())
     candidates = []
     for alias,addresses in aliases.items():
         if (not staff._host(alias) or not address_loopback(addresses)):
