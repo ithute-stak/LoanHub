@@ -339,6 +339,9 @@ class Contracts(unittest.TestCase):
                            text=True, cwd=Path(work) / "gateway", check=True)
             subprocess.run(["node", str(ROOT / "loanhub/portal.test.cjs"),
                             str(gateway / "lending_ui/app.js")], check=True)
+            subprocess.run(["node", str(ROOT / "loanhub/lending_frame_browser.test.cjs"),
+                            str(Path(work) / "build")], check=True)
+            self.assertFalse((Path(work) / "gateway/loanhub/lending_frame_browser.cjs").exists())
             page = (copy / "staff_client_registration_screen.dart").read_text()
             self.assertIn("!_possibleExistingIdentity", page)
             self.assertIn("_checkedBranch == _branch", page)

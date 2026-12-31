@@ -1054,3 +1054,43 @@ the static contract); no trigger, permission, release, workflow jobs or
 deployment changes. Local YAML equivalence verified. Fresh exact-head CI
 must confirm the expanded gate and all existing SDK/persistence/browser
 acceptance. All operational approval requirements remain open.
+
+The lending isolation candidate `5bf52d764fc4d8d1a844c429086b69f2e066c314`
+passed [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52965271249)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52965276883).
+[SDK and browser](https://github.com/ithute-stak/LoanHub/actions/runs/52965271249/job/163987709894):
+224 Flutter tests, 152 analyzer infos with zero analyzer warnings/errors,
+seven existing tap warnings, three wasm dry-run notices, compiled portals
+and payroll, packaged routing/TLS and all four persistent browser cases.
+[Expanded persistence/contract job](https://github.com/ithute-stak/LoanHub/actions/runs/52965271249/job/163987710310):
+53 top-level Python contract tests (including the formerly omitted 17),
+18 Node cases without skips, nested 19 customer/8 staff ASGI cases and 40
+PostgreSQL cases (ten warnings/no skips), plus existing exact-handler
+payroll/registration/grant checks. An additional 33 pure synthetic
+binding/bootstrap/admission/routed TLS cases passed locally with a cleared
+environment, temporary home, network-denying Python audit hook and zero
+network attempts. No operational gate was satisfied by those tests.
+
+### Actual browser rehearsal of the integrated lending frame — test candidate
+
+The 18 Node DOM tests verify the frame's isolation logic, but a real native
+dialog, iframe host navigation and asynchronous browser transport merit
+their own acceptance. The existing standalone private-TLS browser review
+now also serves the actual staged lending frame HTML/CSS/JS assets under
+the existing no-egress fixture. The host exercises its normal menu event,
+read-only loan and document metadata, a delayed response after closing
+and switching borrower, observed cookie replacement clearing the private
+DOM, and no implicit reload into a different session. The fixture accepts
+only those synthetic read operations; no real document file, transaction
+or operational identity is involved. This is a test-only mocked BFF,
+not a replacement for the separately retained actual persistent gateway
+browser journeys, and not staging or human acceptance. The helper and
+fixture contract are excluded from the staged runtime.
+
+Local Node syntax, exact source asset response, strict synthetic read
+allowlist, synthetic cookie denial, delayed response and fresh staged
+overlay contract (19 customer + 18 DOM tests plus fixture contract)
+passed. Chromium acceptance must be demonstrated by the existing reviewed
+CI; no local no-egress network namespace was available. No release
+guard, CI trigger, permission, operational configuration or original file
+was changed.

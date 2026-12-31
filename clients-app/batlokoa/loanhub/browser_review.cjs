@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const https = require('node:https');
 const {setTimeout: sleep} = require('node:timers/promises');
+const lendingFrame = require('./lending_frame_browser.cjs');
 
 const build = path.resolve(process.argv[2]), chromePath = process.argv[3];
 const home = process.env.HOME;
@@ -38,6 +39,7 @@ const reference = 'SYNTHETIC-PORTFOLIO-REVIEW';
 const apiCalls = [], staticCalls = [], unexpected = [];
 let origin, revoked = false, browser, browserSocket, pageSocket;
 const chromeErrors=[], pageErrors=[], responseErrors=[];
+const lendingFrameFixture = !persistent ? lendingFrame.createFixture(build,json,apiCalls,staticCalls,unexpected) : null;
 
 function json(res, status, body, headers = {}) {
   res.writeHead(status, {'Content-Type':'application/json','Cache-Control':'no-store',...headers});
@@ -60,6 +62,7 @@ const server = https.createServer({
     const route = url.pathname;
     const cookies = Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean)
       .map(part => part.trim().split('=')));
+    if (lendingFrameFixture?.handle(req,res,route,cookies,origin)) return;
     if (route.startsWith('/api/')) {
       apiCalls.push([req.method,route]);
       if (req.method === 'GET' && route === '/api/v1/staff/session') {
@@ -757,7 +760,10 @@ async function main() {
     await waitLabel(pageSocket,'Sign in to Batlokoa');
     await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
   }
-  if (!persistent) await pickerReview(pageSocket);
+  if (!persistent) {
+    await pickerReview(pageSocket);
+    await lendingFrame.review(lendingFrameFixture,{socket:pageSocket,navigation,evaluate,until,cookie,apiCalls,staticCalls,unexpected,sleep});
+  }
   assert.deepEqual(crossOrigin,[]);
   assert.deepEqual(unexpected,[]);
   console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie, idle session replacement clearing and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));
