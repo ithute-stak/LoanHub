@@ -1094,3 +1094,15 @@ passed. Chromium acceptance must be demonstrated by the existing reviewed
 CI; no local no-egress network namespace was available. No release
 guard, CI trigger, permission, operational configuration or original file
 was changed.
+
+The candidate `bca2713574c6649096292de6d1461d4647806359` failed the newly
+mandatory static-contract gate: grouping the old picker invocation with
+the new fixture in a standalone-only block no longer matched the existing
+explicit picker guard assertion. [Failed job](https://github.com/ithute-stak/LoanHub/actions/runs/52966803994/job/163992785562)
+ran 53 top-level cases with one failure. Restore the original
+`if (!persistent) await pickerReview(pageSocket);` line verbatim and
+independently guard the new fixture with the same condition. No assertion
+or picker check is weakened or removed. The complete 17 static contracts
+now pass locally, including the 19 customer, 8 staff, 18 DOM and new
+fixture checks. Fresh exact-head CI is required; do not count the failed
+candidate as accepted.

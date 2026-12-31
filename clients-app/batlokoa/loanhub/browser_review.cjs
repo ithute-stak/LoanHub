@@ -760,10 +760,8 @@ async function main() {
     await waitLabel(pageSocket,'Sign in to Batlokoa');
     await noLabels(pageSocket,[reference,'M 120.01 outstanding']);
   }
-  if (!persistent) {
-    await pickerReview(pageSocket);
-    await lendingFrame.review(lendingFrameFixture,{socket:pageSocket,navigation,evaluate,until,cookie,apiCalls,staticCalls,unexpected,sleep});
-  }
+  if (!persistent) await pickerReview(pageSocket);
+  if (!persistent) await lendingFrame.review(lendingFrameFixture,{socket:pageSocket,navigation,evaluate,until,cookie,apiCalls,staticCalls,unexpected,sleep});
   assert.deepEqual(crossOrigin,[]);
   assert.deepEqual(unexpected,[]);
   console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie, idle session replacement clearing and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));
