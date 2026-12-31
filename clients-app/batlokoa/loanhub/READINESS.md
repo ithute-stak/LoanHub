@@ -643,3 +643,34 @@ ownership, mode, collisions and path length, and preserves startup-only
 diagnostics before any fixture credentials are created. This diagnosis
 and correction do not yet establish the physical TLS result; it must
 be confirmed by the next exact-head review.
+
+### Packaged runtime physical-TLS admission candidate
+
+The previous host-backed candidate `1f51661b8b1ca8a57e5905e32153f5a900c1fc63`
+passed [39 disposable PostgreSQL cases](https://github.com/ithute-stak/LoanHub/actions/runs/52884828850/job/163722226734),
+[Flutter/browser/build review](https://github.com/ithute-stak/LoanHub/actions/runs/52884828850/job/163722226038)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52884837548).
+The required follow-up uses the built gateway image (not the runner's Python),
+its default non-root UID, read-only root and private mounts, dropped capabilities,
+no-new-privileges and actual seccomp. A fresh disposable official PostgreSQL
+container owns its own tmpfs storage and only a loopback listener; the gateway
+shares only that no-network namespace. No published ports, host DNS, live data,
+credentials or service calls. The exact pinned schema and existing fixture ACL
+recipe are reused, with synthetic seed identities and short-lived signed proof.
+No owner password/server key is mounted in the gateway. Test sources remain
+outside the build context and cleanup destroys the database and generated keys.
+
+The mandatory probe checks real memfd seals and physical driver TLS after
+calling the exact fixed-path combined app factory, restricted role/schema,
+actual encrypted stores, synthetic tenant denial, durable session/grant
+reassembly/revocation, cross-portal denial, wrong hostname/CA/password/pin
+and plaintext denial. It also checks the existing financial write guards.
+Only the branch-specific review workflow acquires the additional PostgreSQL
+base image; it does not publish images, activate the app or alter routing.
+Local 77 Python tests and 362 pinned upstream files passed; shared ACL generation
+was compared statement-for-statement against the prior 19 statements. Staged
+syntax, synthetic cert/mount/SQL creation and review YAML/shell checks passed.
+The cloud workspace does not contain Docker/PostgreSQL or Flutter; exact
+packaged-runtime and full CI remain required for this new candidate.
+Operational tenant/IdP approval, credentials, lifecycle/retention and
+authorized payroll/document integration and staging/cutover remain separate.

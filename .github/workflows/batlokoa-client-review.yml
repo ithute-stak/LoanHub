@@ -72,7 +72,7 @@ jobs:
         run: |
           set -euo pipefail
           # Acquisition only; no image publication, credential or service call.
-          for image in nginx:stable-alpine python:3.12-slim caddy:2-alpine; do
+          for image in nginx:stable-alpine python:3.12-slim caddy:2-alpine postgres:16-bookworm; do
             docker pull "$image"
             docker image inspect --format '{{json .RepoDigests}}' "$image"
           done
@@ -87,6 +87,13 @@ jobs:
           set -euo pipefail
           sh loanhub/package_review.sh "$REVIEW_WORK" "$REVIEW_WORK/wheel-cache"
           sh loanhub/routing_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - name: Certify actual packaged gateway database TLS in a loopback-only container namespace
+        shell: bash
+        env:
+          REVIEW_WORK: ${{ steps.stage.outputs.work }}
+        run: |
+          set -euo pipefail
+          sh loanhub/container_tls_review.sh "$REVIEW_WORK" "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - name: Prepare local browser test dependencies
         shell: bash
         env:

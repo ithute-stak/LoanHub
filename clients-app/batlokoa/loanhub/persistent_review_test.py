@@ -48,6 +48,7 @@ from backend.app.sessions import PostgresSessionStore
 from backend.app.staff_session_store import PostgresStaffSessionStore
 from loanhub.gateway import API, PUBLIC, _bind
 from loanhub.borrower_vault import PersistentBorrowerVault, VaultUnavailable
+from tls_review_material import grant_fixture_customer_runtime
 
 # Refuse execution with a supplied external database (even accidentally).
 URL = os.environ.get("BATLOKOA_LINK_TEST_POSTGRES_URL", "")
@@ -83,59 +84,6 @@ async def local_database():
             await item.close()
         await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
         await admin.close()
-
-
-async def grant_fixture_customer_runtime(admin, schema, role):
-    """Synthetic grant recipe shared by the Unix-socket and TLS rehearsals."""
-    assert re.fullmatch(r"[a-z][a-z0-9_]{0,62}",schema)
-    assert re.fullmatch(r"[a-z][a-z0-9_]{0,62}",role)
-    ident, prefix = f'"{role}"', f'"{schema}".'
-    await admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
-    await admin.execute(f"""GRANT SELECT (id,issuer,subject,tenant_id,borrower_id,revoked_at)
-                           ON {prefix}customer_account_links TO {ident}""")
-    await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_account_links TO {ident}")
-    await admin.execute(f"ALTER TABLE {prefix}customer_account_links ENABLE ROW LEVEL SECURITY")
-    await admin.execute(f"""CREATE POLICY fixture_runtime_read ON {prefix}customer_account_links
-                           FOR SELECT TO {ident} USING (true)""")
-    await admin.execute(f"""CREATE POLICY fixture_runtime_lock ON {prefix}customer_account_links
-                           FOR UPDATE TO {ident} USING (true) WITH CHECK (false)""")
-    await admin.execute(f"GRANT SELECT ON {prefix}customer_sessions TO {ident}")
-    await admin.execute(f"""GRANT INSERT (id,link_id,central_sid,token_sha256,csrf_sha256,expires_at)
-                           ON {prefix}customer_sessions TO {ident}""")
-    await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_sessions TO {ident}")
-    await admin.execute(f"GRANT SELECT ON {prefix}customer_central_session_revocations TO {ident}")
-    await admin.execute(f"GRANT INSERT (central_sid) ON {prefix}customer_central_session_revocations TO {ident}")
-    await admin.execute(f"GRANT SELECT, DELETE ON {prefix}oidc_login_transactions TO {ident}")
-    await admin.execute(f"""GRANT INSERT (state_sha256,encrypted_payload,expires_at)
-                           ON {prefix}oidc_login_transactions TO {ident}""")
-    await admin.execute(f"GRANT SELECT ON {prefix}customer_grants TO {ident}")
-    await admin.execute(f"""GRANT INSERT (link_id,central_sid,encrypted_payload,expires_at)
-                           ON {prefix}customer_grants TO {ident}""")
-    await admin.execute(f"""GRANT UPDATE (encrypted_payload,expires_at,revoked_at)
-                           ON {prefix}customer_grants TO {ident}""")
-
-    # Keep revoked records visible to SELECT FOR UPDATE, so the actual
-    # vault can fail *before* an exchange for an already revoked grant.
-    # A restrictive UPDATE USING predicate would hide that row from the
-    # locking read. A fixture-only immutability trigger protects the
-    # revoked record instead of altering any imported migration.
-    await admin.execute(f'''
-        CREATE FUNCTION {prefix}fixture_protect_revoked_auth() RETURNS trigger
-        LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-        BEGIN
-            IF OLD.revoked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
-                RAISE EXCEPTION 'Revoked authentication row is immutable' USING ERRCODE='42501';
-            END IF;
-            RETURN NEW;
-        END;
-        $$;
-    ''')
-    for table in ("customer_sessions", "customer_grants"):
-        await admin.execute(f'''
-            CREATE TRIGGER fixture_revoked_auth BEFORE UPDATE ON {prefix}{table}
-            FOR EACH ROW EXECUTE FUNCTION {prefix}fixture_protect_revoked_auth()
-        ''')
-
 
 
 @pytest_asyncio.fixture

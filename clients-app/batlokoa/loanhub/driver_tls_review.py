@@ -5,7 +5,6 @@ The first cluster remains Unix-socket-only. This test refuses any non-loopback
 network interface/hostname and opens only a private TLS fixture listener.
 No production database, external DNS, provider or customer record is used.
 """
-import base64
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -24,11 +23,6 @@ import time
 from uuid import uuid4
 
 import asyncpg
-from cryptography import x509
-from cryptography.fernet import Fernet
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.x509.oid import NameOID
 import jwt
 import psycopg
 from psycopg import sql
@@ -38,24 +32,15 @@ from backend.app.borrower_portal import SessionCredential
 from backend.app.link_store import PostgresCustomerLinkStore
 from backend.app.sessions import SessionDenied
 from loanhub import customer_bootstrap as customer, staff_bootstrap as staff
-from loanhub.gateway import API, PUBLIC
 from loanhub.persistence_preflight import (
     inspect_persistence_schema, inspect_runtime_permissions, inspect_staff_runtime,
     inspect_storage_pair,
 )
-from test_persistent_review import SOCKET, grant_fixture_customer_runtime
-
-DB = "batlokoa_tls_review"
-ADMIN = "batlokoa_tls_owner"
-C_ROLE, S_ROLE = "tls_customer_login", "tls_staff_login"
-C_SCHEMA, S_SCHEMA = "tls_customer_schema", "tls_staff_schema"
-PORT = 55440
-
-
-def _private_write(path, data):
-    path.write_bytes(data)
-    path.chmod(0o600)
-
+from test_persistent_review import SOCKET
+from tls_review_material import (
+    DB, ADMIN, C_ROLE, S_ROLE, C_SCHEMA, S_SCHEMA, PORT,
+    _private_write, _certificate, _mounts, _sync_tls, grant_fixture_customer_runtime,
+)
 
 def _loopback_aliases():
     # The runner has already asserted no default route and one link. Repeat
@@ -98,33 +83,6 @@ def _loopback_aliases():
 
 def address_loopback(addresses):
     return bool(addresses) and all(ipaddress.ip_address(item).is_loopback for item in addresses)
-
-
-def _certificate(host):
-    ca_key,server_key=(rsa.generate_private_key(public_exponent=65537,key_size=2048) for _ in range(2))
-    now=datetime.now(timezone.utc)
-    ca_name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"Synthetic private PostgreSQL TLS review CA")])
-    ca=(x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
-        .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
-        .not_valid_before(now-timedelta(hours=1)).not_valid_after(now+timedelta(hours=2))
-        .add_extension(x509.BasicConstraints(ca=True,path_length=0),critical=True)
-        .add_extension(x509.KeyUsage(digital_signature=True,content_commitment=False,key_encipherment=False,
-            data_encipherment=False,key_agreement=False,key_cert_sign=True,crl_sign=True,
-            encipher_only=False,decipher_only=False),critical=True)
-        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),critical=False)
-        .sign(ca_key,hashes.SHA256()))
-    subject=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,host)])
-    leaf=(x509.CertificateBuilder().subject_name(subject).issuer_name(ca_name)
-        .public_key(server_key.public_key()).serial_number(x509.random_serial_number())
-        .not_valid_before(now-timedelta(hours=1)).not_valid_after(now+timedelta(hours=2))
-        .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]),critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),critical=False)
-        .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]),critical=False)
-        .sign(ca_key,hashes.SHA256()))
-    return (ca.public_bytes(serialization.Encoding.PEM),leaf.public_bytes(serialization.Encoding.PEM),
-            server_key.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption()))
 
 
 @asynccontextmanager
@@ -221,56 +179,6 @@ async def _provision(admin, c_password, s_password):
     await admin.execute(f'''GRANT SELECT (session_digest,key_id,nonce,encrypted_record,expires_at),
         INSERT (session_digest,key_id,nonce,encrypted_record,issued_at,expires_at), DELETE
         ON "{S_SCHEMA}".staff_gateway_sessions TO "{S_ROLE}"''')
-
-
-def _mounts(root, host, company, ca, c_password, s_password):
-    c_root,s_root=root/"customer",root/"staff"
-    c_root.mkdir(mode=0o700);s_root.mkdir(mode=0o700)
-    signer,hub=(rsa.generate_private_key(public_exponent=65537,key_size=2048) for _ in range(2))
-    public=hub.public_key()
-    pem=public.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
-    pin=sha256(public.public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
-    row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signer.public_key()))
-    row.update(kid="tls-review",alg="RS256",use="sig")
-    jwks=json.dumps({"keys":[row]}).encode()
-    metadata=json.dumps(dict(issuer=customer.ISSUER,authorization_endpoint=customer.ISSUER+"/fixture/authorize",
-        token_endpoint=customer.ISSUER+"/fixture/token",jwks_uri=customer.ISSUER+"/fixture/keys",
-        id_token_signing_alg_values_supported=["RS256"],response_types_supported=["code"],
-        grant_types_supported=["authorization_code"],code_challenge_methods_supported=["S256"],
-        token_endpoint_auth_methods_supported=["none"])).encode()
-    common=dict(version=1,company_id=str(company),public_origin=PUBLIC,loanhub_origin=API,
-        loanhub_key_sha256=pin,database_host=host,database_port=PORT,database_name=DB,
-        database_ca_sha256=sha256(ca).hexdigest())
-    c_plan=dict(**common,mode=customer.MODE,issuer=customer.ISSUER,client_id=customer.AUDIENCE,
-        registered_callback=customer.CALLBACK,registered_by_operator=True,issuer_metadata_reviewed=True,
-        proof_of_borrower_link_reviewed=True,persistent_session_policy_reviewed=True,
-        existing_link_exchange_reviewed=True,issuer_metadata_sha256=sha256(metadata).hexdigest(),
-        approved_jwks_sha256=sha256(jwks).hexdigest(),expected_schema=C_SCHEMA,expected_role=C_ROLE)
-    s_plan=dict(**common,mode=staff.MODE,expected_schema=S_SCHEMA,expected_role=S_ROLE,
-        staff_identity_reviewed=True,persistent_session_policy_reviewed=True,
-        client_directory_reviewed=False,identity_review_reviewed=False)
-    def ring():
-        return json.dumps(dict(active_key_id="review",keys={
-            "review":base64.b64encode(secrets.token_bytes(32)).decode()})).encode()
-    for path,plan,password,files in (
-        (c_root,c_plan,c_password,{"issuer-metadata.json":metadata,"approved-jwks.json":jwks,
-            "oidc-state-key":Fernet.generate_key(),"grant-keys.json":ring(),
-            "exchange-key":secrets.token_urlsafe(48).encode()}),
-        (s_root,s_plan,s_password,{"session-keys.json":ring()}),
-    ):
-        for name,raw in {**files,"registration.json":json.dumps(plan).encode(),
-                         "loanhub-public.pem":pem,"database-password":password.encode(),
-                         "database-ca.pem":ca}.items():
-            _private_write(path/name,raw)
-    return c_root,s_root,c_plan,s_plan,signer
-
-
-def _sync_tls(connect, role, schema):
-    with connect() as conn:
-        assert conn.execute("SELECT current_user,current_database()").fetchone()==(role,DB)
-        info=conn.execute("SELECT ssl,version FROM pg_stat_ssl WHERE pid=pg_backend_pid()").fetchone()
-        assert info[0] is True and info[1] in ("TLSv1.2","TLSv1.3")
-        assert conn.execute("SELECT current_schemas(true)::text[]").fetchone()[0]==["pg_catalog",schema]
 
 
 @pytest.mark.asyncio

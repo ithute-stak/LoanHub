@@ -770,3 +770,18 @@ hostname verification or reaching an external address.
 This rehearsal is not operator evidence for the actual tenant, actual
 database service, managed credentials/revocation, authorized production
 document/retention integrations, infrastructure or staging cutover.
+
+### Offline packaged TLS admission review
+
+The isolated branch-only CI acquires the official PostgreSQL 16 Debian image
+before isolation and runs `loanhub/container_tls_review.sh` only after the
+gateway has been packaged with the pinned source overlay and local wheel cache.
+The script rejects non-CI use, creates an ephemeral synthetic certificate,
+read-only mount sets and SQL for one newly created database, and runs the
+actual gateway image under its normal UID and security restrictions, sharing
+only the database's loopback-only namespace. The gateway receives neither
+the fixture owner password nor the server private key. The existing host TLS
+review and actual pinned migration/ACL recipe are preserved; test sources
+and generated material are not included in the gateway image. This is not
+an operational migration or deployment procedure; all fixtures are destroyed
+and no network, DNS, infrastructure, live service, or release is activated.
