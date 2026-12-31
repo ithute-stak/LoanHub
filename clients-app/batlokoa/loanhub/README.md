@@ -10,7 +10,7 @@ This draft has no live binding. The existing Batlokoa tenant UUID must come from
 
 The independent build uses `lib/company_web.dart` at the root and `lib/borrower_web.dart` at `/borrower/`. The demo in `lib/main.dart` remains available only as source. The routing example sends API requests to the same-origin gateway. The staged gateway redirects a successful login to `/borrower/` and sends failed logins back there through the help link. The employee lending workspace retains its same-origin frame policy. The company build carries the six existing attendance and owner-workspace UI flags from Batlokoa's pinned production build, in addition to the read-only lending workspace. The staff image uses the original attendance review Nginx template (same-origin geolocation only); the borrower image uses the original restrictive template (no geolocation). Camera and microphone remain disabled for both. This does not enable an attendance API, prompt for location, turn on login-location or ongoing monitoring flags, or supply credentials. Normal browser permission and existing staff authorization gates still apply.
 
-Run the gateway from the staged build, which includes the portal overlay. Use `loanhub.gateway:create_app` as a Uvicorn factory. A trusted operator must supply `LOANHUB_BATLOKOA_COMPANY_ID` from the existing company record. Never infer it from a URL, name, browser header or submitted form. The staff, attendance and any supplied borrower portal company settings must agree with this value. The OIDC login and session resolver must share the same store and use the exact callback at `/api/v1/auth/callback`. Initialise the gateway once per process. A second binding is rejected. Staff authentication still requires the upstream pilot controls and verification key. Enabled lending must use read mode with the required persistent sessions. The factory rejects cash, origination and full lending modes. Customer access requires separate startup injection of the verified OIDC auth configuration, public key and a session-bound borrower credential source via the `session_token_for` argument. The integrated gateway no longer accepts a tenant/borrower-only token callback. The gateway rejects an injected activation provisioner at startup because that service can create account links and use a separate grant path. The original activation implementation is preserved but must not be enabled on this review gateway. The review stack deliberately does not supply these credentials. No login is approved by a successful health check.
+Run the gateway from the staged build, which includes the portal overlay. Use `loanhub.gateway:create_app` as a Uvicorn factory. A trusted operator must supply `LOANHUB_BATLOKOA_COMPANY_ID` from the existing company record. Never infer it from a URL, name, browser header or submitted form. The staff, attendance and any supplied borrower portal company settings must agree with this value. The OIDC login and session resolver must share the same store and use the exact callback at `/api/v1/auth/callback`. Initialise the gateway once per process. A second binding is rejected. Staff authentication retains the upstream pilot controls and verification key; independent read-only persistent staff assembly is a separate explicit option (see below). Enabled lending must use read mode with the required persistent sessions. The factory rejects cash, origination and full lending modes. Customer access requires separate startup injection of the verified OIDC auth configuration, public key and a session-bound borrower credential source via the `session_token_for` argument. The integrated gateway no longer accepts a tenant/borrower-only token callback. The gateway rejects an injected activation provisioner at startup because that service can create account links and use a separate grant path. The original activation implementation is preserved but must not be enabled on this review gateway. The review stack deliberately does not supply these credentials. No login is approved by a successful health check.
 
 The staff client directory, registration branch and employer lookups, national ID check, readiness and preflight use the original authenticated staff gateway. Final registration remains blocked by the upstream release guard. All five staged registration advisory reads (branch and employer directories, readiness, national-ID check and preflight) re-resolve the original staff session before releasing results. Logout, session replacement or expiry returns an unauthenticated response; a temporary staff-verification or session-store outage returns unavailable without revoking the session. In the embedded lending workspace, authorised lenders can open **Clients → active client → KYC status**. The existing gateway command checks staff, tenant, branch and account before reading LoanHub. The view shows identity, address and phone checks plus review and expiry dates when supplied. Closing the client, selecting a different one or changing session discards pending results. Verification, activation and money movement remain unavailable. Borrowers can view agreement references, versions and signature status. The LoanHub agreement-document review endpoint records delivery in its audit log, so the independent read-only gateway explicitly disables that POST, as well as applications and signing. The Flutter review page uses the server's capability flag to show agreement details and branch-contact guidance without offering PDF delivery. This limitation applies only to the staged integration, not the original Batlokoa app; future audited agreement delivery needs separate approval. The borrower sign-in error page links back to `/borrower/`. Registration affordability preview has a separate read-only adapter. The review build applies an overlay to the Flutter registration form in a temporary directory. The manual-income dialog is restricted to non-government employment and a checked new identity in the selected branch; the government path requires a matched payroll envelope. It sums entered instalments in cents, rejects retained debt entries when the existing-loan declaration is cleared, and clears its preview on edit or close. The server remains authoritative. Government registration still requires a separate reviewed payroll flow. Do not substitute manual income for that flow. Do not infer that a registration, KYC approval or loan was submitted. No new money movement paths are enabled.
 
@@ -568,3 +568,48 @@ signed tokens and the offline key snapshot, including an unknown key ID
 rejected before any upstream grant exchange. This gate is not operator proof:
 actual approved registration, key custody/rotation, provider contract and
 runtime staging evidence are still required before any activation.
+
+### Independent persistent staff sign-in (no attendance release dependency)
+
+The original employee pilot's persistent-session configuration requires a
+separate attendance profile and attendance-write approval, including legacy
+database host names. Do not acquire an attendance release just to open the
+read-only LoanHub lending workspace.
+
+The staged public factory now has an alternative explicit staff assembly:
+`staff_registration`, `staff_public_key` and `staff_sessions` are supplied
+together by an independently reviewed future bootstrap, or not at all.
+`ApprovedStaffRegistration` describes the exact existing company, Batlokoa
+and LoanHub origins, the reviewed LoanHub RSA verification key's SHA-256
+DER SubjectPublicKeyInfo fingerprint, the expected restricted session schema
+and login role, and affirmative staff-identity and persistent-session-policy
+reviews. Always obtain these from approved operator evidence, not a browser,
+a guessed company name or a test fixture. The injected store must be the
+original encrypted `PostgresStaffSessionStore`, not the volatile pilot.
+The gateway constructs the original LoanHub staff verifier and login routes
+with no custom client, no attendance-only verification and no unverified
+owner exception.
+
+The independent assembly refuses simultaneous legacy employee, attendance,
+session, lending, directory or identity activation flags. It uses only
+lending mode `read`. Staff directory and national-ID review are separate
+explicit approvals and are off by default. All original attendance code and
+the existing separately approved legacy pilot remain unchanged; this new
+choice does not provision or activate any attendance service. Registration
+submission, financial commands, staff creation and synthetic payroll
+injection remain disabled. The factory accepts no environment-based shortcut,
+creates no network connection or database role and does not fetch keys at
+admission. Default launch still supplies none of these new parameters.
+
+For an explicitly authorized **isolated** review, the function
+`inspect_independent_staff_storage(company, plan, config, env)` checks the
+exact prepared store's connection factory using the existing restricted
+role and search-path probe. It is not a startup hook or a substitute for
+reviewing operational credentials, keys or session recovery. The required
+disposable PostgreSQL test checks actual independent factory assembly,
+wrong tenant/key, partial and volatile configuration and mixed legacy flags,
+read-only capabilities, protected cookie login across independently assembled
+workers, foreign membership denial and replay after logout. The public
+assembly itself performs no I/O; only the private synthetic test injects a
+mock upstream after admission. No existing operational store or release
+configuration is modified.

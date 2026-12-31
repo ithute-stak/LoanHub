@@ -503,3 +503,31 @@ Actual operator-approved issuer, credentials, key-rotation and tenant/link
 evidence, payroll/document interfaces, and controlled staging/cutover remain
 unverified. No live activation, lending writes or readiness percentage is
 implied by these configuration checks.
+
+### Independent persistent staff registration candidate
+
+The original persistent staff bootstrap depends on a legacy attendance
+profile that also requires affirmative attendance-write approval. The
+independent read-only lending assembly now has a separate explicit approval
+path with the exact tenant/origins, reviewed RSA public-key fingerprint and
+expected independent restricted session role/schema. It accepts only the
+original durable encrypted store, constructs the original verified staff
+login adapter without injected transports, and does not initialize any
+attendance feature. Legacy flags cannot be mixed with the new option;
+original employee and attendance code remains pinned and unchanged.
+Directory and identity review remain separate opt-ins, registration
+submission and cash/origination remain unavailable. An explicit, non-startup
+isolated review probes the actual configured store factory. No default
+credentials or real provider, regulator, database or production access.
+
+Local evidence: 64 discovered Python tests, all 362 original hashes and
+staged Python syntax passed. The additional mandatory PostgreSQL case
+exercises the real staged public factory with isolated staff storage,
+rejects partial, volatile, wrong tenant/key and mixed legacy settings,
+validates restricted storage, login across independently assembled workers,
+wrong tenant, local logout/replay denial and disabled attendance, staff
+creation, registration and payment capabilities. Fresh exact-candidate
+isolated CI is required. Operational tenant/key/identity/session-role and
+retention approvals, authorized payroll/document integration and controlled
+staging remain unverified; the independent option is not an activated staff
+portal or 99% release evidence.

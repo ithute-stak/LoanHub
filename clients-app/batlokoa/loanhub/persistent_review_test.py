@@ -856,6 +856,139 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
 
 
 @pytest.mark.asyncio
+async def test_independent_staff_factory_without_attendance_release(monkeypatch):
+    """Exercise the actual staged factory, not a legacy attendance bootstrap."""
+    import importlib.util
+    from unittest.mock import patch
+    from cryptography.hazmat.primitives import serialization
+    from backend.app import main as original_main
+    from loanhub.gateway import create_app
+    from loanhub.staff_runtime import (ApprovedStaffRegistration, prepare_staff_config,
+                                       inspect_independent_staff_storage)
+    from loanhub.budget import PATH as BUDGET
+    schema = "independent_staff_" + uuid4().hex
+    with restricted_staff_runtime(schema) as runtime:
+        company, branch, user, foreign = uuid4(), uuid4(), uuid4(), uuid4()
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public = key.public_key()
+        fingerprint = hashlib.sha256(public.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+        plan = ApprovedStaffRegistration(company, PUBLIC, API, fingerprint, schema, runtime.role,
+            True, True, client_directory_reviewed=True)
+        keys = {"synthetic": secrets.token_bytes(32)}
+        connections = []
+        def connect():
+            connections.append(True)
+            return runtime.connect()
+        def store():
+            return PostgresStaffSessionStore(connect, keys=keys, active_key_id="synthetic")
+        env = {"LOANHUB_BATLOKOA_COMPANY_ID": str(company)}
+        access = jwt.encode(dict(user_id=str(user), token_type="access", session_jti="review",
+                                 exp=int(time.time())+600), key, algorithm="RS256")
+        current_tenant, calls = company, []
+        def upstream(request):
+            assert str(request.url).startswith(API + "/")
+            calls.append((request.method, request.url.path))
+            if request.url.path == "/api/v1/auth/login":
+                assert request.method == "POST"
+                return httpx.Response(200, json={"token_type":"bearer","access_token":access})
+            assert request.method == "GET" and request.url.path == "/api/v1/auth/me"
+            assert request.headers["authorization"] == "Bearer "+access
+            return httpx.Response(200, json=dict(id=str(user), role="loan_officer", is_active=True,
+                is_verified=True, must_change_password=False, memberships=[dict(company_id=str(current_tenant),
+                branch_id=str(branch), role="loan_officer", is_active=True)]))
+        with patch.dict(os.environ, env, clear=True), httpx.Client(
+                transport=httpx.MockTransport(upstream), trust_env=False) as client:
+            storage = store()
+            inert = prepare_staff_config(company, plan, public, storage, os.environ)
+            assert not connections and not calls and inert.store is storage
+            assert inspect_independent_staff_storage(company, plan, inert, os.environ).ready
+            assert not inspect_independent_staff_storage(company, replace(plan,expected_role="wrong_fixture"),
+                                                       inert, os.environ).ready
+            for overrides in (
+                dict(staff_registration=None),
+                dict(staff_registration=replace(plan, company=foreign)),
+                dict(staff_registration=replace(plan, loanhub_key_sha256="0"*64)),
+                dict(staff_registration=replace(plan, persistent_session_policy_reviewed=False)),
+                dict(staff_public_key=None),
+                dict(staff_sessions=None),
+                dict(staff_sessions=staff_login_routes.StagingStaffSessionStore()),
+            ):
+                with pytest.raises(ValueError):
+                    create_app(**{**dict(staff_registration=plan, staff_public_key=public,
+                                         staff_sessions=storage), **overrides})
+            with patch.dict(os.environ, {"BATLOKOA_ATTENDANCE_MODE":"reviewed_production"}):
+                with pytest.raises(ValueError):
+                    create_app(staff_registration=plan, staff_public_key=public, staff_sessions=storage)
+
+            def worker():
+                # Each fresh module executes the real upstream router assembly
+                # with only the explicit tenant set, emulating a separate process.
+                # Replace the cached module app in this private test only.
+                spec = importlib.util.spec_from_file_location(
+                    "backend.app._independent_staff_review", original_main.__file__)
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                monkeypatch.setattr(original_main, "app", module.app)
+                candidate = store()
+                before = len(connections), len(calls)
+                app = create_app(staff_registration=plan, staff_public_key=public, staff_sessions=candidate)
+                assert app is module.app and (len(connections),len(calls)) == before
+                cfg = app.state.staff_login_config
+                assert cfg.store is candidate and cfg.client is None and cfg.verifier._client is None
+                assert cfg.verifier._use_staff_context is False and cfg.verifier._allow_unverified_company_owner is False
+                assert app.state.lending_mode == "read"
+                assert not getattr(app.state, "staff_attendance_enabled", False)
+                assert not getattr(app.state, "staff_account_creation_enabled", False)
+                assert app.state.staff_client_directory_enabled is True
+                assert app.state.staff_client_directory._client is None
+                assert not getattr(app.state, "staff_registration_identity_review_enabled", False)
+                assert not getattr(app.state, "borrower_portal", None)
+                assert sum(route.path == BUDGET for route in app.routes) == 1
+                with pytest.raises(ValueError):
+                    create_app(staff_registration=plan, staff_public_key=public, staff_sessions=candidate)
+                # Private test-only synthetic upstream after the public gate.
+                # This transport is never admitted/installed by the factory.
+                cfg.client = client
+                cfg.verifier._client = client
+                return app
+
+            first = worker()
+            async with browser(first) as online:
+                credentials = {"phone":"00000000","password":"synthetic-fixture"}
+                logged = await online.post("/api/v1/staff/login",json=credentials)
+                assert logged.status_code == 200 and access not in logged.text
+                saved = dict(online.cookies)
+                csrf = saved[staff_login_routes.CSRF_COOKIE]
+                headers = {"x-csrf-token":csrf}
+                scope = await online.post("/api/v1/staff/lending/access",json={},headers=headers)
+                assert scope.status_code == 200, scope.text
+                assert scope.json()["write"] is False and scope.json()["cash"] is False
+                assert scope.json()["create_staff"] is False
+                for path, body in (
+                    ("/api/v1/staff/attendance/clock-in",dict(branch_id=str(branch),
+                     latitude=0.0,longitude=0.0,accuracy_m=1.0,captured_at=datetime.now(timezone.utc).isoformat())),
+                    ("/api/v1/staff/clients/register",{}),
+                    ("/api/v1/loans/applications",{}),
+                    ("/api/v1/payments/intents",{}),
+                ):
+                    response = await online.post(path,json=body,headers=headers)
+                    assert response.status_code == 503, (path,response.status_code)
+            async with browser(worker(),cookies=saved) as restarted:
+                assert (await restarted.get("/api/v1/staff/session")).status_code == 200
+                assert (await restarted.post("/api/v1/staff/logout",headers=headers)).status_code == 200
+            async with browser(worker(),cookies=saved) as replay:
+                assert (await replay.get("/api/v1/staff/session")).status_code == 401
+            current_tenant = foreign
+            async with browser(worker()) as wrong:
+                denied = await wrong.post("/api/v1/staff/login",json=credentials)
+                assert denied.status_code == 401 and not wrong.cookies
+            assert set(calls) == {("POST","/api/v1/auth/login"),("GET","/api/v1/auth/me")}
+            with runtime.connect() as conn:
+                assert conn.execute("SELECT count(*) FROM staff_gateway_sessions").fetchone()[0] == 0
+
+
+@pytest.mark.asyncio
 async def test_existing_linked_grant_callback_restart_and_isolation(local_database, restricted_runtime):
     """Real persistent callback and vault with the actual opaque API contract."""
     from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE, approved_link_transport

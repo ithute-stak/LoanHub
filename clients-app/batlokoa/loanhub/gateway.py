@@ -211,13 +211,23 @@ def check_public_binding(company, auth, public_key, session_token_for, payroll_r
 
 
 def create_app(*, auth=None, public_key=None, session_token_for=None, payroll_review=None,
-               registration=None, issuer_metadata=None, signing_keys=None):
+               registration=None, issuer_metadata=None, signing_keys=None,
+               staff_registration=None, staff_public_key=None, staff_sessions=None):
     """Keep upstream login gates; refuse review-only paths in the public factory."""
     company = tenant(os.environ)
     check_public_binding(company, auth, public_key, session_token_for, payroll_review,
                          registration=registration, issuer_metadata=issuer_metadata,
                          signing_keys=signing_keys)
+    staff_config = None
+    if any(value is not None for value in (staff_registration, staff_public_key, staff_sessions)):
+        from .staff_runtime import prepare_staff_config
+        staff_config = prepare_staff_config(company, staff_registration,
+            staff_public_key, staff_sessions, os.environ)
     from backend.app.main import app
+    if staff_config is not None:
+        from .staff_runtime import attach_independent_staff
+        check_startup(app.state, company, auth)
+        attach_independent_staff(app, staff_registration, staff_config)
     return _bind(app, company, auth=auth, public_key=public_key, session_token_for=session_token_for)
 
 

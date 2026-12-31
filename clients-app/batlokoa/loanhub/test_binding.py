@@ -74,11 +74,37 @@ class BindingTest(unittest.TestCase):
         with patch.dict(os.environ, self.env, clear=True):
             for options in ({"payroll_review": object()}, {"public_key": self.key.public_key()},
                             {"session_token_for": lambda *_: None}, {"registration": object()},
-                            {"issuer_metadata": object()}, {"signing_keys": object()}):
+                            {"issuer_metadata": object()}, {"signing_keys": object()},
+                            {"staff_registration": object()}, {"staff_sessions": object()},
+                            {"staff_public_key": self.key.public_key()}):
                 # Reject before the cached upstream application is imported or
                 # a synthetic review adapter is ever attached.
                 with self.assertRaises(ValueError):
                     create_app(**options)
+
+    def test_independent_staff_registration_denies_legacy_and_partial_approvals(self):
+        from dataclasses import replace
+        from loanhub.staff_runtime import ApprovedStaffRegistration, validate_independent_registration
+        approved = ApprovedStaffRegistration(self.company, PUBLIC, API, "a"*64,
+            "fixture_schema", "fixture_role", True, True)
+        validate_independent_registration(self.company, approved, self.env)
+        for drift in (replace(approved, company=self.other),
+                      replace(approved, public_origin=PUBLIC+"/"),
+                      replace(approved, loanhub_origin="https://other.invalid"),
+                      replace(approved, loanhub_key_sha256="arbitrary"),
+                      replace(approved, expected_role="role;bad"),
+                      replace(approved, expected_schema=""),
+                      replace(approved, staff_identity_reviewed=False),
+                      replace(approved, persistent_session_policy_reviewed=False),
+                      replace(approved, client_directory_reviewed=1),
+                      replace(approved, identity_review_reviewed="true")):
+            with self.assertRaises(ValueError):
+                validate_independent_registration(self.company, drift, self.env)
+        for flag in ("BATLOKOA_EMPLOYEE_PILOT_MODE", "BATLOKOA_STAFF_SESSION_MODE",
+                     "BATLOKOA_ATTENDANCE_MODE", "BATLOKOA_LENDING_MODE",
+                     "BATLOKOA_EMPLOYEE_READONLY_DIRECTORY", "BATLOKOA_STAFF_NATIONAL_ID_CHECK"):
+            with self.assertRaises(ValueError):
+                validate_independent_registration(self.company, approved, {**self.env, flag: "enabled"})
 
     def test_reviewed_provider_urls_are_canonical_exact_origin(self):
         from loanhub.gateway import _reviewed_issuer_endpoint
