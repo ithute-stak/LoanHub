@@ -367,9 +367,10 @@ requires the minimal reviewed session, grant and OIDC rights, forbids
 approval-proof/audit access and permission delegation, and detects rights
 introduced by PUBLIC or an unreviewed added column. It requires row security
 to be active for the account-link relation. A database/catalog error fails
-closed without returning connection identifiers. The probe is not called
-automatically by the gateway, creates no connection/role, and does not access
-borrower rows. If asyncpg and psycopg are configured with different login
+closed without returning connection identifiers. The probe is not called automatically by the default or legacy alternate
+gateway factories, creates no connection/role, and does not access borrower
+rows. The explicit storage-admitted combined candidate below calls it
+during startup using its separately reviewed connections. If asyncpg and psycopg are configured with different login
 identities, each identity needs its own independently approved matching pool
 and probe.
 
@@ -708,9 +709,9 @@ database and login role and constrain the schema search path. Async TLS
 requires hostname verification and exactly the reviewed CA (including
 rejecting unexpected preloaded trust); sync libpq pins a verified CA
 descriptor, requires verify-full and disables GSS and client certificates.
-Neither accepts ambient PG options or caller DSNs. The async pool opens
-zero connections during application assembly/lifespan start and closes
-at shutdown. Existing links only; no JWT fallback, activation, document
+Neither accepts ambient PG options or caller DSNs. The async pool opens zero connections during assembly and closes at
+shutdown. The legacy alternate factory has a lazy pool; the explicit
+storage-admitted candidate below checks storage at lifespan start. Existing links only; no JWT fallback, activation, document
 delivery, loan applications, repayments, payments or disbursements.
 Staff/default image and original imported files are preserved.
 
@@ -860,3 +861,31 @@ operational identity grant, approve real tenant/link/retention/credential
 configuration, authorize payroll/document writes, or prove production
 routing. All synthetic secrets, certificates, cookies and data vanish with
 the disposable fixture.
+
+
+### Explicit storage-admitted independent runtime candidate
+
+The inactive independent Compose reference now specifies
+`loanhub.customer_bootstrap:create_admitted_combined_app` and Uvicorn
+`--lifespan on`. This is a distinct opt-in factory; the disabled image
+default and the earlier customer-only and combined factories are unchanged.
+Assembly still performs no network I/O. Before serving, its lifespan uses
+the exact configured customer pool and sync vault/staff stores to require
+the existing catalog structure, actual customer login/column ACLs,
+async/sync physical storage pairing and independent staff login/schema/ACL
+checks. Catalog transactions are read-only; the pairing check uses only a
+temporary nonblocking transaction advisory lock and releases it. There is
+no tenant/customer-row query, DDL, credential export, provider call or
+migration. Any missing report, incorrect effective role, schema mismatch,
+storage mismatch or connectivity failure fails startup with one redacted
+message. Passing this point-in-time gate is not persistent health or
+external operator approval.
+
+The packaged branch review exercises the admitted factory, denies actual
+synthetic missing customer/staff schemas, a distinct SCRAM login without
+the reviewed relation privileges and a wrong storage credential before
+the HTTP server starts. It then runs the existing isolated HTTPS
+outage/recovery/logout review with the proper restricted roles. Default
+factory behavior, financial write guards and independent mounts remain
+unchanged. The test-only denied mounts and role are disposable; never
+apply their SQL to an operational database.

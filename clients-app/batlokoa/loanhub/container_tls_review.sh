@@ -145,13 +145,15 @@ sudo chown 10001:10001 "$root/http-handoff.json"
 docker image inspect -f '{{json .Config.Cmd}}' batlokoa-gateway:review |
   python3 -c 'import json,sys; assert json.load(sys.stdin)[3] == "loanhub.gateway:create_app"'
 start_gateway() {
+  customer_variant=${1:-customer}
+  staff_variant=${2:-staff}
   docker run -d --pull=never --name "$runtime" --network "container:$db" \
     --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges=true \
-    --mount "type=bind,src=$root/client/customer,dst=/run/secrets/batlokoa-customer,readonly" \
-    --mount "type=bind,src=$root/client/staff,dst=/run/secrets/batlokoa-staff,readonly" \
+    --mount "type=bind,src=$root/client/$customer_variant,dst=/run/secrets/batlokoa-customer,readonly" \
+    --mount "type=bind,src=$root/client/$staff_variant,dst=/run/secrets/batlokoa-staff,readonly" \
     -e LOANHUB_BATLOKOA_COMPANY_ID=00000000-0000-4000-8000-000000000002 \
-    "$gateway_image" python -m uvicorn loanhub.customer_bootstrap:create_combined_app \
-    --factory --host 0.0.0.0 --port 8000 --no-proxy-headers --workers 1 >/dev/null
+    "$gateway_image" python -m uvicorn loanhub.customer_bootstrap:create_admitted_combined_app \
+    --factory --host 0.0.0.0 --port 8000 --no-proxy-headers --workers 1 --lifespan on >/dev/null
   test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$runtime")" = 0
   test "$(docker inspect -f '{{.Image}}' "$runtime")" = "$gateway_image"
 }
@@ -161,8 +163,35 @@ stop_gateway() {
   test "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$runtime")" = "false false"
   case "$(docker inspect -f '{{.State.ExitCode}}' "$runtime")" in 0|143) ;; *) exit 1;; esac
   docker logs "$runtime" 2>&1 | grep -q 'Application shutdown complete'
+  docker logs "$runtime" 2>&1 | grep -q 'Independent read-only storage admission passed'
   docker rm "$runtime" >/dev/null
 }
+reject_startup() {
+  start_gateway "$1" "$2"
+  attempt=0
+  while [ "$(docker inspect -f '{{.State.Running}}' "$runtime")" = true ]; do
+    attempt=$((attempt + 1))
+    if [ "$attempt" -ge 30 ]; then
+      echo "An unadmitted runtime did not fail startup" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  test "$(docker inspect -f '{{.State.ExitCode}}' "$runtime")" != 0
+  # A catalog or connection gate must reject with one sanitized message;
+  # an unrelated startup crash must not count as a passing negative case.
+  docker logs "$runtime" 2>&1 | grep -q 'Independent storage admission failed'
+  if docker logs "$runtime" 2>&1 | grep -q 'Independent read-only storage admission passed'; then
+    echo "An unapproved runtime passed storage admission" >&2
+    exit 1
+  fi
+  docker rm "$runtime" >/dev/null
+}
+reject_startup missing-customer-schema staff
+reject_startup unapproved-role staff
+reject_startup customer missing-staff-schema
+reject_startup wrong-password staff
+echo "Packaged startup denied missing customer/staff schema, unapproved role and bad storage credential"
 start_gateway
 attempt=0
 until docker exec "$runtime" python -B -c '

@@ -33,6 +33,7 @@ from tls_review_material import (
 HOST = "batlokoa-tls-review"
 OTHER = "batlokoa-tls-other"
 COMPANY = UUID("00000000-0000-4000-8000-000000000002")
+UNAPPROVED_ROLE = "tls_unapproved_login"
 MIGRATIONS = ("001_customer_account_links", "002_customer_sessions",
               "003_oidc_login_transactions", "004_customer_grants")
 
@@ -55,7 +56,7 @@ def _copy_variant(root, source, name, *, changes=None, files=None):
 def _schema_sql(migrations, staff_schema, passwords, subject, borrower):
     """Exact pinned schema files and shared synthetic ACL recipe; no live SQL."""
     rows = [f"REVOKE TEMP ON DATABASE {DB} FROM PUBLIC"]
-    for role, password in zip((C_ROLE, S_ROLE), passwords):
+    for role, password in zip((C_ROLE, S_ROLE, UNAPPROVED_ROLE), passwords):
         # Generated URL-safe literals only. Never accept supplied credentials.
         assert len(password) == 64 and password.isascii() and all(
             c.isalnum() or c in "_-" for c in password)
@@ -99,7 +100,7 @@ def prepare(root, migrations, staff_schema):
     _private_write(probe / "ca.pem", web_ca)
     _private_write(probe / "wrong-ca.pem", wrong_web_ca)
     ca, certificate, private_key = _certificate(HOST)
-    c_pass, s_pass = secrets.token_urlsafe(48), secrets.token_urlsafe(48)
+    c_pass, s_pass, wrong_role_password = (secrets.token_urlsafe(48) for _ in range(3))
     c_root, s_root, _, _, signer = _mounts(client, HOST, COMPANY, ca, c_pass, s_pass)
     _copy_variant(client, c_root, "foreign-host", changes={"database_host": OTHER})
     _copy_variant(client, s_root, "staff-foreign-host", changes={"database_host": OTHER})
@@ -108,6 +109,13 @@ def prepare(root, migrations, staff_schema):
                   files={"database-ca.pem": other_ca})
     _copy_variant(client, c_root, "wrong-password", files={"database-password": secrets.token_urlsafe(48).encode()})
     _copy_variant(client, c_root, "wrong-pin", changes={"database_ca_sha256": "0" * 64})
+    _copy_variant(client, c_root, "missing-customer-schema",
+                  changes={"expected_schema": "missing_review_customer"})
+    _copy_variant(client, s_root, "missing-staff-schema",
+                  changes={"expected_schema": "missing_review_staff"})
+    _copy_variant(client, c_root, "unapproved-role",
+                  changes={"expected_role": UNAPPROVED_ROLE},
+                  files={"database-password": wrong_role_password.encode()})
     subject, borrower, sid = uuid4(), uuid4(), uuid4()
     now = int(time.time())
     token = jwt.encode(dict(iss=customer.ISSUER, aud=customer.AUDIENCE, sub=str(subject), sid=str(sid),
@@ -134,7 +142,7 @@ def prepare(root, migrations, staff_schema):
     # database receives its admin password and server private key.
     for name, value in {"admin-password": secrets.token_urlsafe(48).encode(),
                         "server.crt": certificate, "server.key": private_key,
-                        "00-schema.sql": _schema_sql(migrations, staff_schema, (c_pass, s_pass), subject, borrower).encode()}.items():
+                        "00-schema.sql": _schema_sql(migrations, staff_schema, (c_pass, s_pass, wrong_role_password), subject, borrower).encode()}.items():
         _private_write(db / name, value)
     # Official postgres image init scripts execute only for a fresh PGDATA.
     # The temporary provisioning server is socket-only. TLS is configured
@@ -147,7 +155,7 @@ chmod 0600 "$PGDATA/server.crt" "$PGDATA/server.key"
 cat > "$PGDATA/pg_hba.conf" <<'HBA'
 local all all trust
 hostnossl all all 127.0.0.0/8 reject
-hostssl {DB} {C_ROLE},{S_ROLE} 127.0.0.1/32 scram-sha-256
+hostssl {DB} {C_ROLE},{S_ROLE},{UNAPPROVED_ROLE} 127.0.0.1/32 scram-sha-256
 host all all all reject
 HBA
 cat >> "$PGDATA/postgresql.conf" <<'CONF'

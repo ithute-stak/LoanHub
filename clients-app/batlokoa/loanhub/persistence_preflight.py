@@ -600,7 +600,8 @@ async def inspect_storage_pair(pool, connect, *, schema, expected_async_role, ex
     on failure. No durable rows, schemas, permissions or credentials change.
     The check is a point-in-time attestation of these two connections, not
     proof of future pool connections, role ACLs, key custody or release approval.
-    No production connection or startup hook is provided.
+    This helper does not construct connections or activate a server. The
+    explicit admitted factory can invoke it with its reviewed factories.
     """
     import secrets
 

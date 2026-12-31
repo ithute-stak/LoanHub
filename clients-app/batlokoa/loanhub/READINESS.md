@@ -767,3 +767,29 @@ Actual provider/tenant/link approval, managed distinct keys and retention,
 authorized government payroll/document integration and controlled staging
 sign-off/cutover remain external prerequisites. Do not infer production
 readiness or enable financial or registration writes from synthetic results.
+
+
+### Explicit read-only storage admission at opt-in startup
+
+The prior candidate `441c53b3f3ba9387e95bddc04a2ede8b10a0225e`
+passed the [combined packaged review](https://github.com/ithute-stak/LoanHub/actions/runs/52908049731/job/163798526684),
+including actual routed TLS, outage, replacement, local logout/cookie
+clearing and another replacement denying replay; 210 Flutter tests, 3
+persistent browser cases and the [39-case persistence job](https://github.com/ithute-stak/LoanHub/actions/runs/52908049731/job/163798527047)
+passed. [Full LoanHub exact-head CI](https://github.com/ithute-stak/LoanHub/actions/runs/52908056527) also succeeded.
+
+The latest candidate adds an explicit storage-admitted combined startup
+factory, not a change to the disabled image default or earlier factories.
+It requires the actual reviewed customer pool's catalog structure and
+effective role rights, paired synchronous/async storage, and actual
+independent staff role and schema. The inactive Compose model pins this
+factory and Uvicorn's required lifespan; only the explicit startup runs
+the read-only catalog/temporary pairing checks, before serving health or
+authenticated routes. Failures are redacted and prevent startup. CI uses
+only disposable TLS PostgreSQL, actual missing customer/staff schemas,
+an underprivileged synthetic role and incorrect synthetic password;
+no production DDL or credentials. Successful startup must show the
+admission marker and pass the real private HTTPS gate across replacement.
+No external provider/tenant/link approval, managed retention, authorized
+government payroll/document integration, operational staging or cutover
+is inferred. This candidate requires fresh exact-head CI.

@@ -16,7 +16,7 @@ services:
     profiles: [independent-review]
     image: "${BATLOKOA_GATEWAY_IMAGE:?Reviewed gateway image digest required}"
     pull_policy: never
-    command: ["python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_combined_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--workers", "1"]
+    command: ["python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_admitted_combined_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--workers", "1", "--lifespan", "on"]
     user: "10001:10001"
     networks: [isolated]
     read_only: true

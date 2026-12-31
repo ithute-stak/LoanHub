@@ -7,9 +7,9 @@ import sys
 from uuid import UUID
 
 COMMAND = [
-    "python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_combined_app",
+    "python", "-m", "uvicorn", "loanhub.customer_bootstrap:create_admitted_combined_app",
     "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers",
-    "--workers", "1",
+    "--workers", "1", "--lifespan", "on",
 ]
 TARGETS = {"/run/secrets/batlokoa-customer", "/run/secrets/batlokoa-staff"}
 SERVICES = {"company", "borrower", "gateway"}
@@ -103,6 +103,7 @@ def rejection_cases(model):
         (("services", "borrower", "command"), ["sh"]),
         (("services", "gateway", "entrypoint"), ["sh"]),
         (("services", "gateway", "command"), ["python", "-m", "uvicorn", "loanhub.gateway:create_app"]),
+        (("services", "gateway", "command"), COMMAND[:-1] + ["off"]),
         (("services", "gateway", "read_only"), False),
         (("services", "gateway", "user"), "0:0"),
         (("services", "gateway", "cap_drop"), []),

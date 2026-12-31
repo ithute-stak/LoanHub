@@ -357,8 +357,48 @@ def _check_combined(customer, staff):
         raise _reject()
 
 
-def _gateway(config, staff=None):
+async def _admit_storage(config, staff):
+    """Explicit combined runtime startup gate; not operator/release approval.
+
+    The exact configured pool and synchronous store factories are used.
+    Only existing catalog/read-only pairing checks run; no provision, DDL,
+    secret export, upstream provider or borrower-row read is attempted.
+    """
+    from .persistence_preflight import (
+        inspect_persistence_schema, inspect_runtime_permissions, inspect_staff_runtime,
+        inspect_storage_pair,
+    )
+    try:
+        schema = await inspect_persistence_schema(config.pool, schema=config.schema)
+        if schema.ready is not True:
+            raise RuntimeError()
+        rights = await inspect_runtime_permissions(config.pool, schema=config.schema,
+                                                    expected_role=config.role)
+        if rights.ready is not True:
+            raise RuntimeError()
+        paired = await inspect_storage_pair(config.pool, config.vault._connect,
+                                            schema=config.schema,
+                                            expected_async_role=config.role,
+                                            expected_sync_role=config.role)
+        if paired.ready is not True:
+            raise RuntimeError()
+        staff_rights = await asyncio.to_thread(
+            inspect_staff_runtime, staff.sessions._connect,
+            schema=staff.registration.expected_schema,
+            expected_role=staff.registration.expected_role,
+        )
+        if staff_rights.ready is not True:
+            raise RuntimeError()
+    except Exception:
+        # Do not expose schema names, endpoints, role details or underlying
+        # connection diagnostics to the gateway logs or HTTP clients.
+        raise RuntimeError("Independent storage admission failed") from None
+
+
+def _gateway(config, staff=None, *, require_storage_admission=False):
     from .gateway import create_app as gateway_factory
+    if require_storage_admission and staff is None:
+        raise _reject()
     staff_args = {}
     if staff is not None:
         _check_combined(config, staff)
@@ -371,8 +411,14 @@ def _gateway(config, staff=None):
 
     @asynccontextmanager
     async def lifespan(application):
-        async with config.pool.lifespan(), previous(application) as state:
-            yield state
+        async with config.pool.lifespan():
+            if require_storage_admission:
+                await _admit_storage(config, staff)
+                import logging
+                logging.getLogger("uvicorn.error").info(
+                    "Independent read-only storage admission passed")
+            async with previous(application) as state:
+                yield state
 
     app.router.lifespan_context = lifespan
     return app
@@ -390,3 +436,17 @@ def create_combined_app():
     customer = _assemble(MOUNT, os.environ)
     staff = staff_bootstrap._assemble(staff_bootstrap.MOUNT, os.environ)
     return _gateway(customer, staff)
+
+
+
+def create_admitted_combined_app():
+    """Explicit candidate requiring real storage admission before serving.
+
+    Import/assembly remain inert. Only an explicitly selected ASGI lifespan
+    opens configured storage connections, and failure prevents startup. The
+    default image and preflight-only alternative factories stay unchanged.
+    """
+    from . import staff_bootstrap
+    customer = _assemble(MOUNT, os.environ)
+    staff = staff_bootstrap._assemble(staff_bootstrap.MOUNT, os.environ)
+    return _gateway(customer, staff, require_storage_admission=True)
