@@ -1,6 +1,150 @@
 --- a/backend/app/lending_ui/app.js
 +++ b/backend/app/lending_ui/app.js
-@@ -296,6 +296,23 @@
+@@ -37,28 +37,78 @@
+ const value=(k,v)=>v==null?'—':amounts.has(k)?money(v):typeof v==='boolean'?(v?'Yes':'No'):Array.isArray(v)?v.join(', '):k==='status'?pretty(v):String(v);
+ function el(tag,text='',cls=''){const e=document.createElement(tag);e.textContent=text;e.className=cls;return e}
+ let access,view='dashboard',page=0,rows=[],generation=0,posting=false,query='',filter='',serverQuery='';
++class DiscardedView extends Error {}
+ function message(e){
++ if(e instanceof DiscardedView)return;
+  const node=modal.open?$('#alert'):$('#notice');node.classList.add('error');node.textContent=e.message||'Unable to contact LoanHub.';
+ }
+ function button(title,action,cls=''){
+  const b=el('button',title,cls);b.type='button';b.onclick=async()=>{
+- if(b.disabled||posting)return;b.disabled=true;
++ if(b.disabled||posting)return;
++ if(hostFrame&&!currentScope())return;
++ b.disabled=true;
+  try{await action()}catch(e){message(e)}finally{b.disabled=false}
+  };return b
+ }
+-function expire(){generation++;portfolioFilters=null;rows=[];modal.close();panel.replaceChildren();for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();access=null;syncMenu();$('#scope').textContent='Sign in again through Staff home'}
+-let initialProof;
+-function readProof(){return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1]}
+-setInterval(()=>{if(access&&readProof()!==initialProof)expire()},2000);
++let scopeEnded=false,dialogRevision=0,initialProof;
++function expire(){
++ if(hostFrame&&scopeEnded)return;
++ if(hostFrame)scopeEnded=true;
++ generation++;portfolioFilters=null;rows=[];
++ if(modal.open)modal.close();
++ panel.replaceChildren();
++ for(const n of ['nav','#toolbar','#metrics','#records','footer'])$(n).replaceChildren();
++ access=null;syncMenu();
++ if(hostFrame){
++   $('#notice').textContent='';$('#receipt').textContent='';$('h1').textContent='Staff workspace';
++   $('h2').textContent='';$('#alert').textContent='';
++ }
++ $('#scope').textContent='Sign in again through Staff home'
++}
++function readProof(){
++ if(!hostFrame)return document.cookie.split('; ').find(x=>x.startsWith('__Host-batlokoa_staff_csrf='))?.split('=')[1];
++ try{
++   const entries=document.cookie.split(';').map(x=>x.trim()).filter(x=>x.startsWith('__Host-batlokoa_staff_csrf='));
++   if(entries.length!==1)return undefined;
++   const value=entries[0].slice('__Host-batlokoa_staff_csrf='.length);
++   return /^[A-Za-z0-9_-]+$/.test(value)?value:undefined
++ }catch(_){return undefined}
++}
++// An integrated document never rebinds to a replacement browser session.
++// This display check supplements (and never replaces) the server's auth.
++function currentScope(){
++ if(!hostFrame)return true;
++ if(scopeEnded)return false;
++ if(!initialProof||readProof()!==initialProof){expire();return false}
++ return true
++}
++function discardUnlessCurrent(requested,dialog){
++ if(hostFrame&&(!currentScope()||requested!==generation||
++    (dialog!==null&&(!modal.open||dialog!==dialogRevision))))throw new DiscardedView()
++}
++function observeScope(){
++ if(hostFrame){
++   if(!scopeEnded&&initialProof)currentScope()
++ }else if(access&&readProof()!==initialProof)expire()
++}
++setInterval(observeScope,2000);
++if(hostFrame){
++ window.addEventListener('focus',observeScope);
++ document.addEventListener('visibilitychange',observeScope);
++}
+ async function call(op,payload={},pdf=false,retry=true){
+- const requested=generation;
+- const proof=readProof();if(!initialProof)initialProof=proof;
++ const requested=generation,requestedDialog=modal.open?dialogRevision:null;
++ const proof=readProof();if(!initialProof&&!scopeEnded)initialProof=proof;
++ if(hostFrame)discardUnlessCurrent(requested,requestedDialog);
+  if(!proof||proof!==initialProof){expire();throw Error('Staff sign-in required.')}
+  const file=payload.file;
+  const route=op==='create-staff'?'../manage/members':file?'upload/'+payload.target+'/'+payload.choice:op;
+  const headers={'Content-Type':file?file.type:'application/json','X-CSRF-Token':decodeURIComponent(proof)};
+  if(file)headers['X-Account-Reference']=payload.confirm;
+- const res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)});
++ let res;
++ try{res=await fetch('./'+route,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers,body:file||JSON.stringify(payload),signal:AbortSignal.timeout(35000)})}
++ catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++ discardUnlessCurrent(requested,requestedDialog);
+  if(requested===generation && op.endsWith('-overview')){
+    const ref=res.headers.get('X-Batlokoa-Request');
+    if(ref)$('#receipt').textContent='Gateway '+res.status+' · Ref '+ref;
+@@ -68,6 +118,7 @@
+    if(Number.isInteger(seconds)&&seconds>0&&seconds<=90){
+      $('#notice').textContent='LoanHub is busy. Retrying this view in '+seconds+' seconds…';
+      await new Promise(resolve=>setTimeout(resolve,seconds*1000));
++     discardUnlessCurrent(requested,requestedDialog);
+      if(requested!==generation)return null;
+      return call(op,payload,pdf,false);
+    }
+@@ -76,6 +127,7 @@
+  if(res.status===401)expire();
+  if(res.status===403){
+  const reason=await res.json().catch(()=>null);
++ discardUnlessCurrent(requested,requestedDialog);
+  if(reason?.code==='STAFF_IDENTITY_UNVERIFIED'){
+  expire();
+  $('#scope').textContent='Staff verification required';
+@@ -91,10 +143,15 @@
+  if(res.status===409&&op==='register')throw Error('Check the directory for an existing national ID or phone number before trying again.');
+  if(!res.ok)throw Error(({413:'File exceeds 5 MiB.',415:'Choose a PDF, PNG or JPEG.',401:'Session expired. Return to Staff home.',403:'Access denied for this role, branch or session.',404:'Record unavailable.',409:'LoanHub blocked this action. Refresh and check policy requirements.',422:'Check the amount, dates, reference and required fields.',429:'Please wait before trying again.',503:'Lending is unavailable for this deployment or session.'})[res.status]||'LoanHub did not confirm this request.');
+  if(pdf){
+-  const blob=await res.blob();if(!['application/pdf','image/jpeg','image/png'].includes(blob.type))throw Error('Document unavailable.');
++  let blob;
++  try{blob=await res.blob()}catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++  discardUnlessCurrent(requested,requestedDialog);if(!['application/pdf','image/jpeg','image/png'].includes(blob.type))throw Error('Document unavailable.');
+   const a=el('a');a.href=URL.createObjectURL(blob);a.download='Batlokoa-'+op+'.'+({'image/jpeg':'jpg','image/png':'png'}[blob.type]||'pdf');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);return
+  }
+- return res.json()
++ let data;
++ try{data=await res.json()}catch(error){discardUnlessCurrent(requested,requestedDialog);throw error}
++ discardUnlessCurrent(requested,requestedDialog);
++ return data
+ }
+ function details(obj){
+  const list=el('dl');for(const [k,v] of Object.entries(obj)){
+@@ -114,11 +171,13 @@
+  }wrap.append(t);return wrap
+ }
+ function show(title,...children){
++ if(hostFrame&&!currentScope())return;
++ dialogRevision++;
+  $('h2').textContent=title;panel.replaceChildren(...children);$('#alert').textContent='';
+  if(!modal.open)modal.showModal();modal.scrollTop=0
+ }
+ $('#close').onclick=()=>{if(!posting)modal.close()};
+-modal.onclose=()=>{panel.replaceChildren();modal.querySelector("h2").textContent=''};
++modal.onclose=()=>{if(hostFrame&&modal.open)return;dialogRevision++;panel.replaceChildren();modal.querySelector("h2").textContent=''};
+ modal.oncancel=e=>{if(posting)e.preventDefault()};
+ function controls(...items){const d=el('div','','actions');d.append(...items.filter(Boolean));return d}
+ function draw(){
+@@ -289,6 +348,7 @@
+  ['acknowledged','I verified this customer in person and checked their registered phone and current KYC','checkbox']])))
+ }
+ async function openRow(r,fromClient=false){
++ if(hostFrame&&(!currentScope()||!access))return;
+  const view=fromClient?'loans':document.querySelector('nav .active').dataset.view;
+  const a=access, target=r.id, actions=controls(), children=[details(r),actions];
+  const add=(name,f)=>actions.append(button(name,f));
+@@ -296,6 +356,23 @@
   const act=(name,op,fields=[],extra={})=>add(name,()=>form(name,r,op,fields,extra));
   let title=r.case_reference||r.loan_reference||r.full_name||r.application_reference||r.name||r.contract_number;
   if(view==='clients'&&r.status==='active')add('Documents',()=>documents(r));
@@ -24,6 +168,21 @@
   if(!hostFrame&&view==='clients'&&r.status==='active')add('KYC review',async()=>{
   const review=await call('kyc',{target});
   const items=[details(r),details(review)];
+@@ -410,11 +487,13 @@
+ const reloadButton=$('#reload');
+ async function refreshView(){
+  if(posting||modal.open||reloadButton.disabled)return;
++ if(hostFrame&&scopeEnded)return;
++ if(hostFrame&&initialProof&&!currentScope())return;
+  if(!access){location.reload();return}
+  reloadButton.disabled=true;
+  try{await load()}catch(e){message(e)}finally{reloadButton.disabled=false}
+ }
+ reloadButton.onclick=refreshView;
+ if(hostFrame)hostFrame.addEventListener('batlokoa-refresh',refreshView);
+-window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
++window.addEventListener('pageshow',e=>{if(e.persisted&&(!hostFrame||currentScope()))location.reload()});
+ start().catch(message)
 --- a/backend/app/auth_routes.py
 +++ b/backend/app/auth_routes.py
 @@ -106,13 +106,18 @@

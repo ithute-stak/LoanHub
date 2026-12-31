@@ -477,15 +477,16 @@
    final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
    final void Function(String, int) save;
    final RecordMap item;
-@@ -380,6 +496,7 @@
+@@ -380,6 +496,8 @@
    }
  
    Future<void> fetchDocument() async {
-+    if (!widget.documentsAvailable || widget.displayCurrent?.call() == false) return;
++    if (!widget.documentsAvailable) return;
++    if (widget.displayCurrent?.call() == false) return;
      setState(() {
        busy = true;
        error = null;
-@@ -390,23 +507,25 @@
+@@ -390,23 +508,25 @@
      try {
        final data = await widget.request('$path/agreements/review',
          data: {'id': widget.item['id']}, csrf: widget.csrf);
@@ -514,7 +515,7 @@
      final data = review!;
      final item = data['agreement'];
      final signer = name.text.trim();
-@@ -419,18 +538,18 @@
+@@ -419,18 +539,18 @@
          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign agreement')),
        ],
      ));
@@ -536,7 +537,7 @@
        setState(() {
          busy = false;
          error = e == 422 ? 'Use your full name as registered with Batlokoa.'
-@@ -458,7 +577,9 @@
+@@ -458,7 +578,9 @@
            if (item['company_signed_at'] != null) Text('Company signature • ${day(item["company_signed_at"])}'),
            if (finished) const Text('Your electronic signature was recorded.'),
            const SizedBox(height: 20),

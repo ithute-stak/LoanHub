@@ -1004,3 +1004,53 @@ require exact-head reviewed CI. The mechanism cannot guarantee instant
 remote revocation without a locally observed proof change or lease expiry.
 No real tenants, providers, credentials, records, or environments were
 accessed; no new operational acceptance evidence is claimed.
+
+The borrower candidate `f6ac2ca1e960e010b2094fe537c3f95b82f488a5`
+passed [both integrated jobs](https://github.com/ithute-stak/LoanHub/actions/runs/52964143554):
+[SDK/browser](https://github.com/ithute-stak/LoanHub/actions/runs/52964143554/job/163983977415)
+224 widgets passed (eight new), 152 analyzer infos, no warnings/errors;
+seven existing widget tap warnings and three wasm dry-run notices.
+Both normal portal and test-only payroll bundles compiled. The standalone
+and persistent synthetic private-browser borrower schedule cleared when
+the cookie pair changed, without an extra request; four persistent browser
+journeys passed including the original login, denial, payroll and logout
+cases. [PostgreSQL](https://github.com/ithute-stak/LoanHub/actions/runs/52964143554/job/163983977056)
+40 passed, ten warnings, no skips. Full LoanHub CI on the prior candidate
+was still in progress when the follow-up was prepared. The exact follow-up
+revision needs its own complete acceptance.
+
+### Integrated lending workspace read isolation and regression coverage
+
+The imported staff lending frame's existing read-only KYC action already
+dismissed a stale result, but other read-only loan/document metadata actions
+could finish after a dialog was closed or a different client opened. The
+staged integrated frame now checks its opening proof and dialog/view
+generation before and after the request, body decode and download decision;
+it discards late errors as well as responses, clears records on observed
+proof loss (including focus and visibility changes), and cannot silently
+reload into a replacement account after local invalidation. The ordinary
+upstream source is still pinned, and no lending/document delivery or money
+operation becomes authorized by this display safeguard.
+
+Local fresh-stage test evidence: **18/18 Node DOM contract cases** (13 new)
+cover same-scope client loans/document metadata, close/switch/session races,
+late JSON/transport, proof loss and duplicate treatment, and no rebind.
+**17/17 static contracts**, including the contained **19 customer** and
+**8 staff** synthetic ASGI cases, passed. Two pre-existing static
+assertions were stale after the earlier approved real synthetic OIDC
+journey and immutable budget snapshot: they now require the exact two-host
+loopback-only resolver with catch-all rejection, and both complete
+unfiltered immutable debt lists plus change invalidation. None of the
+original security assertions was removed; the original explicit document
+availability return guard remains. A first direct invocation using
+`node --test` treated the fixture as another test file; the supported
+`node portal.test.cjs <staged-fixture>` command passed. No actual provider
+or record access occurred.
+
+The existing branch-only integrated review now includes those previously
+omitted static and DOM contracts inside its existing no-egress test
+namespace. The only additional test dependency is PyYAML (already used by
+the static contract); no trigger, permission, release, workflow jobs or
+deployment changes. Local YAML equivalence verified. Fresh exact-head CI
+must confirm the expanded gate and all existing SDK/persistence/browser
+acceptance. All operational approval requirements remain open.

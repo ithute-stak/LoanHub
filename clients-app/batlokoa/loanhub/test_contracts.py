@@ -98,7 +98,13 @@ class Contracts(unittest.TestCase):
         self.assertNotIn("--ignore-certificate-errors", browser)
         self.assertNotIn("--disable-web-security", browser)
         self.assertIn("server.listen(0,'127.0.0.1'", browser)
-        self.assertIn("MAP batlokoa.co.ls 127.0.0.1, MAP * ~NOTFOUND", browser)
+        # The synthetic cross-origin identity journey adds exactly one
+        # additional loopback host. All other names remain unresolvable.
+        self.assertIn(
+            "'--host-resolver-rules=MAP batlokoa.co.ls 127.0.0.1, '+"
+            "(oidc?'MAP auth.ithute.co.ls 127.0.0.1, ':'')+'MAP * ~NOTFOUND'",
+            browser)
+        self.assertEqual(browser.count("--host-resolver-rules="), 1)
         self.assertIn("window.isSecureContext", browser)
         self.assertIn("document.cookie", browser)
         self.assertIn("assert.deepEqual(crossOrigin,[])", browser)
@@ -180,7 +186,24 @@ class Contracts(unittest.TestCase):
             # Registration's capture contract rejects hidden retained debt rows.
             payload = (Path(work) / "lib/staff_client_registration_payload.dart").read_text()
             self.assertIn("!hasExistingLoans && externalDebts.isNotEmpty", payload)
-            self.assertRegex(page, r"instalments: _externalDebt\.map")
+            # Both advisory dialogs capture every retained row in an
+            # immutable list (even when the has-loans flag is off), pass
+            # it without filtering, and invalidate if the rows change.
+            for method, boundary in (("_openManualReview", "bool get _governmentPreparationAvailable"),
+                                     ("_openGovernmentReview", "bool _hasExistingLoans")):
+                body = page.split(f"Future<void> {method}()", 1)[1].split(boundary, 1)[0]
+                self.assertIn("final loans = _hasExistingLoans;", body)
+                self.assertIn(
+                    "final payments = List<String>.unmodifiable(\n"
+                    "        _externalDebt.map((row) => row['installment_amount']!.text));",
+                    body)
+                self.assertIn("instalments: payments", body)
+                self.assertIn("hasLoans: loans", body)
+                self.assertIn("scopeCurrent: scopeCurrent", body)
+                self.assertIn("loans == _hasExistingLoans", body)
+                self.assertIn(
+                    "listEquals(payments, _externalDebt.map((row) => row['installment_amount']!.text).toList())",
+                    body)
             self.assertIn("!widget.hasLoans && widget.instalments.isNotEmpty", dialog)
             self.assertIn("if (_payrollAvailable && tracked != null) FilledButton", dialog)
             self.assertIn("Re-enable existing loans or remove the retained debt entries", dialog)
