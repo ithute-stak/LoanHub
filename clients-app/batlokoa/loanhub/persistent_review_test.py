@@ -944,7 +944,7 @@ async def test_independent_staff_factory_without_attendance_release(monkeypatch)
                 assert app.state.staff_client_directory._client is None
                 assert not getattr(app.state, "staff_registration_identity_review_enabled", False)
                 assert not getattr(app.state, "borrower_portal", None)
-                assert sum(route.path == BUDGET for route in app.routes) == 1
+                assert sum(getattr(route, "path", None) == BUDGET for route in app.routes) == 1
                 with pytest.raises(ValueError):
                     create_app(staff_registration=plan, staff_public_key=public, staff_sessions=candidate)
                 # Private test-only synthetic upstream after the public gate.
