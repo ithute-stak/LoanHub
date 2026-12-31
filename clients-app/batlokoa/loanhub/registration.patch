@@ -181,68 +181,202 @@
              key: const Key('register-existing-loans'),
 --- a/lib/borrower_web.dart
 +++ b/lib/borrower_web.dart
-@@ -51,7 +51,8 @@
+@@ -2,6 +2,7 @@
+ import 'dart:convert';
+ import 'dart:math';
+ 
++import 'package:flutter/foundation.dart' show kIsWeb;
+ import 'package:flutter/material.dart';
+ import 'package:http/http.dart' as http;
+ 
+@@ -51,42 +52,126 @@
  }
  
  class BorrowerHome extends StatefulWidget {
 -  const BorrowerHome({super.key});
-+  const BorrowerHome({super.key, this.request = gateway});
++  const BorrowerHome({super.key, this.request = gateway, this.readProof});
++  final String? Function()? readProof;
 +  final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
    @override
    State<BorrowerHome> createState() => _BorrowerHomeState();
  }
-@@ -59,7 +60,7 @@
- class _BorrowerHomeState extends State<BorrowerHome> {
+ 
+-class _BorrowerHomeState extends State<BorrowerHome> {
++class _BorrowerHomeState extends State<BorrowerHome> with WidgetsBindingObserver {
    RecordMap? account;
    String? message;
 -  bool busy = true;
 +  bool busy = false;
    bool login = false;
    Timer? expiry;
++  Timer? scopeWatch;
++  Stopwatch? leaseElapsed;
++  Duration? leaseLifetime;
++  String? expectedProof;
++  int generation = 0;
++
++  // This is only a local display binding, never an authentication credential.
++  // The gateway still authenticates the HttpOnly cookie on every request.
++  String? Function()? get proofReader =>
++      widget.readProof ?? (kIsWeb ? borrowerSessionProof : null);
++
++  String? readProof() {
++    try {
++      return proofReader?.call();
++    } catch (_) {
++      return null;
++    }
++  }
++
++  bool get leaseExpired => leaseElapsed != null &&
++      leaseElapsed!.elapsed >= leaseLifetime!;
++  bool get proofChanged => proofReader != null && readProof() != expectedProof;
++
++  void stopLease() {
++    expiry?.cancel();
++    expiry = null;
++    scopeWatch?.cancel();
++    scopeWatch = null;
++    leaseElapsed = null;
++    leaseLifetime = null;
++  }
  
-@@ -85,8 +86,11 @@
+   @override
+   void dispose() {
+-    expiry?.cancel();
++    WidgetsBinding.instance.removeObserver(this);
++    stopLease();
++    generation++;
+     super.dispose();
+   }
+ 
+-  void clearSessionView() {
++  void clearSessionView({bool changed = false}) {
+     if (!mounted) return;
++    generation++;
++    stopLease();
++    expectedProof = null;
++    final home = ModalRoute.of(context);
+     setState(() {
+       account = null;
++      busy = false;
+       login = true;
++      message = changed ? 'Your borrower session changed. Sign in again.'
++          : 'Your borrower session expired. Sign in again.';
+     });
+-    Navigator.of(context).popUntil((route) => route.isFirst);
++    // Close private child routes and dialogs, but not a containing app route.
++    if (home != null && home.isActive) {
++      Navigator.of(context).popUntil((route) => identical(route, home));
++    }
++  }
++
++  bool ensureScope() {
++    if (!mounted) return false;
++    final changed = proofChanged;
++    if (changed || leaseExpired) {
++      clearSessionView(changed: changed);
++      return false;
++    }
++    return true;
++  }
++
++  bool childCurrent(RecordMap current, int opened) =>
++      mounted && generation == opened && identical(account, current) && ensureScope();
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    if (state == AppLifecycleState.resumed && (scopeWatch != null || expiry != null)) {
++      ensureScope();
++    }
+   }
+ 
+   @override
+   void initState() {
+     super.initState();
++    WidgetsBinding.instance.addObserver(this);
+     refresh();
    }
  
    Future<void> refresh({bool logout = false}) async {
+-    expiry?.cancel();
 +    // Ignore duplicate taps before the next frame disables the controls.
 +    if (!mounted || busy) return;
-     expiry?.cancel();
++    if (account != null && !ensureScope()) return;
      final csrf = account?['csrf'];
++    final startedProof = readProof();
++    if (account != null && proofReader != null && startedProof != expectedProof) {
++      clearSessionView(changed: true);
++      return;
++    }
++    final attempt = ++generation;
 +    final elapsed = Stopwatch()..start();
++    expectedProof = startedProof;
++    if (logout) {
++      // The removal of the cookie is expected; the private view is already
++      // gone. A failed sign-out cannot automatically reopen another account.
++      stopLease();
++    } else if (proofReader != null) {
++      scopeWatch?.cancel();
++      scopeWatch = Timer.periodic(const Duration(seconds: 1), (_) => ensureScope());
++    }
      setState(() {
        busy = true;
        login = false;
-@@ -95,15 +99,23 @@
+@@ -95,21 +180,42 @@
      });
      try {
        if (logout) {
 -        await gateway('/api/v1/auth/logout', data: {}, csrf: csrf);
 +        await widget.request('/api/v1/auth/logout', data: {}, csrf: csrf);
-+        if (!mounted) return;
++        if (!mounted || generation != attempt) return;
          login = true;
        } else {
 -        account = await gateway(path);
 -        if (mounted) {
 -          expiry = Timer(Duration(seconds: account!['expires_in']), clearSessionView);
--        }
 +        final result = await widget.request(path);
-+        if (!mounted) return;
++        if (!mounted || generation != attempt || !ensureScope()) return;
++        // An accepted private view must bind the response to the same
++        // script-visible proof before and after the authenticated request.
++        if (proofReader != null && (startedProof == null || startedProof.isEmpty ||
++            result['csrf'] != startedProof)) {
++          clearSessionView(changed: true);
++          return;
+         }
 +        final lifetime = result['expires_in'];
-+        // The integrated gateway caps each private display lease at five
-+        // minutes. Conservatively include elapsed request/response time.
++        // Include request/response time. Keep the old lease active while
++        // refreshing: a late response cannot revive an expired display.
 +        if (lifetime is! int || lifetime <= 0 || lifetime > 300) throw 403;
 +        final remaining = Duration(seconds: lifetime) - elapsed.elapsed;
 +        if (remaining <= Duration.zero) throw 403;
++        expiry?.cancel();
++        leaseElapsed = Stopwatch()..start();
++        leaseLifetime = remaining;
 +        account = result;
 +        expiry = Timer(remaining, clearSessionView);
        }
      } catch (e) {
-+      if (!mounted) return;
-       login = e == 401;
+-      login = e == 401;
++      if (!mounted || generation != attempt) return;
++      if (!logout && !ensureScope()) return;
++      stopLease();
++      login = logout || e == 401;
        message = logout ? 'Sign-out could not be confirmed. Close this browser.'
++          : e == 401 ? null
            : e == 403 ? 'We could not verify your Batlokoa client account. Please contact your branch.'
-@@ -138,11 +150,7 @@
+           : 'Loan information is unavailable. Try again later.';
+     } finally {
+-      if (mounted) setState(() => busy = false);
++      if (mounted && generation == attempt) setState(() => busy = false);
+     }
+   }
+ 
+@@ -136,13 +242,10 @@
+               const SizedBox(height: 12),
+               const Text('Sign in with your linked account to track applications, check repayment dates and review agreements.', textAlign: TextAlign.center),
                const SizedBox(height: 20),
++              if (message != null) Text(message!, textAlign: TextAlign.center),
                FilledButton(onPressed: signIn, child: const Text('Sign in to Batlokoa')),
                const SizedBox(height: 12),
 -              OutlinedButton(onPressed: () => showDialog<void>(
@@ -254,36 +388,155 @@
              ]
              else if (current == null) ...[
                Text(message ?? 'Please try again.'),
-@@ -186,7 +194,8 @@
+@@ -151,9 +254,12 @@
+               if (current['product'] != null)
+                 FilledButton.icon(icon: const Icon(Icons.add), label: const Text('Apply for a loan'),
+                   onPressed: () async {
++                    if (!ensureScope()) return;
++                    final opened = generation;
+                     await Navigator.of(context).push(MaterialPageRoute<void>(
+-                      builder: (_) => ApplicationForm(current['product'], current['csrf'])));
+-                    if (mounted) await refresh();
++                      builder: (_) => ApplicationForm(current['product'], current['csrf'],
++                        displayCurrent: () => childCurrent(current, opened))));
++                    if (childCurrent(current, opened)) await refresh();
+                   }),
+               const SizedBox(height: 20),
+               Text('Balances and repayments', style: Theme.of(context).textTheme.titleLarge),
+@@ -185,9 +291,13 @@
+                   subtitle: Text(row['can_sign'] == true ? 'Ready to review and sign' : statusLabel(row['status'])),
                    trailing: const Icon(Icons.chevron_right),
                    onTap: () async {
++                    if (!ensureScope()) return;
++                    final opened = generation;
                      await Navigator.of(context).push(MaterialPageRoute<void>(
 -                      builder: (_) => AgreementPage(row, current['csrf'])));
+-                    if (mounted) await refresh();
 +                      builder: (_) => AgreementPage(row, current['csrf'],
-+                        documentsAvailable: current['agreement_documents_available'] == true)));
-                     if (mounted) await refresh();
++                        documentsAvailable: current['agreement_documents_available'] == true,
++                        displayCurrent: () => childCurrent(current, opened))));
++                    if (childCurrent(current, opened)) await refresh();
                    },
                  )),
-@@ -355,7 +364,9 @@
+             ],
+@@ -199,7 +309,8 @@
+ }
+ 
+ class ApplicationForm extends StatefulWidget {
+-  const ApplicationForm(this.product, this.csrf, {super.key});
++  const ApplicationForm(this.product, this.csrf, {super.key, this.displayCurrent});
++  final bool Function()? displayCurrent;
+   final RecordMap product;
+   final String csrf;
+   @override
+@@ -226,6 +337,7 @@
+   }
+ 
+   void review() {
++    if (widget.displayCurrent?.call() == false) return;
+     final p = widget.product;
+     final parts = amount.text.trim().split('.');
+     final valid = RegExp(r'^\d{1,10}(\.\d{1,2})?$').hasMatch(amount.text.trim());
+@@ -249,15 +361,16 @@
+   }
+ 
+   Future<void> send() async {
++    if (busy || widget.displayCurrent?.call() == false) return;
+     setState(() { busy = true; error = null; });
+     try {
+       final result = await gateway('$path/applications', data: proposal, csrf: widget.csrf);
+-      if (!mounted) return;
++      if (!mounted || widget.displayCurrent?.call() == false) return;
+       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+         content: Text('Request received • ${result["application"]["reference"]}')));
+       Navigator.of(context).pop();
+     } catch (e) {
+-      if (!mounted) return;
++      if (!mounted || widget.displayCurrent?.call() == false) return;
+       setState(() {
+         busy = false;
+         uncertain = uncertain || (e != 409 && e != 422 && e != 401 && e != 403);
+@@ -294,7 +407,7 @@
+               final now = DateTime.now();
+               final chosen = await showDatePicker(context: context,
+                 firstDate: now.add(const Duration(days: 1)), lastDate: now.add(const Duration(days: 365)));
+-              if (mounted && chosen != null) setState(() => date = chosen);
++              if (mounted && chosen != null && widget.displayCurrent?.call() != false) setState(() => date = chosen);
+             }, child: Text(date == null ? 'Choose first payment date' : date.toString().split(' ').first)),
+           ] else ...[
+             Text('${money(row["amount_minor"])} over ${row["months"]} months'),
+@@ -355,7 +468,10 @@
  }
  
  class AgreementPage extends StatefulWidget {
 -  const AgreementPage(this.item, this.csrf, {super.key, this.request = gateway, this.save = saveCopy});
 +  const AgreementPage(this.item, this.csrf, {super.key, this.request = gateway, this.save = saveCopy,
-+    this.documentsAvailable = true});
++    this.documentsAvailable = true, this.displayCurrent});
++  final bool Function()? displayCurrent;
 +  final bool documentsAvailable;
    final Future<RecordMap> Function(String, {RecordMap? data, String? csrf}) request;
    final void Function(String, int) save;
    final RecordMap item;
-@@ -380,6 +391,7 @@
+@@ -380,6 +496,7 @@
    }
  
    Future<void> fetchDocument() async {
-+    if (!widget.documentsAvailable) return;
++    if (!widget.documentsAvailable || widget.displayCurrent?.call() == false) return;
      setState(() {
        busy = true;
        error = null;
-@@ -458,7 +470,9 @@
+@@ -390,23 +507,25 @@
+     try {
+       final data = await widget.request('$path/agreements/review',
+         data: {'id': widget.item['id']}, csrf: widget.csrf);
+-      if (mounted) setState(() => review = data);
++      if (mounted && widget.displayCurrent?.call() != false) setState(() => review = data);
+     } catch (e) {
+-      if (mounted) setState(() => error = e == 401 || e == 403
++      if (mounted && widget.displayCurrent?.call() != false) setState(() => error = e == 401 || e == 403
+         ? 'Return to My loans and sign in again.'
+         : 'The agreement is unavailable. Refresh your account or contact your branch.');
+     } finally {
+-      if (mounted) setState(() => busy = false);
++      if (mounted && widget.displayCurrent?.call() != false) setState(() => busy = false);
+     }
+   }
+ 
+   void download() {
++    if (widget.displayCurrent?.call() == false) return;
+     final data = review!;
+     widget.save(data['pdf'], data['agreement']['version']);
+     setState(() => downloaded = true);
+   }
+ 
+   Future<void> sign() async {
++    if (widget.displayCurrent?.call() == false) return;
+     final data = review!;
+     final item = data['agreement'];
+     final signer = name.text.trim();
+@@ -419,18 +538,18 @@
+         FilledButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('Sign agreement')),
+       ],
+     ));
+-    if (confirmed != true || !mounted) return;
++    if (confirmed != true || !mounted || widget.displayCurrent?.call() == false) return;
+     setState(() { busy = true; error = null; });
+     try {
+       await widget.request('$path/agreements/sign', csrf: widget.csrf, data: {
+         'id': item['id'], 'review_id': data['review_id'], 'version': item['version'],
+         'consent': true, 'signature_name': signer,
+       });
+-      if (!mounted) return;
++      if (!mounted || widget.displayCurrent?.call() == false) return;
+       finished = true;
+       await fetchDocument();
+     } catch (e) {
+-      if (!mounted) return;
++      if (!mounted || widget.displayCurrent?.call() == false) return;
+       setState(() {
+         busy = false;
+         error = e == 422 ? 'Use your full name as registered with Batlokoa.'
+@@ -458,7 +577,9 @@
            if (item['company_signed_at'] != null) Text('Company signature • ${day(item["company_signed_at"])}'),
            if (finished) const Text('Your electronic signature was recorded.'),
            const SizedBox(height: 20),
@@ -296,7 +549,11 @@
            else ...[
 --- a/test/borrower_agreement_test.dart
 +++ b/test/borrower_agreement_test.dart
-@@ -3,6 +3,83 @@
+@@ -1,8 +1,252 @@
++import 'dart:async';
++
+ import 'package:batlokoa/borrower_web.dart' as portal;
+ import 'package:flutter/material.dart';
  import 'package:flutter_test/flutter_test.dart';
  
  void main() {
@@ -355,6 +612,171 @@
 +      expect(find.textContaining('could not verify your Batlokoa client account'), findsOneWidget);
 +      expect(find.textContaining('SYNTHETIC-EXPIRY'), findsNothing);
 +    }
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('replaced borrower proof clears private agreement route without another request', (tester) async {
++    String? proof = 'synthetic-proof';
++    var calls = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      readProof: () => proof,
++      request: (url, {data, csrf}) async {
++        calls++;
++        expect(url, '/api/v1/me/portal');
++        return portfolio(60)..addAll({
++          'agreement_documents_available': false,
++          'agreements': [{
++            'id': 'example', 'reference': 'TEST', 'number': 'SYNTHETIC-AGREEMENT',
++            'version': 1, 'can_sign': false, 'status': 'signed',
++          }],
++        });
++      })));
++    await tester.pumpAndSettle();
++    final agreement = find.text('SYNTHETIC-AGREEMENT');
++    await tester.ensureVisible(agreement);
++    await tester.tap(agreement);
++    await tester.pumpAndSettle();
++    expect(find.text('Loan agreement'), findsOneWidget);
++    proof = 'another-synthetic-proof';
++    await tester.pump(const Duration(seconds: 1));
++    await tester.pumpAndSettle();
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    expect(find.textContaining('session changed'), findsOneWidget);
++    expect(find.text('Loan agreement'), findsNothing);
++    expect(agreement, findsNothing);
++    expect(find.text('M 120.01 outstanding'), findsNothing);
++    expect(calls, 1);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  for (final action in ['Refresh', 'Sign out']) {
++    testWidgets('stale $action cannot act on a replacement borrower session', (tester) async {
++      String? proof = 'synthetic-proof';
++      var calls = 0;
++      await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++        readProof: () => proof,
++        request: (url, {data, csrf}) async {
++          calls++;
++          expect(url, '/api/v1/me/portal');
++          return portfolio(60);
++        })));
++      await tester.pumpAndSettle();
++      expect(find.text('M 120.01 outstanding'), findsOneWidget);
++      proof = 'new-synthetic-proof';
++      // Do not wait for the periodic observer: the control itself must guard.
++      await tester.tap(find.byTooltip(action));
++      await tester.pumpAndSettle();
++      expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++      expect(find.text('M 120.01 outstanding'), findsNothing);
++      expect(calls, 1);
++      await tester.pumpWidget(const SizedBox.shrink());
++    });
++  }
++
++  testWidgets('late borrower response cannot repopulate a replaced session', (tester) async {
++    String? proof = 'synthetic-proof';
++    final pending = Completer<portal.RecordMap>();
++    var calls = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      readProof: () => proof,
++      request: (url, {data, csrf}) {
++        expect(url, '/api/v1/me/portal');
++        return ++calls == 1 ? Future.value(portfolio(60)) : pending.future;
++      })));
++    await tester.pumpAndSettle();
++    await tester.tap(find.byTooltip('Refresh'));
++    await tester.pump();
++    proof = null;
++    await tester.pump(const Duration(seconds: 1));
++    await tester.pumpAndSettle();
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    pending.complete(portfolio(60));
++    await tester.pumpAndSettle();
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    expect(find.textContaining('SYNTHETIC-EXPIRY'), findsNothing);
++    expect(calls, 2);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('prior borrower lease expires even while refresh is awaiting a response', (tester) async {
++    final pending = Completer<portal.RecordMap>();
++    var calls = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      readProof: () => 'synthetic-proof',
++      request: (url, {data, csrf}) {
++        expect(url, '/api/v1/me/portal');
++        return ++calls == 1 ? Future.value(portfolio(1)) : pending.future;
++      })));
++    await tester.pumpAndSettle();
++    expect(find.text('M 120.01 outstanding'), findsOneWidget);
++    await tester.tap(find.byTooltip('Refresh'));
++    await tester.pump();
++    await tester.pump(const Duration(seconds: 1));
++    await tester.pumpAndSettle();
++    expect(find.textContaining('session expired'), findsOneWidget);
++    pending.complete(portfolio(60));
++    await tester.pumpAndSettle();
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    expect(find.text('M 120.01 outstanding'), findsNothing);
++    expect(calls, 2);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('borrower display requires an unchanged proof matching the response', (tester) async {
++    for (final value in <String?>[null, '', 'different-proof']) {
++      await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++        key: UniqueKey(), readProof: () => value,
++        request: (url, {data, csrf}) async => portfolio(60))));
++      await tester.pumpAndSettle();
++      expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++      expect(find.textContaining('session changed'), findsOneWidget);
++      expect(find.textContaining('SYNTHETIC-EXPIRY'), findsNothing);
++    }
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('initial borrower verification cannot adopt a replacement proof', (tester) async {
++    String? proof = 'initial-synthetic-proof';
++    final pending = Completer<portal.RecordMap>();
++    var calls = 0;
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      readProof: () => proof,
++      request: (url, {data, csrf}) {
++        calls++;
++        return pending.future;
++      })));
++    proof = 'synthetic-proof';
++    pending.complete(portfolio(60));
++    await tester.pumpAndSettle();
++    expect(find.textContaining('session changed'), findsOneWidget);
++    expect(find.text('M 120.01 outstanding'), findsNothing);
++    expect(calls, 1);
++    await tester.pumpWidget(const SizedBox.shrink());
++  });
++
++  testWidgets('unchanged borrower proof allows ordinary refresh and sign-out', (tester) async {
++    String? proof = 'synthetic-proof';
++    final calls = <String>[];
++    await tester.pumpWidget(MaterialApp(home: portal.BorrowerHome(
++      readProof: () => proof,
++      request: (url, {data, csrf}) async {
++        calls.add(url);
++        if (url.endsWith('/logout')) {
++          expect(csrf, 'synthetic-proof');
++          proof = null;
++          return {};
++        }
++        return portfolio(60);
++      })));
++    await tester.pumpAndSettle();
++    await tester.tap(find.byTooltip('Refresh'));
++    await tester.pumpAndSettle();
++    expect(find.text('M 120.01 outstanding'), findsOneWidget);
++    await tester.tap(find.byTooltip('Sign out'));
++    await tester.pumpAndSettle();
++    expect(find.text('Sign in to Batlokoa'), findsOneWidget);
++    expect(find.text('M 120.01 outstanding'), findsNothing);
++    expect(calls, ['/api/v1/me/portal', '/api/v1/me/portal', '/api/v1/auth/logout']);
 +    await tester.pumpWidget(const SizedBox.shrink());
 +  });
 +
@@ -908,3 +1330,36 @@
          shrinkWrap: true,
          physics: const NeverScrollableScrollPhysics(),
          children: items,
+--- a/lib/borrower_browser_web.dart
++++ b/lib/borrower_browser_web.dart
+@@ -28,3 +28,22 @@
+   }
+   _navigate(uri.toString().toJS);
+ }
++
++// Only the non-HttpOnly CSRF proof is visible to JavaScript. Never read,
++// persist or transmit the private session credential.
++@JS('document.cookie')
++external JSString get _cookie;
++
++String? borrowerSessionProof() {
++  const prefix = '__Host-batlokoa_csrf=';
++  String? proof;
++  for (final entry in _cookie.toDart.split(';')) {
++    final cookie = entry.trim();
++    if (!cookie.startsWith(prefix)) continue;
++    if (proof != null) return null;
++    final value = cookie.substring(prefix.length);
++    if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(value)) return null;
++    proof = value;
++  }
++  return proof;
++}
+--- a/lib/borrower_browser_stub.dart
++++ b/lib/borrower_browser_stub.dart
+@@ -1,3 +1,5 @@
+ void signIn() => throw UnsupportedError('Browser required');
+ void saveCopy(String pdf, int version) => throw UnsupportedError('Browser required');
+ void continueActivation(String url) => throw UnsupportedError('Browser required');
++
++String? borrowerSessionProof() => null;

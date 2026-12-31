@@ -726,6 +726,19 @@ async function main() {
   await clickLabel(pageSocket,'M 120.01 outstanding');
   await waitLabel(pageSocket,'2027-01-23');
   await waitLabel(pageSocket,'Scheduled M 120.01');
+  // A different tab can change the cookie pair without reloading this
+  // document. Clear the old display; do not silently refresh or sign out
+  // the replacement account.
+  const beforeBorrowerReplacement=apiCalls.length;
+  await cookie(pageSocket,sessionName,persistent ? supplied.foreign : 'unlinked-synthetic-session',true);
+  await cookie(pageSocket,csrfName,persistent ? supplied.foreignProof : 'replacement-synthetic-proof',false);
+  await waitLabel(pageSocket,'Your borrower session changed. Sign in again.');
+  await noLabels(pageSocket,[reference,'M 120.01 outstanding','Scheduled M 120.01']);
+  assert.equal(apiCalls.length,beforeBorrowerReplacement);
+  await cookie(pageSocket,sessionName,credential,true);
+  await cookie(pageSocket,csrfName,proof,false);
+  await navigation(pageSocket,'/borrower/');
+  await waitLabel(pageSocket,reference);
   // Use the rendered UI for sign out; actual gateway enforces same-origin
   // and CSRF in persistent mode (fixture enforces them in standalone mode).
   await clickLabel(pageSocket,'Sign out');
@@ -747,7 +760,7 @@ async function main() {
   if (!persistent) await pickerReview(pageSocket);
   assert.deepEqual(crossOrigin,[]);
   assert.deepEqual(unexpected,[]);
-  console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));
+  console.log('Verified real compiled company and borrower UI over trusted private TLS; synthetic account denial, loan and schedule display, inaccessible session cookie, idle session replacement clearing and sign-out passed'+(persistent?' through persistent ASGI gateway, including revoked-cookie replay':''));
 }
 
 function safeDiagnostic(value) {

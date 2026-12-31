@@ -963,3 +963,44 @@ two pixels. Correct the staged action-grid row space in both desktop and
 narrow layouts rather than suppressing the render error, changing viewport,
 or skipping the session-clearing assertion. Original source remains pinned;
 new exact-head SDK, compiled-browser and full PR checks are required.
+
+The corrected exact head `e4a070b6845ec35d360da17b8543fa86eb71c097`
+passed [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52959239419)
+and [full PR CI](https://github.com/ithute-stak/LoanHub/actions/runs/52959245431).
+The SDK ran 216 Flutter tests; 152 analyzer informational items, no analyzer
+warnings/errors, seven existing widget tap warnings and three wasm dry-run
+warnings. Both portal builds, synthetic payroll entry point and four
+persistent browser journeys passed. PostgreSQL ran 40 cases, ten warnings,
+no skips. These synthetic reviews do not satisfy operational release gates.
+
+### Borrower shared-browser display candidate
+
+The staged borrower display previously held a verified portfolio across a
+browser session replacement until its lease expired. A late refresh or
+return from a private agreement route could also reopen a changed session.
+The local display now binds the accepted response to the matching
+script-visible CSRF proof, checks it during display and request, checks
+again on lifecycle resume and private actions, closes private routes on
+expiry or observed scope change, and ignores late responses. A refresh
+cannot extend the prior display after that lease expires. A stale sign-out
+does not issue an operation for the new session. The gateway continues
+authenticating each request with the HttpOnly cookie; the non-HttpOnly proof
+is not an authentication credential. No credential is persisted by the UI.
+The staged app's activation, origination, signature/document delivery and
+financial-action release restrictions remain unchanged.
+
+Eight new synthetic Flutter regression cases cover wrong/missing proof,
+initial and refresh races, shorter lease expiry during refresh, stale
+refresh and sign-out, agreement-route clearing and ordinary same-scope
+refresh/logout. The compiled persistent borrower browser scenario now
+also replaces the synthetic cookie pair while the schedule is visible and
+requires clearing that view without another request; then it repeats
+the existing authenticated logout and revoked-cookie denial.
+Local checks: 362 original source hashes, fresh overlay staging,
+byte-for-byte comparison of four affected staged files, and Node browser
+runner syntax passed. Flutter SDK is unavailable in this workspace:
+these new widgets, builds, browser journeys and full regressions still
+require exact-head reviewed CI. The mechanism cannot guarantee instant
+remote revocation without a locally observed proof change or lease expiry.
+No real tenants, providers, credentials, records, or environments were
+accessed; no new operational acceptance evidence is claimed.
