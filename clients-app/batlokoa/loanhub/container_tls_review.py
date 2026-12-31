@@ -87,6 +87,17 @@ def prepare(root, migrations, staff_schema):
     client, db = root / "client", root / "db"
     client.mkdir(mode=0o700)
     db.mkdir(mode=0o700)
+    # Independent short-lived HTTPS identity for the test router. Never
+    # reuse the PostgreSQL CA or expose its private key to the router/client.
+    router, probe = root / "router", root / "probe"
+    router.mkdir(mode=0o700)
+    probe.mkdir(mode=0o700)
+    web_ca, web_cert, web_key = _certificate("batlokoa.co.ls")
+    wrong_web_ca, _, _ = _certificate("batlokoa.co.ls")
+    _private_write(router / "server.crt", web_cert)
+    _private_write(router / "server.key", web_key)
+    _private_write(probe / "ca.pem", web_ca)
+    _private_write(probe / "wrong-ca.pem", wrong_web_ca)
     ca, certificate, private_key = _certificate(HOST)
     c_pass, s_pass = secrets.token_urlsafe(48), secrets.token_urlsafe(48)
     c_root, s_root, _, _, signer = _mounts(client, HOST, COMPANY, ca, c_pass, s_pass)
@@ -112,6 +123,13 @@ def prepare(root, migrations, staff_schema):
                             headers={"kid": "tls-review"})
     _private_write(client / "handoff-context.json",
                    json.dumps(dict(borrower=str(borrower), sid=str(next_sid), token=next_token)).encode())
+    web_sid = uuid4()
+    web_token = jwt.encode(dict(iss=customer.ISSUER, aud=customer.AUDIENCE, sub=str(subject),
+                               sid=str(web_sid), iat=now, nbf=now, exp=now + 600,
+                               token_use="access"), signer, algorithm="RS256",
+                           headers={"kid": "tls-review"})
+    _private_write(client / "http-context.json",
+                   json.dumps(dict(borrower=str(borrower), sid=str(web_sid), token=web_token)).encode())
     # The prep container exits before the DB is started. Only the isolated
     # database receives its admin password and server private key.
     for name, value in {"admin-password": secrets.token_urlsafe(48).encode(),
@@ -303,7 +321,8 @@ async def handoff(root, mode, handoff_file=None):
     from backend.app.sessions import ActiveSession, SessionDenied
 
     _verify_restrictions(root)
-    context = json.loads((root / "handoff-context.json").read_bytes())
+    context = json.loads((root / ("http-context.json" if mode.startswith("http-")
+                                  else "handoff-context.json")).read_bytes())
     sid = UUID(context["sid"])
     app = customer.create_combined_app()
     auth = app.state.auth_route_config
@@ -312,7 +331,7 @@ async def handoff(root, mode, handoff_file=None):
     claims = auth.login.verifier.verify(context["token"])
 
     async with app.router.lifespan_context(app):
-        if mode == "handoff-issue":
+        if mode in ("handoff-issue", "http-issue"):
             grant = await auth.sessions.issue(claims=claims, tenant_id=COMPANY)
             active = await auth.sessions.resolve(grant.session_token, csrf_token=grant.csrf_token,
                                                  require_csrf=True)
@@ -360,6 +379,17 @@ async def handoff(root, mode, handoff_file=None):
             with denied(SessionDenied):
                 await auth.sessions.issue(claims=claims, tenant_id=COMPANY)
             print("Third packaged process denied revoked sessions, stored grant and central SID replay")
+        elif mode == "http-deny":
+            # The public HTTP logout revokes this one local session, not the
+            # central identity or other portal's session. Verify recovery
+            # from the same real database, in an independent process.
+            assert await auth.sessions.resolve(saved["customer"], csrf_token=saved["csrf"],
+                                               require_csrf=True) is None
+            assert vault(expected) is None
+            record = staff_sessions.resolve(saved["staff"])
+            assert record and record.csrf_token == saved["staff_csrf"]
+            staff_sessions.revoke(saved["staff"])
+            print("Packaged HTTP logout invalidated local customer grant without revoking distinct staff session")
         else:
             raise ValueError("Unknown handoff phase")
 
@@ -369,9 +399,9 @@ if __name__ == "__main__":
         prepare(*map(Path, sys.argv[2:]))
     elif len(sys.argv) == 3 and sys.argv[1] == "verify":
         asyncio.run(verify(Path(sys.argv[2])))
-    elif len(sys.argv) == 3 and sys.argv[1] == "handoff-issue":
+    elif len(sys.argv) == 3 and sys.argv[1] in ("handoff-issue", "http-issue"):
         asyncio.run(handoff(Path(sys.argv[2]), sys.argv[1]))
-    elif len(sys.argv) == 4 and sys.argv[1] in ("handoff-revoke", "handoff-deny"):
+    elif len(sys.argv) == 4 and sys.argv[1] in ("handoff-revoke", "handoff-deny", "http-deny"):
         asyncio.run(handoff(Path(sys.argv[2]), sys.argv[1], Path(sys.argv[3])))
     else:
         raise SystemExit("Explicit isolated prepare/verify/handoff command required")

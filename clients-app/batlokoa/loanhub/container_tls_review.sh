@@ -12,19 +12,31 @@ test -n "$(id -u)" && test "$(id -u)" -ne 0
 root=$(mktemp -d "$work/container-tls.XXXXXXXX")
 db="batlokoa-tls-$tag"
 runtime="batlokoa-startup-$tag"
-if docker container inspect "$db" >/dev/null 2>&1 ||
-   docker container inspect "$runtime" >/dev/null 2>&1; then
-  rmdir "$root"
-  exit 1
-fi
+router="batlokoa-https-router-$tag"
+company="batlokoa-https-company-$tag"
+borrower="batlokoa-https-borrower-$tag"
+# Never remove or reuse pre-existing container names.
+for name in "$db" "$runtime" "$router" "$company" "$borrower"; do
+  if docker container inspect "$name" >/dev/null 2>&1; then
+    rmdir "$root"
+    exit 1
+  fi
+done
 cleanup() {
-  docker rm -fv "$runtime" >/dev/null 2>&1 || true
-  docker rm -fv "$db" >/dev/null 2>&1 || true
+  for name in "$router" "$borrower" "$company" "$runtime" "$db"; do
+    docker rm -fv "$name" >/dev/null 2>&1 || true
+  done
   # Only the randomly created fixture directory contains these synthetic keys.
   sudo rm -rf -- "$root"
 }
 trap cleanup EXIT
-docker image inspect batlokoa-gateway:review postgres:16-bookworm >/dev/null
+docker image inspect batlokoa-gateway:review batlokoa-company:review batlokoa-borrower:review \
+  postgres:16-bookworm caddy:2-alpine python:3.12-slim >/dev/null
+gateway_image=$(docker image inspect -f '{{.Id}}' batlokoa-gateway:review)
+company_image=$(docker image inspect -f '{{.Id}}' batlokoa-company:review)
+borrower_image=$(docker image inspect -f '{{.Id}}' batlokoa-borrower:review)
+router_image=$(docker image inspect -f '{{.Id}}' caddy:2-alpine)
+probe_image=$(docker image inspect -f '{{.Id}}' python:3.12-slim)
 # Generate material in the already built gateway image, never on a live host.
 # Mount only the pinned migrations, review sources and an empty output folder.
 # No production environment variables or default host credentials are passed.
@@ -121,19 +133,37 @@ for phase in handoff-revoke handoff-deny; do
     -e PYTHONPATH=/srv:/deps -e LOANHUB_BATLOKOA_COMPANY_ID=00000000-0000-4000-8000-000000000002 \
     batlokoa-gateway:review python -B /review/container_tls_review.py "$phase" /review-fixtures /handoff.json
 done
+# A fresh independent proof is reserved for the real HTTP logout and
+# restart review. Private handoff contains synthetic client credentials only.
+gateway_review http-issue > "$root/http-handoff.json"
+test -s "$root/http-handoff.json"
+sudo chown 10001:10001 "$root/http-handoff.json"
+
 # Rehearse the actual explicit Uvicorn startup command, never Compose up.
 # The image's default must remain the disabled factory. No test sources or
 # synthetic client handoff are mounted into this actual runtime process.
 docker image inspect -f '{{json .Config.Cmd}}' batlokoa-gateway:review |
   python3 -c 'import json,sys; assert json.load(sys.stdin)[3] == "loanhub.gateway:create_app"'
-docker run -d --pull=never --name "$runtime" --network "container:$db" \
-  --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges=true \
-  --mount "type=bind,src=$root/client/customer,dst=/run/secrets/batlokoa-customer,readonly" \
-  --mount "type=bind,src=$root/client/staff,dst=/run/secrets/batlokoa-staff,readonly" \
-  -e LOANHUB_BATLOKOA_COMPANY_ID=00000000-0000-4000-8000-000000000002 \
-  batlokoa-gateway:review python -m uvicorn loanhub.customer_bootstrap:create_combined_app \
-  --factory --host 0.0.0.0 --port 8000 --no-proxy-headers --workers 1 >/dev/null
-test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$runtime")" = 0
+start_gateway() {
+  docker run -d --pull=never --name "$runtime" --network "container:$db" \
+    --read-only --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges=true \
+    --mount "type=bind,src=$root/client/customer,dst=/run/secrets/batlokoa-customer,readonly" \
+    --mount "type=bind,src=$root/client/staff,dst=/run/secrets/batlokoa-staff,readonly" \
+    -e LOANHUB_BATLOKOA_COMPANY_ID=00000000-0000-4000-8000-000000000002 \
+    "$gateway_image" python -m uvicorn loanhub.customer_bootstrap:create_combined_app \
+    --factory --host 0.0.0.0 --port 8000 --no-proxy-headers --workers 1 >/dev/null
+  test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$runtime")" = 0
+  test "$(docker inspect -f '{{.Image}}' "$runtime")" = "$gateway_image"
+}
+stop_gateway() {
+  docker stop -t 10 "$runtime" >/dev/null
+  # Uvicorn may re-raise SIGTERM after its graceful lifecycle shutdown.
+  test "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$runtime")" = "false false"
+  case "$(docker inspect -f '{{.State.ExitCode}}' "$runtime")" in 0|143) ;; *) exit 1;; esac
+  docker logs "$runtime" 2>&1 | grep -q 'Application shutdown complete'
+  docker rm "$runtime" >/dev/null
+}
+start_gateway
 attempt=0
 until docker exec "$runtime" python -B -c '
 from http.client import HTTPConnection
@@ -156,10 +186,73 @@ c.close()
   fi
   sleep 1
 done
-docker stop -t 10 "$runtime" >/dev/null
-# Uvicorn may re-raise SIGTERM after its graceful lifecycle shutdown. Reject
-# SIGKILL/other exits, OOM and daemon errors, and require lifecycle evidence.
-test "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$runtime")" = "false false"
-case "$(docker inspect -f '{{.State.ExitCode}}' "$runtime")" in 0|143) ;; *) exit 1;; esac
-docker logs "$runtime" 2>&1 | grep -q 'Application shutdown complete'
+# Join the independently packaged static portals and Caddy into the same
+# network-none namespace as the gateway and disposable TLS database. Caddy is
+# configured for a local nonprivileged TLS port and an explicit synthetic cert;
+# no public DNS, ACME, host port, externally reachable network, or live origin.
+python3 -B loanhub/routed_tls_review.py render loanhub/Caddyfile.example \
+  "$work/review-nginx/borrower.conf" "$root/router"
+sudo chown -R 10002:10002 "$root/router"
+sudo chown -R 10001:10001 "$root/probe"
+docker run -d --pull=never --name "$company" --network "container:$db" --no-healthcheck \
+  "$company_image" >/dev/null
+# Keep the exact packaged borrower assets and Nginx configuration, changing
+# only its listener to 8081 because the two images share loopback here.
+# Bypass the stock entrypoint's optional config rewrite for this review.
+docker run -d --pull=never --name "$borrower" --network "container:$db" --no-healthcheck \
+  --mount "type=bind,src=$root/router/borrower.conf,dst=/etc/nginx/conf.d/default.conf,readonly" \
+  --entrypoint nginx "$borrower_image" -g 'daemon off;' >/dev/null
+# The official Caddy binary may carry the NET_BIND_SERVICE file
+# capability. Keep only that bounding capability so the non-root binary
+# can execute; no-new-privileges, read-only mounts and loopback-only apply.
+docker run -d --pull=never --name "$router" --network "container:$db" --read-only \
+  --user 10002:10002 --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges=true \
+  --tmpfs /data:rw,nosuid,nodev,mode=0700,uid=10002,gid=10002 \
+  --tmpfs /config:rw,nosuid,nodev,mode=0700,uid=10002,gid=10002 \
+  --mount "type=bind,src=$root/router,dst=/review,readonly" \
+  "$router_image" caddy run --config /review/Caddyfile --adapter caddyfile >/dev/null
+db_id=$(docker inspect -f '{{.Id}}' "$db")
+for name in "$company" "$borrower" "$router" "$runtime"; do
+  test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$name")" = 0
+  case "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$name")" in
+    "container:$db"|"container:$db_id") ;; *) exit 1;;
+  esac
+done
+test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$db")" = none
+test "$(docker inspect -f '{{.Image}}' "$company")" = "$company_image"
+test "$(docker inspect -f '{{.Image}}' "$borrower")" = "$borrower_image"
+test "$(docker inspect -f '{{.Image}}' "$router")" = "$router_image"
+company_sha=$(sha256sum "$work/build/company/main.dart.js" | cut -d' ' -f1)
+borrower_sha=$(sha256sum "$work/build/borrower/main.dart.js" | cut -d' ' -f1)
+logo_sha=$(sha256sum assets/branding/batlokoa_logo.webp | cut -d' ' -f1)
+routed_probe() {
+  docker run --rm --pull=never --network "container:$db" --read-only \
+    --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges=true \
+    --mount "type=bind,src=$PWD/loanhub/routed_tls_review.py,dst=/review.py,readonly" \
+    --mount "type=bind,src=$root/probe,dst=/trust,readonly" \
+    --mount "type=bind,src=$root/http-handoff.json,dst=/handoff.json,readonly" \
+    -e COMPANY_SHA="$company_sha" -e BORROWER_SHA="$borrower_sha" -e LOGO_SHA="$logo_sha" \
+    "$probe_image" python -B /review.py "$1"
+}
+routed_probe initial
+stop_gateway
+routed_probe outage
+start_gateway
+routed_probe restart
+stop_gateway
+start_gateway
+routed_probe replay
+stop_gateway
+# The local cookie revocation also denies use of its linked grant after
+# recovery; the separate active (synthetic) staff record was not revoked.
+docker run --rm --pull=never --network "container:$db" --read-only --cap-drop ALL \
+  --security-opt no-new-privileges=true \
+  --mount "type=bind,src=$PWD/loanhub,dst=/review,readonly" \
+  --mount "type=bind,src=$root/client,dst=/review-fixtures,readonly" \
+  --mount "type=bind,src=$root/client/customer,dst=/run/secrets/batlokoa-customer,readonly" \
+  --mount "type=bind,src=$root/client/staff,dst=/run/secrets/batlokoa-staff,readonly" \
+  --mount "type=bind,src=$root/http-handoff.json,dst=/handoff.json,readonly" \
+  -e PYTHONPATH=/srv:/deps -e LOANHUB_BATLOKOA_COMPANY_ID=00000000-0000-4000-8000-000000000002 \
+  "$gateway_image" python -B /review/container_tls_review.py http-deny /review-fixtures /handoff.json
 echo "Explicit packaged Uvicorn startup, HTTP health, financial guards and graceful stop verified"
+echo "Combined packaged HTTPS routing, outage/recovery, logout and restart replay denial verified"

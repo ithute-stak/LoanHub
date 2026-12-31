@@ -737,3 +737,33 @@ defaults, with the exact explicit gateway command still required; non-null
 overrides are rejected and tested. No deployment, release configuration,
 or authentication boundary is loosened. Exact-head runtime CI remains
 required.
+
+### Combined packaged HTTPS and actual HTTP recovery candidate
+
+The exact prior head `af2149a280427337b1b55c39457a1b3cdb435708` passed
+both [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52904220263)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52904226293).
+The actual Compose renderer and 21 rejection cases, physical packaged TLS,
+cross-process session and grant recovery, Uvicorn health and graceful stop,
+210 Flutter tests and both builds, 3 persistent browser cases and 39
+disposable PostgreSQL cases passed.
+
+The new candidate closes a previously separate synthetic staging boundary:
+the two actual built static images, opt-in packaged gateway, disposable
+TLS database and Caddy share one verified loopback-only namespace. Exact
+reference routing is adapted only for private TLS and local ports; no
+DNS/ACME, host exposure or live configuration. The probe uses a distinct
+synthetic CA and literal loopback with logical SNI/Host, verifies the
+packaged asset hashes and headers, local customer session and guarded
+financial paths, wrong CA/hostname, cross-portal and origin/CSRF denial,
+gateway outage with both static routes available, restoration of a fresh
+process of the same image ID, local HTTP logout/cookie clearing and durable
+replay denial after another process replacement. A separate process checks
+linked-grant denial and non-revocation of the distinct staff session.
+Existing tests remain mandatory. Pure tests exercise route transformation
+and fixed-socket behavior; the actual combined chain needs exact-head CI.
+
+Actual provider/tenant/link approval, managed distinct keys and retention,
+authorized government payroll/document integration and controlled staging
+sign-off/cutover remain external prerequisites. Do not infer production
+readiness or enable financial or registration writes from synthetic results.

@@ -824,3 +824,39 @@ managed independent credentials/key lifecycle and retention/revocation,
 authorized payroll/document integrations, a reviewed network/routing design,
 controlled staging, and explicit release authorization. Do not start Compose,
 change public DNS or use actual credentials in this draft's review.
+
+### Combined packaged HTTPS session and recovery review
+
+The branch-only packaged gate also joins the actual built company and borrower
+Nginx images, the opt-in gateway image, Caddy and disposable PostgreSQL in a
+single loopback-only Docker network namespace. It uses the actual local image
+IDs, not mutable tags for gateway restart. The reviewed Caddy reference is
+adapted only for the fixture: an explicit loopback TLS port, automatic HTTPS
+disabled, the three local upstream ports and a fresh synthetic certificate.
+The borrower Nginx image retains its packaged assets and configuration except
+for its local listener port; the other static image is unchanged. No
+production-shaped DNS lookup or ACME request is performed. The HTTPS probe
+uses a literal loopback socket with the configured logical Host/SNI and a
+separate private review CA, not system trust. This is transport-level HTTP
+evidence, not a real browser/IdP or public certificate test.
+
+The test verifies actual compiled bundle/branding hashes, privacy and
+security headers, distinct portal paths and financial guards through the
+same router and gateway. A fresh synthetic session and linked grant are
+issued only inside a disposable database. The probe verifies cookie
+session status through HTTPS, wrong CA/hostname denial, cross-portal
+cookie and CSRF/origin denial, and preservation of the valid session after
+failed logout. It stops only that disposable gateway, checks that the
+private endpoint fails while both portals still route, starts a new process
+of the same image, recovers the session, performs the real local logout
+route and verifies cookie clearing. A second replacement denies replay;
+an independent store confirms that the logged-out customer grant is
+unavailable and the distinct staff session was not revoked. No active staff
+cookie is sent to a route that would call a real upstream verifier.
+
+This combined rehearsal supplements the existing compiled Chromium and
+private routing/rollback gates. It does not activate any stack, request an
+operational identity grant, approve real tenant/link/retention/credential
+configuration, authorize payroll/document writes, or prove production
+routing. All synthetic secrets, certificates, cookies and data vanish with
+the disposable fixture.
