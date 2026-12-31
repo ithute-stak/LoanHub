@@ -28,9 +28,24 @@ def validate(model):
     nets = model["networks"]
     require(set(nets) == {"isolated"}, "Only isolated network allowed")
     net = nets["isolated"]
-    require(net.get("internal") is True and not net.get("external") and
-            set(net) <= {"name", "internal", "driver", "external"} and
-            net.get("driver", "bridge") == "bridge", "No egress or external networking allowed")
+    # Compose versions differ in whether they materialize harmless defaults
+    # (notably enable_ipv4). Explicitly check their values, not just their keys.
+    # Nothing may set driver options, external/attachable networking, custom
+    # address pools or a reused network name.
+    network_keys = {"name", "internal", "driver", "external", "attachable",
+                    "enable_ipv4", "enable_ipv6", "driver_opts", "ipam", "labels"}
+    ipam = net.get("ipam") or {}
+    require(set(net) <= network_keys and net.get("internal") is True and
+            net.get("external") in (None, False) and net.get("attachable") in (None, False) and
+            net.get("name", "batlokoa-independent-review_isolated") ==
+            "batlokoa-independent-review_isolated" and
+            net.get("driver") in (None, "", "bridge") and
+            net.get("enable_ipv4") in (None, True) and net.get("enable_ipv6") in (None, False) and
+            not net.get("driver_opts") and not net.get("labels") and
+            set(ipam) <= {"driver", "options", "config"} and
+            ipam.get("driver") in (None, "", "default") and
+            not ipam.get("options") and not ipam.get("config"),
+            "No egress, external, customized or reused networking allowed")
     common = {"image", "profiles", "pull_policy", "networks"}
     gateway_keys = {"command", "user", "read_only", "cap_drop", "security_opt", "environment", "volumes"}
     images = set()
@@ -49,7 +64,8 @@ def validate(model):
     require(gateway.get("command") == COMMAND, "Unexpected opt-in gateway command")
     require(gateway.get("user") == "10001:10001" and gateway.get("read_only") is True and
             gateway.get("cap_drop") == ["ALL"] and
-            gateway.get("security_opt") == ["no-new-privileges:true"], "Missing gateway hardening")
+            gateway.get("security_opt") in (["no-new-privileges:true"], ["no-new-privileges=true"]),
+            "Missing gateway hardening")
     env = gateway.get("environment", {})
     require(set(env) == {"LOANHUB_BATLOKOA_COMPANY_ID"}, "Unexpected gateway environment")
     tenant = env["LOANHUB_BATLOKOA_COMPANY_ID"]
@@ -90,6 +106,12 @@ def rejection_cases(model):
         (("services", "gateway", "volumes", 0, "bind", "create_host_path"), True),
         (("services", "gateway", "volumes", 0, "source"), model["services"]["gateway"]["volumes"][1]["source"]),
         (("networks", "isolated", "internal"), False),
+        (("networks", "isolated", "external"), True),
+        (("networks", "isolated", "attachable"), True),
+        (("networks", "isolated", "enable_ipv6"), True),
+        (("networks", "isolated", "driver_opts"), {"com.docker.network.bridge.host_binding_ipv4": "0.0.0.0"}),
+        (("networks", "isolated", "ipam"), {"config": [{"subnet": "10.10.0.0/16"}]}),
+        (("networks", "isolated", "name"), "shared-network"),
     ]
     for path, value in cases:
         changed = deepcopy(model)
@@ -107,5 +129,15 @@ def rejection_cases(model):
 
 if __name__ == "__main__":
     model = json.load(sys.stdin)
-    validate(model)
+    try:
+        validate(model)
+    except ValueError:
+        # Diagnostic shape only, never values (including bind sources,
+        # environment, tenant or image references).
+        print("Resolved model keys:", sorted(model), file=sys.stderr)
+        for name, service in model.get("services", {}).items():
+            print("Service keys:", name, sorted(service), file=sys.stderr)
+        for name, net in model.get("networks", {}).items():
+            print("Network keys:", name, sorted(net), file=sys.stderr)
+        raise
     print(f"Inert independent Compose model verified; {rejection_cases(model)} unsafe mutations rejected")

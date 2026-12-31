@@ -157,4 +157,9 @@ c.close()
   sleep 1
 done
 docker stop -t 10 "$runtime" >/dev/null
-echo "Explicit packaged Uvicorn startup, HTTP health, financial guards and clean stop verified"
+# Uvicorn may re-raise SIGTERM after its graceful lifecycle shutdown. Reject
+# SIGKILL/other exits, OOM and daemon errors, and require lifecycle evidence.
+test "$(docker inspect -f '{{.State.Running}} {{.State.OOMKilled}}' "$runtime")" = "false false"
+case "$(docker inspect -f '{{.State.ExitCode}}' "$runtime")" in 0|143) ;; *) exit 1;; esac
+docker logs "$runtime" 2>&1 | grep -q 'Application shutdown complete'
+echo "Explicit packaged Uvicorn startup, HTTP health, financial guards and graceful stop verified"

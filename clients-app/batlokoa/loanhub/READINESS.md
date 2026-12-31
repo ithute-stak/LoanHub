@@ -700,7 +700,7 @@ runtime model now requires an explicit profile, tenant, three image digests,
 separate read-only mounts and internal-only networking. In CI the actual
 Compose renderer is invoked with a clean environment and synthetic digest
 references; no Compose service is started. Validation rejects absent inputs
-and thirteen unsafe mutations; no deployment trigger, public routing or
+and nineteen unsafe mutations; no deployment trigger, public routing or
 default entrypoint changes. The packaged gate additionally uses three
 sequential independent gateway containers against one disposable TLS
 database, a private ephemeral client handoff, CSRF/tenant/portal denial,
@@ -715,3 +715,15 @@ are used. The existing [inactive Caddy configuration](Caddyfile.example)
 and rollback exercise are unchanged. Approved tenant/provider/client/link,
 managed secrets/key lifecycle and retention, authorized payroll/document
 integration and controlled staging/cutover remain release gates.
+
+
+First candidate `a39b71777b7c06f0545814a7a0335a91aaf14a7f` passed the
+[39-case persistence suite](https://github.com/ithute-stak/LoanHub/actions/runs/52901385827/job/163776754736)
+and compiled both portals/routing rollback, but the new Compose gate rejected
+the runner's normalized network model before the new process rehearsal. The
+follow-up validates supported Compose-emitted default fields individually
+while still requiring an isolated internal bridge, prohibiting external,
+attachable, IPv6, customized IPAM or driver options and reused network names.
+Six additional adverse network cases and redacted shape-only diagnostics
+were added. Uvicorn shutdown must also have a successful lifecycle log and
+no OOM/SIGKILL. The new gate is not certified until exact-head CI passes.
