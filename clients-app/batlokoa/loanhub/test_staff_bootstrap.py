@@ -16,7 +16,7 @@ from cryptography.x509.oid import NameOID
 
 from loanhub.gateway import API, PUBLIC
 from loanhub.staff_bootstrap import (
-    MODE, _ambient, _ca, _key_ring, _manifest, _mount_fd, _password, _read,
+    MODE, _ambient, _ca, _key_ring, _manifest, _mount_fd, _password, _read, _sealed_ca_path,
 )
 
 
@@ -146,3 +146,45 @@ class StaffBootstrapValidation(unittest.TestCase):
                     raw+b"-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n"):
             with self.assertRaises(ValueError):
                 _ca(bad,sha256(bad).hexdigest())
+
+    def test_ca_snapshot_is_sealed_and_removed_after_connection_boundary(self):
+        import fcntl
+        raw=synthetic_ca()
+        if not all(hasattr(fcntl,name) for name in ("F_ADD_SEALS","F_GET_SEALS","F_SEAL_WRITE",
+                "F_SEAL_GROW","F_SEAL_SHRINK","F_SEAL_SEAL")):
+            # The local packaged Python may lack Linux seal constants. Do
+            # not provide a mutable fallback. The SDK/CI physical-driver
+            # rehearsal requires the actual successful sealed path.
+            with self.assertRaises(ValueError):
+                with _sealed_ca_path(raw,sha256(raw).hexdigest()):
+                    self.fail("Unsealed fallback opened")
+            return
+        with _sealed_ca_path(raw,sha256(raw).hexdigest()) as path:
+            self.assertEqual(Path(path).read_bytes(),raw)
+            descriptor=os.open(path,os.O_RDONLY)
+            try:
+                seals=fcntl.fcntl(descriptor,fcntl.F_GET_SEALS)
+                required=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL
+                self.assertEqual(seals & required,required)
+                # Opening read/write may be denied by the mode; if allowed,
+                # even that descriptor cannot modify/truncate the sealed bytes.
+                with self.assertRaises(OSError):
+                    writable=os.open(path,os.O_WRONLY)
+                    try:
+                        os.write(writable,b"changed")
+                    finally:
+                        os.close(writable)
+                self.assertEqual(Path(path).read_bytes(),raw)
+                with self.assertRaises(OSError):
+                    os.chmod(path,0o600)
+                    try:
+                        os.truncate(path,0)
+                    finally:
+                        os.chmod(path,0o400)
+                self.assertEqual(Path(path).read_bytes(),raw)
+            finally:
+                os.close(descriptor)
+        self.assertFalse(Path(path).exists())
+        with self.assertRaises(ValueError):
+            with _sealed_ca_path(raw,"0"*64):
+                self.fail("Unapproved CA snapshot opened")

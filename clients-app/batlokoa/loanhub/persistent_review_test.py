@@ -12,6 +12,7 @@ from functools import partial
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
@@ -84,6 +85,59 @@ async def local_database():
         await admin.close()
 
 
+async def grant_fixture_customer_runtime(admin, schema, role):
+    """Synthetic grant recipe shared by the Unix-socket and TLS rehearsals."""
+    assert re.fullmatch(r"[a-z][a-z0-9_]{0,62}",schema)
+    assert re.fullmatch(r"[a-z][a-z0-9_]{0,62}",role)
+    ident, prefix = f'"{role}"', f'"{schema}".'
+    await admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
+    await admin.execute(f"""GRANT SELECT (id,issuer,subject,tenant_id,borrower_id,revoked_at)
+                           ON {prefix}customer_account_links TO {ident}""")
+    await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_account_links TO {ident}")
+    await admin.execute(f"ALTER TABLE {prefix}customer_account_links ENABLE ROW LEVEL SECURITY")
+    await admin.execute(f"""CREATE POLICY fixture_runtime_read ON {prefix}customer_account_links
+                           FOR SELECT TO {ident} USING (true)""")
+    await admin.execute(f"""CREATE POLICY fixture_runtime_lock ON {prefix}customer_account_links
+                           FOR UPDATE TO {ident} USING (true) WITH CHECK (false)""")
+    await admin.execute(f"GRANT SELECT ON {prefix}customer_sessions TO {ident}")
+    await admin.execute(f"""GRANT INSERT (id,link_id,central_sid,token_sha256,csrf_sha256,expires_at)
+                           ON {prefix}customer_sessions TO {ident}""")
+    await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_sessions TO {ident}")
+    await admin.execute(f"GRANT SELECT ON {prefix}customer_central_session_revocations TO {ident}")
+    await admin.execute(f"GRANT INSERT (central_sid) ON {prefix}customer_central_session_revocations TO {ident}")
+    await admin.execute(f"GRANT SELECT, DELETE ON {prefix}oidc_login_transactions TO {ident}")
+    await admin.execute(f"""GRANT INSERT (state_sha256,encrypted_payload,expires_at)
+                           ON {prefix}oidc_login_transactions TO {ident}""")
+    await admin.execute(f"GRANT SELECT ON {prefix}customer_grants TO {ident}")
+    await admin.execute(f"""GRANT INSERT (link_id,central_sid,encrypted_payload,expires_at)
+                           ON {prefix}customer_grants TO {ident}""")
+    await admin.execute(f"""GRANT UPDATE (encrypted_payload,expires_at,revoked_at)
+                           ON {prefix}customer_grants TO {ident}""")
+
+    # Keep revoked records visible to SELECT FOR UPDATE, so the actual
+    # vault can fail *before* an exchange for an already revoked grant.
+    # A restrictive UPDATE USING predicate would hide that row from the
+    # locking read. A fixture-only immutability trigger protects the
+    # revoked record instead of altering any imported migration.
+    await admin.execute(f'''
+        CREATE FUNCTION {prefix}fixture_protect_revoked_auth() RETURNS trigger
+        LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+        BEGIN
+            IF OLD.revoked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
+                RAISE EXCEPTION 'Revoked authentication row is immutable' USING ERRCODE='42501';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+    ''')
+    for table in ("customer_sessions", "customer_grants"):
+        await admin.execute(f'''
+            CREATE TRIGGER fixture_revoked_auth BEFORE UPDATE ON {prefix}{table}
+            FOR EACH ROW EXECUTE FUNCTION {prefix}fixture_protect_revoked_auth()
+        ''')
+
+
+
 @pytest_asyncio.fixture
 async def restricted_runtime(local_database):
     """Ephemeral NOINHERIT runtime role, never the migration/provisioning owner.
@@ -101,51 +155,7 @@ async def restricted_runtime(local_database):
     pools = []
     await admin.execute(f"CREATE ROLE {ident} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS")
     try:
-        await admin.execute(f'GRANT USAGE ON SCHEMA "{schema}" TO {ident}')
-        await admin.execute(f"""GRANT SELECT (id,issuer,subject,tenant_id,borrower_id,revoked_at)
-                               ON {prefix}customer_account_links TO {ident}""")
-        await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_account_links TO {ident}")
-        await admin.execute(f"ALTER TABLE {prefix}customer_account_links ENABLE ROW LEVEL SECURITY")
-        await admin.execute(f"""CREATE POLICY fixture_runtime_read ON {prefix}customer_account_links
-                               FOR SELECT TO {ident} USING (true)""")
-        await admin.execute(f"""CREATE POLICY fixture_runtime_lock ON {prefix}customer_account_links
-                               FOR UPDATE TO {ident} USING (true) WITH CHECK (false)""")
-        await admin.execute(f"GRANT SELECT ON {prefix}customer_sessions TO {ident}")
-        await admin.execute(f"""GRANT INSERT (id,link_id,central_sid,token_sha256,csrf_sha256,expires_at)
-                               ON {prefix}customer_sessions TO {ident}""")
-        await admin.execute(f"GRANT UPDATE (revoked_at) ON {prefix}customer_sessions TO {ident}")
-        await admin.execute(f"GRANT SELECT ON {prefix}customer_central_session_revocations TO {ident}")
-        await admin.execute(f"GRANT INSERT (central_sid) ON {prefix}customer_central_session_revocations TO {ident}")
-        await admin.execute(f"GRANT SELECT, DELETE ON {prefix}oidc_login_transactions TO {ident}")
-        await admin.execute(f"""GRANT INSERT (state_sha256,encrypted_payload,expires_at)
-                               ON {prefix}oidc_login_transactions TO {ident}""")
-        await admin.execute(f"GRANT SELECT ON {prefix}customer_grants TO {ident}")
-        await admin.execute(f"""GRANT INSERT (link_id,central_sid,encrypted_payload,expires_at)
-                               ON {prefix}customer_grants TO {ident}""")
-        await admin.execute(f"""GRANT UPDATE (encrypted_payload,expires_at,revoked_at)
-                               ON {prefix}customer_grants TO {ident}""")
-
-        # Keep revoked records visible to SELECT FOR UPDATE, so the actual
-        # vault can fail *before* an exchange for an already revoked grant.
-        # A restrictive UPDATE USING predicate would hide that row from the
-        # locking read. A fixture-only immutability trigger protects the
-        # revoked record instead of altering any imported migration.
-        await admin.execute(f'''
-            CREATE FUNCTION {prefix}fixture_protect_revoked_auth() RETURNS trigger
-            LANGUAGE plpgsql SET search_path=pg_catalog AS $$
-            BEGIN
-                IF OLD.revoked_at IS NOT NULL AND NEW IS DISTINCT FROM OLD THEN
-                    RAISE EXCEPTION 'Revoked authentication row is immutable' USING ERRCODE='42501';
-                END IF;
-                RETURN NEW;
-            END;
-            $$;
-        ''')
-        for table in ("customer_sessions", "customer_grants"):
-            await admin.execute(f'''
-                CREATE TRIGGER fixture_revoked_auth BEFORE UPDATE ON {prefix}{table}
-                FOR EACH ROW EXECUTE FUNCTION {prefix}fixture_protect_revoked_auth()
-            ''')
+        await grant_fixture_customer_runtime(admin, schema, role)
 
         async def make_pool():
             pool = await asyncpg.create_pool(URL, user=role, min_size=1, max_size=3)
@@ -304,6 +314,16 @@ async def test_linked_runtime_role_denies_link_and_auth_schema_mutation(local_da
     assert (link["tenant_id"], link["borrower_id"], link["revoked_at"]) == (company, borrower, None)
     assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_grants') == 0
     assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_link_events') == 1
+
+
+def assert_sealed_trust(path):
+    import fcntl
+    fd=os.open(path,os.O_RDONLY)
+    try:
+        expected=fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL
+        assert fcntl.fcntl(fd,fcntl.F_GET_SEALS)&expected==expected
+    finally:
+        os.close(fd)
 
 
 def browser(app, *, cookies=None):
@@ -1048,6 +1068,7 @@ def test_staff_mount_bootstrap_is_inert_and_pins_database_transport(monkeypatch)
             assert parsed["options"] == "-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=pg_catalog,synthetic_schema"
             assert parsed["sslrootcert"].startswith("/proc/self/fd/")
             assert Path(parsed["sslrootcert"]).read_bytes() == ca
+            assert_sealed_trust(parsed["sslrootcert"])
             assert "hostaddr" not in parsed and "service" not in parsed
             calls.append(True)
             return marker
@@ -1178,6 +1199,7 @@ async def test_customer_mount_bootstrap_pins_both_storage_transports_without_act
             check_target(parsed,"dbname")
             assert parsed["sslmode"]=="verify-full" and parsed["gssencmode"]=="disable"
             assert parsed["sslcertmode"]=="disable" and Path(parsed["sslrootcert"]).read_bytes()==ca
+            assert_sealed_trust(parsed["sslrootcert"])
             assert parsed["options"]=="-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=pg_catalog,synthetic_customer"
             sync_calls.append(True)
             return marker

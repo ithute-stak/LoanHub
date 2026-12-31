@@ -44,7 +44,9 @@ export PERSISTENCE_REVIEW_PGBIN="$pgbin"
 export BATLOKOA_LINK_TEST_POSTGRES_URL="postgresql://batlokoa_review@/batlokoa_review?host=$socket&port=55439"
 cd "$work/gateway"
 # No preconfigured external schema or provisioned service. All migrations are
-# executed inside the self-created cluster; no TCP listener is opened.
+# executed inside the self-created cluster, which stays Unix-socket-only.
+# The mandatory driver-TLS case opens a separate loopback-only disposable
+# TLS listener in this same no-egress namespace, then destroys it.
 if test "$#" -eq 6; then
   "$python" -B -m pytest -q -rA \
     test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
@@ -57,7 +59,7 @@ else
     backend/tests/test_oidc_transaction_postgres.py \
     backend/tests/test_staff_session_store_postgres.py \
     backend/tests/test_phase38_session_route_postgres.py \
-    test_persistent_review.py --junitxml="$cluster/results.xml"
+    test_persistent_review.py test_driver_tls_review.py --junitxml="$cluster/results.xml"
 fi
 "$python" - "$cluster/results.xml" "$#" <<'PYTEST_RESULT'
 from xml.etree import ElementTree as ET
@@ -69,7 +71,7 @@ if sys.argv[2] == "6":
         "test_existing_linked_grant_callback_restart_and_isolation",
         "test_synthetic_payroll_browser_transport_and_staff_session_isolation"}, "Incomplete browser/persistence cases"
 else:
-    assert len(cases) >= 38
+    assert len(cases) >= 39
     assert {"test_existing_linked_grant_callback_restart_and_isolation",
             "test_linked_grant_concurrent_callbacks_share_authenticated_slot",
             "test_synthetic_payroll_browser_transport_and_staff_session_isolation",
@@ -79,7 +81,8 @@ else:
             "test_cross_driver_storage_pair_rejects_independent_database",
             "test_independent_staff_factory_without_attendance_release",
             "test_staff_mount_bootstrap_is_inert_and_pins_database_transport",
-            "test_customer_mount_bootstrap_pins_both_storage_transports_without_activation"} <= {
+            "test_customer_mount_bootstrap_pins_both_storage_transports_without_activation",
+            "test_physical_tls_drivers_restricted_combined_storage_restart_and_denial"} <= {
                 case.get("name") for case in cases}, "Incomplete linked-grant regression cases"
 assert not any(case.find("skipped") is not None for case in cases), "Session review cannot skip tests"
 print(f"Verified {len(cases)} PostgreSQL integration cases without skips")

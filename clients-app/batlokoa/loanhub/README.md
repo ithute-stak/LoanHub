@@ -739,3 +739,34 @@ synthetic memory-BIO handshakes: correct CA/hostname succeeds, wrong hostname
 and untrusted certificate fail. This is not a PostgreSQL driver TLS
 connection. Actual database TLS, restricted runtime ACLs, external identity
 and document authorization, recovery and cutover remain release gates.
+
+### Immutable CA and physical database TLS review candidate
+
+The existing explicit staff/customer factories now give libpq an immutable
+Linux memfd CA snapshot (write/grow/shrink/seal seals, private descriptor,
+verified bytes and pin). A mutable mounted inode is never passed to libpq
+after hashing. Every connection still reopens and validates the approved
+private CA mount; no tempfile, system trust or unsealed fallback. The
+Linux runtime must support memfd creation, sealing and the private procfs
+descriptor through connection establishment; missing features fail closed.
+
+The isolated persistence runner's original database remains Unix-socket-only.
+Its new named physical-driver test creates a **second** entirely disposable
+cluster with a TLS listener on locally resolved loopback aliases only,
+inside the already-verified no-egress namespace. It uses its own synthetic
+CA/hostname, restricted SCRAM logins, schemas and one synthetic link. The
+fixture owner is available only through its private socket, and the host
+rules reject plaintext. The test uses the actual assembled asyncpg pool
+and psycopg customer/staff factories, checks encrypted PostgreSQL transport,
+effective least-privilege rights, shared storage pair, cross-schema denial,
+synthetic session/grant durability after fresh assembly and revocation.
+It also attempts wrong hostname (same loopback address), untrusted CA, wrong
+password, and plaintext, requiring denial. All keys/clusters are temporary;
+neither a gateway image nor the live routing/CI release configuration is
+altered. No host/DNS configuration is modified. If the isolated runner lacks
+two existing usable loopback aliases, the case fails rather than weakening
+hostname verification or reaching an external address.
+
+This rehearsal is not operator evidence for the actual tenant, actual
+database service, managed credentials/revocation, authorized production
+document/retention integrations, infrastructure or staging cutover.

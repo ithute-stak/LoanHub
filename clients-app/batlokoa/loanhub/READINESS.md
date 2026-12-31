@@ -612,3 +612,23 @@ handshakes for approved CA and hostname, foreign hostname and untrusted
 certificate; no socket, database TLS handshake, or upstream service access.
 Exact-candidate integrated and full CI required. Operational database
 identities/role/ACL, real approval and staging evidence remain mandatory.
+
+### Physical driver TLS and immutable trust candidate
+
+Replaced the previously checked mutable CA inode at the synchronous libpq
+boundary with a sealed in-memory CA descriptor. Both staff/customer paths
+retain exact mount validation and CA pin per new connection. No unsealed
+fallback. The packaged local Python lacks the Linux seal constants and
+correctly denies admission to that boundary; the local system Python
+verified the real seal and mutation/close assertions. Local total: 77
+discovered Python tests, 362 upstream hashes, staged syntax; system Python
+seven staff mount cases passed separately. The new mandatory isolated
+case starts an entirely separate synthetic PostgreSQL TLS listener only
+on existing loopback aliases, retains the primary Unix-socket cluster,
+uses no external DNS/network and destroys the fixture. It exercises the
+actual configured physical asyncpg/psycopg connections, server TLS status,
+restricted login/ACL, shared storage pairing, distinct schemas, synthetic
+session/grant restart/revocation and plaintext/wrong-host/wrong-CA/password
+denial. Exact-candidate integrated/full CI required, not yet operational
+approval. No deployment, production data/DB access, DNS, migration or
+finance/registration release.

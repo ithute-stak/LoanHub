@@ -212,6 +212,43 @@ def _ca(raw, fingerprint):
         raise _reject() from None
 
 
+@contextmanager
+def _sealed_ca_path(raw, fingerprint):
+    """Linux-only immutable, in-memory snapshot for the actual libpq handshake.
+
+    The reviewed mount is still reopened and checked for every connection.
+    Do not pass its mutable inode to libpq after hashing: a same-owner
+    replacement or in-place edit during connection must not change trust.
+    No temporary file or unsealed fallback is allowed.
+    """
+    _ca(raw, fingerprint)
+    fd = None
+    try:
+        import fcntl
+        fd = os.memfd_create("batlokoa-approved-ca", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.fchmod(fd, 0o400)
+        remaining = memoryview(raw)
+        while remaining:
+            count = os.write(fd, remaining)
+            if count <= 0:
+                raise _reject()
+            remaining = remaining[count:]
+        os.lseek(fd, 0, os.SEEK_SET)
+        required = (fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, required)
+        if fcntl.fcntl(fd, fcntl.F_GET_SEALS) & required != required:
+            raise _reject()
+        path = f"/proc/self/fd/{fd}"
+        if not os.path.samestat(os.fstat(fd), os.stat(path)):
+            raise _reject()
+        yield path
+    except (OSError, AttributeError, ImportError):
+        raise _reject() from None
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def _secret_fingerprints(literals, key_material):
     """Ephemeral equality checks only; never log or persist the digests."""
     raw = [value.encode("ascii") for value in literals]
@@ -260,11 +297,9 @@ def _assemble(root, env):
         # hostaddr, service, options or certificates are accepted.
         try:
             _ambient(os.environ)
-            with _mount_fd(root) as directory, _file_fd(directory, "database-ca.pem") as (fd, raw):
-                _ca(raw, ca_hash)
-                ca_path = f"/proc/self/fd/{fd}"
-                if not os.path.samestat(os.fstat(fd), os.stat(ca_path)):
-                    raise _reject()
+            with _mount_fd(root) as directory:
+                raw = _read(directory, "database-ca.pem")
+            with _sealed_ca_path(raw, ca_hash) as ca_path:
                 return psycopg.connect(
                     host=host, port=port, dbname=database, user=plan.expected_role, password=password,
                     sslmode="verify-full", sslrootcert=ca_path, gssencmode="disable",

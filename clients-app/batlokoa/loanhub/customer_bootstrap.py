@@ -18,8 +18,8 @@ import ssl
 
 from .gateway import API, PUBLIC, tenant, _reviewed_issuer_endpoint
 from .staff_bootstrap import (
-    _ambient, _ca, _digest, _file_fd, _host, _identifier, _key_ring,
-    _mount_fd, _password, _read, _strict_json, _secret_fingerprints,
+    _ambient, _ca, _digest, _host, _identifier, _key_ring,
+    _mount_fd, _password, _read, _strict_json, _secret_fingerprints, _sealed_ca_path,
 )
 
 MOUNT = Path("/run/secrets/batlokoa-customer")
@@ -293,11 +293,9 @@ def _assemble(root, env):
         import psycopg
         try:
             _ambient(os.environ)
-            with _mount_fd(root) as directory, _file_fd(directory, "database-ca.pem", limits=FILES) as (fd, raw):
-                _ca(raw, digest)
-                ca_path = f"/proc/self/fd/{fd}"
-                if not os.path.samestat(os.fstat(fd), os.stat(ca_path)):
-                    raise _reject()
+            with _mount_fd(root) as directory:
+                raw = _read(directory, "database-ca.pem", limits=FILES)
+            with _sealed_ca_path(raw, digest) as ca_path:
                 return psycopg.connect(host=host, port=port, dbname=db, user=role, password=password,
                     sslmode="verify-full", sslrootcert=ca_path, sslcertmode="disable", gssencmode="disable",
                     connect_timeout=5, application_name=settings["application_name"],
