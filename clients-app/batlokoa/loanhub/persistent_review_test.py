@@ -279,7 +279,7 @@ def browser(app, *, cookies=None):
                              headers=HEADERS, follow_redirects=False, cookies=cookies)
 
 
-async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof, payroll=False):
+async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof, payroll=False, staff=False):
     """Connect the real compiled UI to the real persistent routes over TLS.
 
     The original LoanHub and IdP transports are mocked by the calling test;
@@ -299,6 +299,7 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
     scripts = Path(os.environ["REVIEW_BROWSER_SCRIPTS"]).resolve(strict=True)
     # Static mounts are test-only, after the authenticated API routes. The
     # actual Caddy/Nginx routing is rehearsed separately with packaged images.
+    assert not (payroll and staff)
     assert all((build / name / "index.html").is_file() for name in ("company", "borrower"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["batlokoa.co.ls"])
     app.include_router(staff_login_routes.router)
@@ -339,7 +340,8 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
                                   env=env, check=False).returncode:
                     node_args.append("--experimental-websocket")
                 process = await asyncio.create_subprocess_exec(*node_args, str(scripts / "browser_review.cjs"),
-                    str(build), str(chrome), "--payroll-gateway" if payroll else "--persistent-gateway", env=env, cwd=home,
+                    str(build), str(chrome), "--payroll-gateway" if payroll else "--staff-gateway" if staff else "--persistent-gateway",
+                    env=env, cwd=home,
                     stdin=asyncio.subprocess.PIPE, start_new_session=True)
                 payload = json.dumps(dict(credential=credential, proof=proof,
                     foreign=foreign, foreignProof=foreign_proof)).encode()
@@ -1869,6 +1871,149 @@ async def test_synthetic_payroll_browser_transport_and_staff_session_isolation()
                            "/api/v1/company-clients/registration-payroll-check",
                            "/api/v1/company-clients/registration-budget"]
             assert store.resolve(session) is None and store.resolve(foreign) is not None
+
+
+@pytest.mark.asyncio
+async def test_compiled_staff_directory_and_existing_identity_workflow():
+    """Normal compiled staff shell and actual read-only routes, disposable database.
+
+    A synthetic wrong-company directory response must never populate the view;
+    a successful retry and the existing-identity advisory remain read-only.
+    No external service, production registration or real borrower is involved.
+    """
+    from unittest.mock import patch
+    from backend.app import (staff_clients_routes, staff_national_id_check_routes,
+                             staff_registration_branches_routes, staff_registration_employer_routes)
+    from backend.app.loanhub_staff_clients import LoanHubStaffClientDirectory
+    from backend.app.loanhub_registration_review import LoanHubRegistrationReview
+
+    schema = "integrated_staff_browser_" + uuid4().hex
+    with restricted_staff_runtime(schema) as runtime:
+        store = PostgresStaffSessionStore(runtime.connect,
+            keys={"review": secrets.token_bytes(32)}, active_key_id="review")
+        company, other_company, user, other_user, branch, other_branch, account, employer = (
+            uuid4() for _ in range(8))
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        def token(subject):
+            return jwt.encode(dict(user_id=str(subject), token_type="access", session_jti="review",
+                                   exp=int(time.time())+600), key, algorithm="RS256")
+        access, other_access = token(user), token(other_user)
+        session, csrf = store.issue(access, 600)
+        foreign, foreign_csrf = store.issue(other_access, 600)
+        row = dict(id=str(account), account_reference="SYNTHETIC-STAFF-DIRECTORY",
+                   full_name="Synthetic Staff Review Client", company_id=str(company),
+                   branch_id=str(branch), status="active")
+        searches, reads = [], []
+
+        def respond(request):
+            assert request.url.scheme == "https" and request.url.host == "api.loanhub.co.ls"
+            assert "cookie" not in request.headers
+            path = request.url.path
+            if path == "/api/v1/auth/me":
+                assert request.method == "GET"
+                if request.headers["authorization"] == "Bearer " + access:
+                    subject, tenant = user, company
+                else:
+                    assert request.headers["authorization"] == "Bearer " + other_access
+                    subject, tenant = other_user, other_company
+                return httpx.Response(200, json=dict(id=str(subject), role="loan_officer",
+                    is_active=True, is_verified=True, must_change_password=False,
+                    memberships=[dict(company_id=str(tenant), branch_id=str(branch),
+                                      role="loan_officer", is_active=True)]))
+            # These are the only allowed provider calls. Neither a financial
+            # action, registration write nor an outbound network request exists.
+            assert request.headers["authorization"] == "Bearer " + access
+            assert request.headers["x-company-id"] == str(company)
+            assert request.headers["x-active-role"] == "loan_officer"
+            reads.append(path)
+            if path == "/api/v1/company-clients/registration-review":
+                assert request.method == "POST" and not request.url.query
+                assert json.loads(request.content) == {"national_id": "TEST-NID", "branch_id": str(branch)}
+                return httpx.Response(200, json=dict(decision="manual_review_required",
+                    identity_match_found=True, legacy_capture_found=False,
+                    requires_human_review=True, can_commit=False))
+            assert request.method == "GET" and "TEST-NID" not in str(request.url)
+            if path == "/api/v1/company-clients":
+                assert request.url.params["branch_id"] == str(branch)
+                assert request.url.params["limit"] == "30"
+                searches.append(request.url.params["search"])
+                if searches == ["", "fixture-failure"]:
+                    return httpx.Response(200, json=[{**row, "company_id": str(other_company),
+                        "account_reference": "FOREIGN-SYNTHETIC-DO-NOT-DISPLAY",
+                        "full_name": "FOREIGN-SYNTHETIC-DO-NOT-DISPLAY"}])
+                return httpx.Response(200, json=[row])
+            if path == "/api/v1/branches/":
+                assert request.url.params["limit"] == "100"
+                return httpx.Response(200, json=[
+                    dict(id=str(branch), company_id=str(company), name="Fixture Branch", is_active=True),
+                    dict(id=str(other_branch), company_id=str(company), name="Other Branch", is_active=True)])
+            assert path == "/api/v1/employer-groups" and request.url.params["limit"] == "500"
+            return httpx.Response(200, json=[dict(id=str(employer), code="FIXTURE",
+                name="Fixture Employer", is_active=True)])
+
+        real_client = httpx.Client
+        transport = httpx.MockTransport(respond)
+        def metadata_client(**options):
+            return real_client(transport=transport, **options)
+        # Both metadata routes otherwise construct their own HTTP client.
+        # Replace only their local transport, not authorization or route logic.
+        mocked_httpx = SimpleNamespace(Client=metadata_client, HTTPError=httpx.HTTPError)
+        with real_client(transport=transport, trust_env=False) as client, \
+             patch.object(staff_registration_branches_routes, "httpx", mocked_httpx), \
+             patch.object(staff_registration_employer_routes, "httpx", mocked_httpx):
+            verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),
+                batlokoa_company_id=company, client=client, company_lending=True)
+            app = FastAPI()
+            app.state.staff_login_config = staff_login_routes.StaffLoginConfig(PUBLIC, API, verifier, store, client)
+            app.state.lending_mode = "read"
+            app.state.staff_client_directory_enabled = True
+            app.state.staff_client_directory = LoanHubStaffClientDirectory(origin=API, client=client)
+            app.state.staff_registration_identity_review_enabled = True
+            app.state.staff_registration_identity_review = LoanHubRegistrationReview(origin=API, client=client)
+            for module in (staff_clients_routes, staff_national_id_check_routes,
+                           staff_registration_branches_routes, staff_registration_employer_routes):
+                app.include_router(module.router)
+            if os.environ.get("REVIEW_BROWSER_BUILD"):
+                await review_compiled_browser(app, credential=session, proof=csrf, foreign=foreign,
+                    foreign_proof=foreign_csrf, staff=True)
+            else:
+                app.include_router(staff_login_routes.router)
+                def cookies(credential, proof):
+                    return {staff_login_routes.COOKIE:credential, staff_login_routes.CSRF_COOKIE:proof}
+                base = "/api/v1/staff/clients"
+                async with browser(app, cookies=cookies(foreign, foreign_csrf)) as remote:
+                    denied = await remote.get("/api/v1/staff/session")
+                    assert denied.status_code == 401 and not reads
+                async with browser(app, cookies=cookies(session, csrf)) as remote:
+                    current = await remote.get("/api/v1/staff/session")
+                    assert current.status_code == 200 and current.json()["branch_ids"] == [str(branch)]
+                    normal = await remote.get(base)
+                    assert normal.status_code == 200 and b"SYNTHETIC-STAFF-DIRECTORY" in normal.content
+                    failed = await remote.get(base, params={"search": "fixture-failure"})
+                    assert failed.status_code == 503 and b"FOREIGN-SYNTHETIC" not in failed.content
+                    retry = await remote.get(base, params={"search": "fixture-failure"})
+                    assert retry.status_code == 200 and retry.json() == normal.json()
+                    branches = await remote.get(base+"/registration-branches")
+                    assert branches.status_code == 200 and b"Fixture Branch" in branches.content
+                    assert b"Other Branch" not in branches.content
+                    employers = await remote.get(base+"/registration-employers")
+                    assert employers.status_code == 200 and b"Fixture Employer" in employers.content
+                    headers = {"x-csrf-token": csrf}
+                    result = await remote.post(base+"/national-id-check", headers=headers,
+                        json={"national_id": "TEST-NID", "branch_id": str(branch)})
+                    assert result.status_code == 200 and result.json() == {
+                        "status": "existing_or_review", "may_continue_preparation": False,
+                        "registration_authorized": False, "human_review_required": True}
+                    assert b"TEST-NID" not in result.content
+                    assert (await remote.get(base)).json() == normal.json()
+                    assert (await remote.post("/api/v1/staff/logout", headers=headers)).status_code == 200
+                async with browser(app, cookies=cookies(session, csrf)) as remote:
+                    assert (await remote.get(base)).status_code == 401
+            assert searches == ["", "fixture-failure", "fixture-failure", ""]
+            assert reads.count("/api/v1/company-clients/registration-review") == 1
+            assert reads.count("/api/v1/branches/") == 1
+            assert reads.count("/api/v1/employer-groups") == 1
+            assert store.resolve(session) is None and store.resolve(foreign) is None
 
 
 @pytest.mark.asyncio

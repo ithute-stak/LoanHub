@@ -52,6 +52,7 @@ if test "$#" -eq 6; then
     test_persistent_review.py::test_customer_callback_restart_tenant_denial_and_revocation \
     test_persistent_review.py::test_existing_linked_grant_callback_restart_and_isolation \
     test_persistent_review.py::test_synthetic_payroll_browser_transport_and_staff_session_isolation \
+    test_persistent_review.py::test_compiled_staff_directory_and_existing_identity_workflow \
     --junitxml="$cluster/results.xml"
 else
   "$python" -B -m pytest -q -rA \
@@ -66,15 +67,17 @@ from xml.etree import ElementTree as ET
 import sys
 cases = ET.parse(sys.argv[1]).findall(".//testcase")
 if sys.argv[2] == "6":
-    assert len(cases) == 3 and {case.get("name") for case in cases} == {
+    assert len(cases) == 4 and {case.get("name") for case in cases} == {
         "test_customer_callback_restart_tenant_denial_and_revocation",
         "test_existing_linked_grant_callback_restart_and_isolation",
-        "test_synthetic_payroll_browser_transport_and_staff_session_isolation"}, "Incomplete browser/persistence cases"
+        "test_synthetic_payroll_browser_transport_and_staff_session_isolation",
+        "test_compiled_staff_directory_and_existing_identity_workflow"}, "Incomplete browser/persistence cases"
 else:
-    assert len(cases) >= 39
+    assert len(cases) >= 40
     assert {"test_existing_linked_grant_callback_restart_and_isolation",
             "test_linked_grant_concurrent_callbacks_share_authenticated_slot",
             "test_synthetic_payroll_browser_transport_and_staff_session_isolation",
+            "test_compiled_staff_directory_and_existing_identity_workflow",
             "test_integrated_grant_schema_preflight",
             "test_linked_runtime_role_denies_link_and_auth_schema_mutation",
             "test_quarantined_auth_backup_recovery_rejects_stale_credentials",

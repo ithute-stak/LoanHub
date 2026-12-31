@@ -793,3 +793,34 @@ admission marker and pass the real private HTTPS gate across replacement.
 No external provider/tenant/link approval, managed retention, authorized
 government payroll/document integration, operational staging or cutover
 is inferred. This candidate requires fresh exact-head CI.
+
+### Ordinary compiled staff-workspace acceptance candidate
+
+Exact prior head `ebbba343c007a1680d625e4bfdd95c64a386f5ee` passed
+[integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52909514497)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52909520332):
+210 Flutter tests, 39 disposable PostgreSQL cases, three compiled persistent
+browser cases, both release builds and the combined read-only storage admission,
+private TLS, outage and recovery rehearsal.
+
+The browser coverage previously authenticated only the borrower application and
+the synthetic payroll dialog, not the ordinary employee workspace. This
+candidate adds a mandatory fourth compiled browser case plus a corresponding
+persistent ASGI regression. A signed synthetic employee from the wrong company
+is denied; a verified assigned-branch employee restores the ordinary compiled
+company shell, reads a minimal directory, receives a deliberately inconsistent
+synthetic provider response on search, sees no stale or foreign record, and
+successfully retries. A fresh navigation clears the previous search. The
+existing-identity decision opens the authorized directory without carrying an
+identity number in a URL or exposing a registration write. Rendered logout
+revokes the persistent session, and reuse of the old fixture cookie is denied.
+The provider is strictly mocked, with only the expected synthetic branch,
+employer, directory and identity-read requests allowed. Browser/API and
+database credentials remain disposable and all external access remains disabled.
+
+Local actual-route/fixture sanity passed using the original volatile test
+session store, with socket connections prohibited. This is explicitly not
+PostgreSQL or compiled browser certification: this execution environment has
+neither Flutter nor PostgreSQL drivers/server. The new persistent and compiled
+workflow cases remain pending exact-head CI. No production activation, data
+modification, real payroll or database migration is authorized.

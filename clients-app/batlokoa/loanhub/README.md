@@ -889,3 +889,15 @@ outage/recovery/logout review with the proper restricted roles. Default
 factory behavior, financial write guards and independent mounts remain
 unchanged. The test-only denied mounts and role are disposable; never
 apply their SQL to an operational database.
+
+### Ordinary staff browser review (synthetic acceptance)
+
+The private review runner additionally exercises the normal compiled company
+app over trusted loopback HTTPS: signed synthetic staff authorization, assigned
+branch directory, wrong-company response rejection, stale row clearing and
+retry, an advisory existing-identity review, fresh navigation and persistent
+logout. No registration is sent, no real identity is used, and no financial
+write or external network is allowed. The JUnit gate requires all four real
+compiled browser cases and at least 40 non-browser PostgreSQL cases, without
+skips. These counts are requirements, not passing evidence; consult the exact
+candidate's CI before claiming completion.

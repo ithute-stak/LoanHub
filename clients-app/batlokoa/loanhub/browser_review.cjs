@@ -14,9 +14,10 @@ const build = path.resolve(process.argv[2]), chromePath = process.argv[3];
 const home = process.env.HOME;
 assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
 const payroll = process.argv[4] === '--payroll-gateway';
-const sessionName = payroll ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
-const csrfName = payroll ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
-const persistent = process.argv[4] === '--persistent-gateway' || payroll;
+const staff = process.argv[4] === '--staff-gateway';
+const sessionName = (payroll || staff) ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
+const csrfName = (payroll || staff) ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
+const persistent = process.argv[4] === '--persistent-gateway' || payroll || staff;
 assert(process.argv.length === (persistent ? 5 : 4));
 // Only synthetic opaque credentials, passed on stdin rather than the command
 // line or disk. The Python test verifies their real database lifecycle.
@@ -384,12 +385,91 @@ async function main() {
         apiCalls.push(call);
         const allowed = payroll ? ['POST /api/v1/staff/clients/registration-payroll-capability',
           'POST /api/v1/staff/clients/registration-payroll-check','POST /api/v1/staff/clients/registration-budget',
-          'POST /api/v1/staff/logout'] : ['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'];
+          'POST /api/v1/staff/logout'] : staff ? ['GET /api/v1/staff/session',
+          'GET /api/v1/staff/clients','GET /api/v1/staff/clients/registration-branches',
+          'GET /api/v1/staff/clients/registration-employers',
+          'POST /api/v1/staff/clients/national-id-check','POST /api/v1/staff/logout'] :
+          ['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'];
+        if (staff && url.toString().includes('TEST-NID'))
+          unexpected.push('Synthetic identity number must not appear in a URL');
         if (!allowed.includes(call.join(' ')))
           unexpected.push('Unexpected API: '+call.join(' '));
       } else staticCalls.push(url.pathname);
     }
   });
+
+  if (staff) {
+    // This is the ordinary compiled company application, not the test-only
+    // payroll dialog. The synthetic identity service and persistent staff
+    // store are provided by the isolated Python fixture.
+    const clientRef='SYNTHETIC-STAFF-DIRECTORY';
+    const clientName='Synthetic Staff Review Client';
+    const foreignName='FOREIGN-SYNTHETIC-DO-NOT-DISPLAY';
+    const privateLabels=[clientRef,clientName,foreignName];
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee sign in');
+    await noLabels(pageSocket,privateLabels);
+    await cookie(pageSocket,sessionName,supplied.foreign,true);
+    await cookie(pageSocket,csrfName,supplied.foreignProof,false);
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee sign in');
+    await noLabels(pageSocket,['Employee workspace',...privateLabels]);
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee workspace');
+    await noLabels(pageSocket,privateLabels);
+    const visible=await evaluate(pageSocket,'document.cookie');
+    assert(!visible.includes(sessionName) && !visible.includes(credential) && visible.includes(csrfName+'='));
+    await clickButton(pageSocket,'View clients');
+    await clickLabel(pageSocket,'Client directory');
+    await waitLabel(pageSocket,'Authorized client directory');
+    await waitLabel(pageSocket,clientRef);
+    await waitLabel(pageSocket,clientName);
+    await enterField(pageSocket,'Search clients','fixture-failure');
+    await clickButton(pageSocket,'Find clients');
+    await waitLabel(pageSocket,'Unable to retrieve authorized clients');
+    await noLabels(pageSocket,privateLabels);
+    await clickButton(pageSocket,'Retry');
+    await waitLabel(pageSocket,clientRef);
+    await noLabels(pageSocket,[foreignName]);
+
+    // A full reload restores only the verified staff shell, not the private
+    // directory or its prior search; explicitly open a fresh identity review.
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee workspace');
+    await noLabels(pageSocket,privateLabels);
+    await clickButton(pageSocket,'View clients');
+    await clickLabel(pageSocket,'New client review');
+    await waitLabel(pageSocket,'Start by checking the client National ID');
+    await enterField(pageSocket,'National ID','TEST-NID');
+    await clickButton(pageSocket,'Check National ID');
+    await waitLabel(pageSocket,'A possible existing identity or legacy record needs manual review');
+    await waitLabel(pageSocket,'Open existing client directory');
+    await clickButton(pageSocket,'Open existing client directory');
+    await waitLabel(pageSocket,clientRef);
+    await noLabels(pageSocket,[foreignName,'TEST-NID']);
+
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee workspace');
+    await clickLabel(pageSocket,'Sign out');
+    await waitLabel(pageSocket,'Employee sign in');
+    await noLabels(pageSocket,privateLabels);
+    await cookie(pageSocket,sessionName,credential,true);
+    await cookie(pageSocket,csrfName,proof,false);
+    await navigation(pageSocket,'/');
+    await waitLabel(pageSocket,'Employee sign in');
+    await noLabels(pageSocket,['Employee workspace',...privateLabels]);
+    assert.equal(apiCalls.filter(([m,p])=>m==='GET'&&p==='/api/v1/staff/clients').length,4);
+    assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/clients/national-id-check').length,1);
+    assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/logout').length,1);
+    assert(staticCalls.includes('/main.dart.js'));
+    assert(!staticCalls.includes('/borrower/main.dart.js'));
+    assert.deepEqual(crossOrigin,[]);
+    assert.deepEqual(unexpected,[]);
+    console.log('Compiled company staff workspace: tenant denial, persistent session restore, scoped directory, safe retry, existing identity advisory, fresh navigation and durable logout passed');
+    return;
+  }
 
   if (payroll) {
     const route='/__payroll_review__/';
