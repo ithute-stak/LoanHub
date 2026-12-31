@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -136,8 +137,18 @@ async def _cluster(root, addresses, certificate, private_key):
     pgbin=Path(os.environ["PERSISTENCE_REVIEW_PGBIN"]).resolve()
     initdb,pgctl=pgbin/"initdb",pgbin/"pg_ctl"
     assert initdb.is_file() and pgctl.is_file()
-    data,sock=root/"data",root/"socket"
-    sock.mkdir(mode=0o700)
+    data=root/"data"
+    # Reuse only the already private, short review socket directory with a
+    # different port/socket filename. Nested Linux AF_UNIX paths can exceed
+    # PostgreSQL's 107-byte limit on the hosted runner. The two clusters
+    # retain distinct data directories, users, ports and connection ACLs.
+    sock=Path(SOCKET).resolve()
+    mode=sock.stat()
+    assert stat.S_ISDIR(mode.st_mode) and mode.st_uid==os.geteuid()
+    assert stat.S_IMODE(mode.st_mode)==0o700
+    assert not (sock/f".s.PGSQL.{PORT}").exists()
+    assert not (sock/f".s.PGSQL.{PORT}.lock").exists()
+    assert len(os.fsencode(sock/f".s.PGSQL.{PORT}"))<=107
     assert "'" not in str(sock) and "\n" not in str(sock)
     subprocess.run([str(initdb),"-D",str(data),"--no-locale","--encoding=UTF8",
                     "--auth-local=trust","--auth-host=reject","-U",ADMIN],
@@ -160,8 +171,16 @@ async def _cluster(root, addresses, certificate, private_key):
                      "ssl_min_protocol_version = 'TLSv1.2'\npassword_encryption = 'scram-sha-256'\n")
     admin=None
     try:
-        subprocess.run([str(pgctl),"-D",str(data),"-l",str(root/"postgres.log"),"-w","start"],
-                       check=True,timeout=30,stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run([str(pgctl),"-D",str(data),"-l",str(root/"postgres.log"),"-w","start"],
+                           check=True,timeout=30,stdout=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            # Only startup diagnostics, before synthetic passwords/DDL exist.
+            # Keep the reason visible even when the disposable root is removed.
+            log=root/"postgres.log"
+            if log.is_file():
+                print(log.read_text(errors="replace")[-4000:])
+            raise
         owner=await asyncpg.connect(host=str(sock),port=PORT,user=ADMIN,database="postgres",timeout=5)
         try:
             await owner.execute(f'CREATE DATABASE "{DB}"')

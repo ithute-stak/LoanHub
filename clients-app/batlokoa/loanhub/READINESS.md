@@ -632,3 +632,14 @@ session/grant restart/revocation and plaintext/wrong-host/wrong-CA/password
 denial. Exact-candidate integrated/full CI required, not yet operational
 approval. No deployment, production data/DB access, DNS, migration or
 finance/registration release.
+
+The first physical-driver candidate `3a9547d7761d932b9f03f1a3a0b9649e6abc5e34`
+reached the mandatory CI test, with the 38 existing PostgreSQL cases
+passing, but the new cluster failed to start. The nested Unix socket
+path on that runner was 113 bytes, above the Linux 107-byte limit.
+The follow-up uses the existing 0700 review socket directory with a
+distinct socket filename/port and independent data directory, checks
+ownership, mode, collisions and path length, and preserves startup-only
+diagnostics before any fixture credentials are created. This diagnosis
+and correction do not yet establish the physical TLS result; it must
+be confirmed by the next exact-head review.
