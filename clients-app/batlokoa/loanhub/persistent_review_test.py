@@ -279,7 +279,8 @@ def browser(app, *, cookies=None):
                              headers=HEADERS, follow_redirects=False, cookies=cookies)
 
 
-async def review_compiled_browser(app, *, credential, proof, foreign, foreign_proof, payroll=False, staff=False):
+async def review_compiled_browser(app, *, credential=None, proof=None, foreign=None, foreign_proof=None,
+                                  payroll=False, staff=False, oidc_fixture=None):
     """Connect the real compiled UI to the real persistent routes over TLS.
 
     The original LoanHub and IdP transports are mocked by the calling test;
@@ -299,7 +300,9 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
     scripts = Path(os.environ["REVIEW_BROWSER_SCRIPTS"]).resolve(strict=True)
     # Static mounts are test-only, after the authenticated API routes. The
     # actual Caddy/Nginx routing is rehearsed separately with packaged images.
-    assert not (payroll and staff)
+    assert sum((payroll, staff, oidc_fixture is not None)) <= 1
+    if oidc_fixture is not None:
+        assert all(value is None for value in (credential, proof, foreign, foreign_proof))
     assert all((build / name / "index.html").is_file() for name in ("company", "borrower"))
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["batlokoa.co.ls"])
     app.include_router(staff_login_routes.router)
@@ -314,7 +317,15 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
     with tempfile.TemporaryDirectory(prefix="batlokoa-browser-") as home:
         env = {"HOME": home, "PATH": os.environ["PATH"], "LANG": "C.UTF-8", "GITHUB_ACTIONS": "true"}
         args = [str(scripts / "browser_review.sh"), str(build), str(chrome), str(scripts / "browser_review.cjs")]
-        subprocess.run(["sh", *args, "--prepare-only"], env=env, check=True, timeout=30)
+        subprocess.run(["sh", *args, "--prepare-oidc-only" if oidc_fixture else "--prepare-only"],
+                       env=env, check=True, timeout=30)
+        if oidc_fixture is not None:
+            # Two distinct logical HTTPS origins, each dispatched ONLY to its
+            # own app. No external DNS, credential source or response rewriting.
+            from starlette.applications import Starlette
+            from starlette.routing import Host
+            app = Starlette(routes=[Host("batlokoa.co.ls", app=app),
+                                    Host("auth.ithute.co.ls", app=oidc_fixture.app)])
         # The runner permits port 443 only inside its disposable network
         # namespace. No alternate origin, host-header spoof or TLS bypass.
         config = uvicorn.Config(app, host="127.0.0.1", port=443, lifespan="off",
@@ -340,10 +351,11 @@ async def review_compiled_browser(app, *, credential, proof, foreign, foreign_pr
                                   env=env, check=False).returncode:
                     node_args.append("--experimental-websocket")
                 process = await asyncio.create_subprocess_exec(*node_args, str(scripts / "browser_review.cjs"),
-                    str(build), str(chrome), "--payroll-gateway" if payroll else "--staff-gateway" if staff else "--persistent-gateway",
+                    str(build), str(chrome), "--oidc-gateway" if oidc_fixture else
+                    "--payroll-gateway" if payroll else "--staff-gateway" if staff else "--persistent-gateway",
                     env=env, cwd=home,
                     stdin=asyncio.subprocess.PIPE, start_new_session=True)
-                payload = json.dumps(dict(credential=credential, proof=proof,
+                payload = json.dumps({} if oidc_fixture else dict(credential=credential, proof=proof,
                     foreign=foreign, foreignProof=foreign_proof)).encode()
                 await asyncio.wait_for(process.communicate(payload), timeout=220)
                 assert process.returncode == 0, "Persistent compiled browser review failed"
@@ -1463,10 +1475,15 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
     request_log, upstream_writes = [], []
     invalid_sid, bad_result, revoke_during_read, unknown_kid = False, False, False, False
     presented_subject = subject
+    front_channel = None
 
     async def provider(request):
+        nonlocal nonce, challenge, presented_subject
         assert str(request.url) == issuer + "/token"
         fields = parse_qs(request.content.decode())
+        if front_channel is not None:
+            nonce, challenge, choice = front_channel.consume_exchange(fields)
+            presented_subject = foreign_subject if choice == "foreign" else subject
         assert base64.urlsafe_b64encode(hashlib.sha256(fields["code_verifier"][0].encode()).digest()
             ).rstrip(b"=").decode() == challenge
         now = int(time.time())
@@ -1727,6 +1744,31 @@ async def test_existing_linked_grant_callback_restart_and_isolation(local_databa
         assert await sessions.resolve(credential) is None and vault()(active) is None
         assert await sessions.resolve(foreign_grant.session_token) is not None
         print("Persistent compiled browser: existing-linked opaque callback grant, capped display lease, tenant denial and durable logout/replay passed")
+
+        # Drive a second fresh browser through the actual Sign in button,
+        # cross-origin authorization screen and top-level callback. No local
+        # session or state cookie is seeded by the test for this path.
+        from oidc_frontchannel_review import FrontChannelReview, ISSUER as FIXTURE_ISSUER, CLIENT as FIXTURE_CLIENT
+        assert issuer == FIXTURE_ISSUER and AUDIENCE == FIXTURE_CLIENT
+        front_channel = FrontChannelReview()
+        sid = uuid4()
+        exchanges_before = len(upstream_writes)
+        await review_compiled_browser(worker(await restricted_runtime.make_pool()), oidc_fixture=front_channel)
+        assert front_channel.choices == front_channel.exchanges == ["foreign", "linked"]
+        assert not front_channel.pending and not front_channel.codes
+        assert len(upstream_writes) == exchanges_before + 1
+        rows = await admin.fetch(f'''SELECT s.revoked_at, l.tenant_id, l.borrower_id
+            FROM "{schema}".customer_sessions s
+            JOIN "{schema}".customer_account_links l ON l.id=s.link_id
+            WHERE s.central_sid=$1''', sid)
+        assert len(rows) == 1 and rows[0]["revoked_at"] is not None
+        assert (rows[0]["tenant_id"], rows[0]["borrower_id"]) == (company, borrower)
+        assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".customer_account_links') == 2
+        assert await admin.fetchval(f'SELECT count(*) FROM "{schema}".oidc_login_transactions') == 0
+        row = await admin.fetchrow(f'SELECT encrypted_payload FROM "{schema}".customer_grants WHERE central_sid=$1', sid)
+        assert row and bytes(row["encrypted_payload"]).startswith(b"BFS2:") and remote_token.encode() not in row["encrypted_payload"]
+        assert await sessions.resolve(foreign_grant.session_token) is not None
+        print("Compiled borrower sign-in: cross-origin synthetic account choice, foreign denial, linked callback, persistent encrypted grant, fresh navigation and logout passed")
 
 
 @pytest.mark.asyncio

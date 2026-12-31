@@ -55,6 +55,9 @@ if test "$#" -eq 6; then
     test_persistent_review.py::test_compiled_staff_directory_and_existing_identity_workflow \
     --junitxml="$cluster/results.xml"
 else
+  # The synthetic front-channel fixture is never packaged or exposed by
+  # the runtime. Its contract is mandatory even in the non-browser job.
+  "$python" -B -m unittest -v test_oidc_frontchannel_review
   "$python" -B -m pytest -q -rA \
     backend/tests/test_sessions_postgres.py \
     backend/tests/test_oidc_transaction_postgres.py \

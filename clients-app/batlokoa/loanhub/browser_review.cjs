@@ -15,20 +15,25 @@ const home = process.env.HOME;
 assert(process.env.GITHUB_ACTIONS === 'true' && home && fs.existsSync(path.join(home,'tls/server.pem')));
 const payroll = process.argv[4] === '--payroll-gateway';
 const staff = process.argv[4] === '--staff-gateway';
+const oidc = process.argv[4] === '--oidc-gateway';
+const fixtureIssuer = 'https://auth.ithute.co.ls';
+const stateName = '__Host-batlokoa_login_state';
 const sessionName = (payroll || staff) ? '__Host-batlokoa_staff_session' : '__Host-batlokoa_session';
 const csrfName = (payroll || staff) ? '__Host-batlokoa_staff_csrf' : '__Host-batlokoa_csrf';
-const persistent = process.argv[4] === '--persistent-gateway' || payroll || staff;
+const persistent = process.argv[4] === '--persistent-gateway' || payroll || staff || oidc;
 assert(process.argv.length === (persistent ? 5 : 4));
 // Only synthetic opaque credentials, passed on stdin rather than the command
 // line or disk. The Python test verifies their real database lifecycle.
 const supplied = persistent ? JSON.parse(fs.readFileSync(0,'utf8')) : null;
-if (persistent) {
+if (oidc) {
+  assert(Object.keys(supplied).length===0, 'OIDC browser must begin with no supplied cookies');
+} else if (persistent) {
   assert(Object.keys(supplied).sort().join() === 'credential,foreign,foreignProof,proof');
   assert(Object.values(supplied).every(value => typeof value === 'string' && /^[A-Za-z0-9_-]{32,256}$/.test(value)));
   assert(new Set(Object.values(supplied)).size === 4);
 }
-const proof = persistent ? supplied.proof : randomBytes(32).toString('base64url');
-const credential = persistent ? supplied.credential : randomBytes(48).toString('base64url');
+const proof = persistent && !oidc ? supplied.proof : randomBytes(32).toString('base64url');
+const credential = persistent && !oidc ? supplied.credential : randomBytes(48).toString('base64url');
 const reference = 'SYNTHETIC-PORTFOLIO-REVIEW';
 const apiCalls = [], staticCalls = [], unexpected = [];
 let origin, revoked = false, browser, browserSocket, pageSocket;
@@ -342,7 +347,7 @@ async function main() {
   browser=spawn(chromePath, ['--headless=new','--no-first-run','--no-default-browser-check',
     '--disable-background-networking','--disable-component-update','--disable-sync',
     '--no-proxy-server','--force-renderer-accessibility','--window-size=1280,1000',
-    '--host-resolver-rules=MAP batlokoa.co.ls 127.0.0.1, MAP * ~NOTFOUND',
+    '--host-resolver-rules=MAP batlokoa.co.ls 127.0.0.1, '+(oidc?'MAP auth.ithute.co.ls 127.0.0.1, ':'')+'MAP * ~NOTFOUND',
     '--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'],
     {stdio:['ignore','ignore','pipe']});
   browser.stderr.on('data',chunk => { chromeErrors.push(chunk.toString()); if(chromeErrors.length>30)chromeErrors.shift(); });
@@ -373,12 +378,18 @@ async function main() {
   });
   pageSocket.on('Network.loadingFailed',({errorText,type})=>responseErrors.push([type,errorText]));
 
-  // Every page HTTP(S) request must remain on the isolated fixture origin.
-  const crossOrigin=[];
+  // Every page HTTP(S) request must stay on the portal or, only for the
+  // OIDC case, the explicit private review authorization origin. The token
+  // exchange is strictly server-side, not a browser request.
+  const crossOrigin=[], issuerCalls=[];
   pageSocket.on('Network.requestWillBeSent',({request})=>{
     if (!/^https?:/.test(request.url)) return;
     const url=new URL(request.url);
-    if (url.origin !== origin) crossOrigin.push(url.origin);
+    if (oidc && url.origin === fixtureIssuer) {
+      issuerCalls.push([request.method,url.pathname]);
+      if (request.method!=='GET' || !['/authorize','/choose','/favicon.ico'].includes(url.pathname))
+        unexpected.push('Unexpected synthetic authorization request');
+    } else if (url.origin !== origin) crossOrigin.push(url.origin);
     else if (persistent) {
       if (url.pathname.startsWith('/api/')) {
         const call=[request.method,url.pathname];
@@ -389,7 +400,8 @@ async function main() {
           'GET /api/v1/staff/clients','GET /api/v1/staff/clients/registration-branches',
           'GET /api/v1/staff/clients/registration-employers',
           'POST /api/v1/staff/clients/national-id-check','POST /api/v1/staff/logout'] :
-          ['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout'];
+          ['GET /api/v1/staff/session','GET /api/v1/me/portal','POST /api/v1/auth/logout',
+          ...(oidc?['GET /api/v1/auth/login','GET /api/v1/auth/callback']:[])];
         if (staff && url.toString().includes('TEST-NID'))
           unexpected.push('Synthetic identity number must not appear in a URL');
         if (!allowed.includes(call.join(' ')))
@@ -397,6 +409,97 @@ async function main() {
       } else staticCalls.push(url.pathname);
     }
   });
+
+  if (oidc) {
+    const privateLabels=[reference,'M 120.01 outstanding','Employee workspace','Activate my account'];
+    const cookies=async ()=>(await pageSocket.send('Network.getCookies',{urls:[origin+'/']})).cookies;
+    const portalCookie=async name=>(await cookies()).find(c=>c.name===name);
+    const currentDocument=async (expectedOrigin,expectedPath)=>until(async()=>{
+      const frame=(await pageSocket.send('Page.getFrameTree')).frameTree.frame;
+      const actual=new URL(frame.url);
+      if (actual.origin!==expectedOrigin || actual.pathname!==expectedPath) return false;
+      try {
+        return await evaluate(pageSocket,'location.origin === '+JSON.stringify(expectedOrigin)+
+          ' && location.pathname === '+JSON.stringify(expectedPath)+
+          ' && document.readyState !== "loading" && window.isSecureContext');
+      } catch(error) {
+        if (/context.*destroyed|cannot find context|inspected target navigated/i.test(error.message)) return false;
+        throw error;
+      }
+    }, 'trusted '+expectedPath+' document',20);
+    const clickLink=async label=>{
+      const link=await until(async()=>(await tree(pageSocket)).find(n=>
+        n.backendDOMNodeId && n.role?.value==='link' && n.name?.value===label),
+        'rendered link '+label,15);
+      await clickNode(pageSocket,link);
+    };
+    const begin=async()=>{
+      await waitLabel(pageSocket,'Sign in to Batlokoa');
+      await noLabels(pageSocket,privateLabels);
+      assert(!(await portalCookie(sessionName)) && !(await portalCookie(csrfName)),
+        'Sign-in must start without a private borrower session');
+      await clickLabel(pageSocket,'Sign in to Batlokoa');
+      await currentDocument(fixtureIssuer,'/authorize');
+      await waitLabel(pageSocket,'Synthetic identity review');
+      const state=await portalCookie(stateName);
+      assert(state?.secure && state.httpOnly && state.sameSite==='Lax' &&
+        state.path==='/' && state.domain==='batlokoa.co.ls',
+        'Expected the real secure Lax login-state cookie');
+      assert(!(await portalCookie(sessionName)), 'Authorization screen must not have a borrower session');
+    };
+    await navigation(pageSocket,'/borrower/');
+    await begin();
+    await clickLink('Use foreign synthetic account');
+    await currentDocument(origin,'/api/v1/auth/callback');
+    await waitLabel(pageSocket,'We could not verify your account');
+    await noLabels(pageSocket,privateLabels);
+    assert(!(await portalCookie(stateName)) && !(await portalCookie(sessionName)) &&
+      !(await portalCookie(csrfName)), 'Denied callback must clear state and issue no session');
+    await clickLink('Return to borrower sign-in');
+    await currentDocument(origin,'/borrower/');
+    await begin();
+    await clickLink('Use linked synthetic account');
+    await currentDocument(origin,'/borrower/');
+    await waitLabel(pageSocket,reference);
+    await waitLabel(pageSocket,'M 120.01 outstanding');
+    await noLabels(pageSocket,['Sign in to Batlokoa','Employee workspace','Activate my account']);
+    const active=await portalCookie(sessionName), csrf=await portalCookie(csrfName);
+    assert(active?.secure && active.httpOnly && active.sameSite==='Strict' &&
+      active.path==='/' && active.domain==='batlokoa.co.ls', 'Expected secure HttpOnly session');
+    assert(csrf?.secure && !csrf.httpOnly && csrf.sameSite==='Strict' &&
+      csrf.path==='/' && csrf.domain==='batlokoa.co.ls', 'Expected bounded same-origin proof');
+    assert(!(await portalCookie(stateName)), 'Successful callback must clear one-use state');
+    const visible=await evaluate(pageSocket,'document.cookie');
+    assert(!visible.includes(sessionName) && !visible.includes(active.value) &&
+      visible.includes(csrfName+'='), 'Only the CSRF proof may be script-visible');
+    // A new document must recover the private view from the persistent
+    // cookie, not from in-memory state left by the login redirect.
+    await navigation(pageSocket,'/borrower/');
+    await waitLabel(pageSocket,reference);
+    await clickLabel(pageSocket,'M 120.01 outstanding');
+    await waitLabel(pageSocket,'Scheduled M 120.01');
+    await clickLabel(pageSocket,'Sign out');
+    await waitLabel(pageSocket,'Sign in to Batlokoa');
+    await noLabels(pageSocket,privateLabels);
+    assert(revoked && !(await portalCookie(sessionName)) && !(await portalCookie(csrfName)),
+      'Logout must clear the private cookie pair');
+    await navigation(pageSocket,'/borrower/');
+    await waitLabel(pageSocket,'Sign in to Batlokoa');
+    await noLabels(pageSocket,privateLabels);
+    // No cookie injection in this workflow: prove both browser starts and
+    // callbacks occurred through the actual provider choice UI.
+    assert(apiCalls.filter(([m,p])=>m==='GET'&&p==='/api/v1/auth/login').length===2);
+    assert(apiCalls.filter(([m,p])=>m==='GET'&&p==='/api/v1/auth/callback').length===2);
+    assert(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/auth/logout').length===1);
+    assert(issuerCalls.filter(([m,p])=>m==='GET'&&p==='/authorize').length===2);
+    assert(issuerCalls.filter(([m,p])=>m==='GET'&&p==='/choose').length===2);
+    assert(staticCalls.includes('/borrower/main.dart.js'));
+    assert(!staticCalls.includes('/main.dart.js'));
+    assert.deepEqual(crossOrigin,[]);
+    assert.deepEqual(unexpected,[]);
+    console.log('Compiled borrower login: actual button, foreign account denial, linked cross-origin callback, HttpOnly persistent session, schedule and logout passed');
+    return;
+  }
 
   if (staff) {
     // This is the ordinary compiled company application, not the test-only
@@ -638,6 +741,7 @@ async function main() {
 function safeDiagnostic(value) {
   let output=JSON.stringify(value);
   for (const secret of persistent ? Object.values(supplied) : [credential,proof]) output=output.replaceAll(secret,'[synthetic credential]');
+  if (oidc) output=output.replace(/[A-Za-z0-9_-]{32,}/g,'[synthetic value]');
   return output.slice(0,5000);
 }
 main().catch(async error=>{

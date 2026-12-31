@@ -29,11 +29,20 @@ cat > server.ext <<'EXT'
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=DNS:batlokoa.co.ls
 EXT
+# The optional second logical hostname exists only inside this isolated
+# end-to-end OIDC fixture. It uses a disposable certificate, not public DNS.
+if test "${4:-}" = --prepare-oidc-only; then
+  printf '%s\n' 'subjectAltName=DNS:batlokoa.co.ls,DNS:auth.ithute.co.ls' >> server.ext
+else
+  printf '%s\n' 'subjectAltName=DNS:batlokoa.co.ls' >> server.ext
+fi
 openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
   -out server.pem -days 1 -sha256 -extfile server.ext >/dev/null 2>&1
 openssl verify -CAfile ca.pem -verify_hostname batlokoa.co.ls server.pem
+if test "${4:-}" = --prepare-oidc-only; then
+  openssl verify -CAfile ca.pem -verify_hostname auth.ithute.co.ls server.pem
+fi
 certutil -N -d "sql:$HOME/.pki/nssdb" --empty-password
 certutil -A -d "sql:$HOME/.pki/nssdb" -n batlokoa-synthetic-review -t 'C,,' -a -i ca.pem
 certutil -L -d "sql:$HOME/.pki/nssdb" -n batlokoa-synthetic-review >/dev/null
@@ -43,7 +52,8 @@ cd "$HOME"
 script=$(realpath "${3:?Browser review script required}")
 # The real ASGI browser review serves HTTPS itself using the same disposable
 # CA and server certificate. Preparing these files must not launch a browser.
-if test "${4:-}" = --prepare-only; then
+if test "${4:-}" = --prepare-only || test "${4:-}" = --prepare-oidc-only; then
+  test "$#" -eq 4
   exit 0
 fi
 test "$#" -eq 3

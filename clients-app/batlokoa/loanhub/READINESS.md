@@ -879,3 +879,35 @@ in the ordinary compiled staff review, demands a hittable control and asserts
 the directory and fixture row rendered before simulating expiry. No assertion
 or security control was removed. The corrected candidate requires fresh
 analysis, widget tests, builds, actual Chromium, persistence and full CI.
+
+### Full borrower sign-in via a synthetic browser authorization screen — candidate
+
+The prior exact revision `f9848d997f59634384d81d0db628918aa514d37c`
+passed [integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52951324288)
+and [full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52951332593).
+The [Flutter log](https://github.com/ithute-stak/LoanHub/actions/runs/52951324288/job/163941432503)
+records 212 widget tests, both web compilations, 150 informational analyzer
+findings (no warnings/errors), the four mandatory real persistent browser
+cases including normal staff login with synthetic MFA retry, packaged TLS
+and private routing/rollback. The [database job](https://github.com/ithute-stak/LoanHub/actions/runs/52951324288/job/163941432196)
+records 40 PostgreSQL cases, 10 warnings, no skips.
+
+The next candidate closes the previously unexercised *front-channel* part of
+borrower sign-in: the compiled app's actual button, a separate synthetic
+authorization origin, rejected foreign account, retry using an existing
+linked synthetic account, top-level callback, state/secure cookie behavior,
+cent-precise read-only portfolio and schedule, fresh navigation, and logout.
+No cookie is seeded for this scenario. The existing injected-cookie and
+durable revocation browser scenarios remain mandatory. The new fixture uses
+one-use synthetic choices/codes with PKCE verification at the mock backchannel,
+not a live identity service. The real gateway and persistent link/session/grant
+stores still handle the callback. The private TLS browser harness maps both
+logical hosts exclusively to loopback inside the same no-egress namespace;
+each is dispatched to its own host-specific app. The fixture exists solely
+in the review workspace and cannot be in the staged runtime image.
+
+Local: three isolated ASGI fixture contract tests pass; exact upstream
+manifest, staged application syntax and browser runner syntax pass. The
+new compiled browser scenario and full CI require reviewed CI results before
+claiming acceptance. No operational IdP, tenant, key, payroll, real account
+link, staging, domain or financial release gate is approved by this rehearsal.
