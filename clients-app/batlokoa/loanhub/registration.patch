@@ -344,3 +344,287 @@
      await enter(tester, 'monthly-income', '1250.00');
      await continueStep(tester);
      expect(find.text('Banking details'), findsOneWidget);
+
+--- a/lib/staff_gateway.dart
++++ b/lib/staff_gateway.dart
+@@ -9,12 +9,25 @@
+   final String companyId;
+   final List<String> branchIds;
+   final bool companyWide;
++  // HTTP sessions must have a server-verified, bounded display lifetime.
++  // In-process fixture gateways may construct a session without a lease.
++  final Duration? displayLifetime;
+   const StaffSession({
+     required this.role, required this.companyId,
+-    required this.branchIds, required this.companyWide,
++    required this.branchIds, required this.companyWide, this.displayLifetime,
+   });
+ 
+-  factory StaffSession.fromJson(Map<String, dynamic> json) {
++  factory StaffSession.fromJson(Map<String, dynamic> json,
++      {Duration requestElapsed = Duration.zero}) {
++    final lifetime = json['expires_in'];
++    if (lifetime is! int || lifetime <= 0 || lifetime > 600 ||
++        requestElapsed.isNegative) {
++      throw const FormatException('Untrusted employee session lifetime');
++    }
++    final remaining = Duration(seconds: lifetime) - requestElapsed;
++    if (remaining <= Duration.zero) {
++      throw const FormatException('Employee session expired during verification');
++    }
+     if (json['authenticated'] != true ||
+         json['role'] is! String || json['company_id'] is! String ||
+         json['branch_ids'] is! List ||
+@@ -27,6 +40,7 @@
+       branchIds: List<String>.unmodifiable(
+           (json['branch_ids'] as List).cast<String>()),
+       companyWide: json['company_wide_scope'] == true,
++      displayLifetime: remaining,
+     );
+   }
+ }
+@@ -558,6 +572,7 @@
+   }
+ 
+   Future<StaffSession?> _readSession(int generation) async {
++    final elapsed = Stopwatch()..start();
+     final res = await client.get(_url('/api/v1/staff/session'),
+         headers: {'Accept': 'application/json', 'Cache-Control': 'no-store'});
+     if (generation != _sessionGeneration) {
+@@ -577,7 +592,8 @@
+     }
+     if (res.statusCode != 200) throw StateError('Session unavailable');
+     return StaffSession.fromJson(
+-        jsonDecode(res.body) as Map<String, dynamic>);
++        jsonDecode(res.body) as Map<String, dynamic>,
++        requestElapsed: elapsed.elapsed);
+   }
+ 
+   @override
+
+--- a/lib/staff_portal.dart
++++ b/lib/staff_portal.dart
+@@ -1,3 +1,4 @@
++import 'dart:async';
+ import 'package:flutter/material.dart';
+ import 'batlokoa_logo.dart';
+ import 'batlokoa_design.dart';
+@@ -18,7 +19,7 @@
+   State<StaffPortal> createState() => _StaffPortalState();
+ }
+ 
+-class _StaffPortalState extends State<StaffPortal> {
++class _StaffPortalState extends State<StaffPortal> with WidgetsBindingObserver {
+   final _form = GlobalKey<FormState>();
+   final _phone = TextEditingController();
+   final _password = TextEditingController();
+@@ -28,6 +29,46 @@
+   bool get _canShareLocation => _locationReleased && widget.gateway is StaffLocationLoginGateway;
+   bool _useRecoveryCode = false;
+   StaffSession? _session;
++  Timer? _displayExpiry;
++  Stopwatch? _displayElapsed;
++
++  void _setSession(StaffSession? session) {
++    _displayExpiry?.cancel();
++    _displayExpiry = null;
++    _displayElapsed = null;
++    setState(() => _session = session);
++    final lifetime = session?.displayLifetime;
++    if (session != null && lifetime != null) {
++      _displayElapsed = Stopwatch()..start();
++      _displayExpiry = Timer(lifetime, () => _expireSession(session));
++    }
++  }
++
++  void _expireSession(StaffSession expected) {
++    if (!mounted || !identical(_session, expected)) return;
++    _setSession(null);
++    setState(() {
++      _error = 'Your staff session expired. Sign in again.';
++    });
++    // Private staff screens and dialogs are pushed above this portal.
++    // Return to this specific route (not the app root on mobile).
++    final portal = ModalRoute.of(context);
++    if (portal != null && portal.isActive) {
++      Navigator.of(context).popUntil((route) => identical(route, portal));
++    }
++  }
++
++  @override
++  void didChangeAppLifecycleState(AppLifecycleState state) {
++    final session = _session;
++    final elapsed = _displayElapsed;
++    final lifetime = session?.displayLifetime;
++    if (state == AppLifecycleState.resumed && session != null &&
++        elapsed != null && lifetime != null && elapsed.elapsed >= lifetime) {
++      _expireSession(session);
++    }
++  }
++
+   bool _loading = true;
+   bool _busy = false;
+   bool _hidePassword = true;
+@@ -36,13 +77,14 @@
+   @override
+   void initState() {
+     super.initState();
++    WidgetsBinding.instance.addObserver(this);
+     _restore();
+   }
+ 
+   Future<void> _restore() async {
+     try {
+       final session = await widget.gateway.session();
+-      if (mounted) setState(() => _session = session);
++      if (mounted) _setSession(session);
+     } catch (_) {
+       if (mounted) setState(() => _error = 'Unable to verify staff session');
+     } finally {
+@@ -81,7 +123,7 @@
+                   phone, password, otp: otp, recoveryCode: recoveryCode)
+               : await widget.gateway.login(phone, password);
+       if (mounted) {
+-        setState(() => _session = session);
++        _setSession(session);
+         _password.clear();
+         _secondFactor.clear();
+         _shareLoginLocation = false;
+@@ -100,7 +142,7 @@
+     setState(() { _busy = true; _error = null; });
+     try {
+       await widget.gateway.logout();
+-      if (mounted) setState(() => _session = null);
++      if (mounted) _setSession(null);
+     } catch (_) {
+       if (mounted) setState(() => _error =
+           'Secure sign-out was not completed. Please retry.');
+@@ -111,6 +153,9 @@
+ 
+   @override
+   void dispose() {
++    WidgetsBinding.instance.removeObserver(this);
++    _displayExpiry?.cancel();
++    _displayElapsed = null;
+     _phone.dispose();
+     _password.dispose();
+     _secondFactor.dispose();
+
+--- a/test/staff_gateway_test.dart
++++ b/test/staff_gateway_test.dart
+@@ -21,6 +21,7 @@
+             'company_id': 'verified-company',
+             'branch_ids': ['verified-branch'],
+             'company_wide_scope': false,
++            'expires_in': 600,
+           }), 200);
+         case '/api/v1/staff/logout':
+           if (request.headers['x-csrf-token'] != 'verified-proof') {
+@@ -77,6 +78,7 @@
+       'authenticated': true, 'role': 'COMPANY_OWNER',
+       'company_id': 'company', 'branch_ids': [],
+       'company_wide_scope': true,
++      'expires_in': 600,
+     }), 200));
+     expect((await first)?.role, 'COMPANY_OWNER');
+     expect((await second)?.role, 'COMPANY_OWNER');
+@@ -99,6 +101,7 @@
+           'authenticated': true, 'role': 'COMPANY_OWNER',
+           'company_id': 'company', 'branch_ids': [],
+           'company_wide_scope': true,
++          'expires_in': 600,
+         }), 200);
+       }),
+       origin: Uri.parse('https://batlokoa.example'),
+@@ -142,8 +145,27 @@
+       'authenticated': true, 'role': 'COMPANY_OWNER',
+       'company_id': 'company', 'branch_ids': [],
+       'company_wide_scope': true,
++      'expires_in': 600,
+     }), 200));
+     await rejected;
+   });
+ 
++  test('network staff session lease is bounded and includes request latency', () {
++    final session = <String, dynamic>{
++      'authenticated': true, 'role': 'LOAN_OFFICER',
++      'company_id': 'company', 'branch_ids': ['branch'],
++      'company_wide_scope': false,
++    };
++    for (final invalid in [null, 0, -1, 601, 2.5, '60', true]) {
++      expect(() => StaffSession.fromJson({...session, 'expires_in': invalid}),
++          throwsFormatException);
++    }
++    expect(() => StaffSession.fromJson(session), throwsFormatException);
++    expect(() => StaffSession.fromJson({...session, 'expires_in': 1},
++        requestElapsed: const Duration(seconds: 1)), throwsFormatException);
++    final valid = StaffSession.fromJson({...session, 'expires_in': 60},
++        requestElapsed: const Duration(milliseconds: 250));
++    expect(valid.displayLifetime, const Duration(milliseconds: 59750));
++  });
++
+ }
+
+--- a/test/staff_portal_test.dart
++++ b/test/staff_portal_test.dart
+@@ -7,7 +7,8 @@
+ class FakeStaffGateway implements StaffGateway {
+   StaffSession? current;
+   bool allowLogin;
+-  FakeStaffGateway({this.current, this.allowLogin = true});
++  final List<StaffClient> clients;
++  FakeStaffGateway({this.current, this.allowLogin = true, this.clients = const []});
+   @override Future<StaffSession?> session() async => current;
+   @override Future<StaffSession> login(String phone, String password) async {
+     if (!allowLogin) throw StateError('Denied');
+@@ -20,7 +21,7 @@
+       Map<String, dynamic> draft) async =>
+       throw StateError('Preflight disabled in this fixture');
+   @override Future<void> logout() async { current = null; }
+-  @override Future<List<StaffClient>> findClients({String search = '', String? branchId, int limit = 30}) async => const [];
++  @override Future<List<StaffClient>> findClients({String search = '', String? branchId, int limit = 30}) async => clients;
+ 
+ }
+ 
+@@ -87,4 +88,41 @@
+         findsOneWidget);
+   });
+ 
++  testWidgets('expired staff lease closes private directory and clears the shell',
++      (tester) async {
++    final gateway = FakeStaffGateway(
++      current: const StaffSession(role: 'LOAN_OFFICER',
++        companyId: 'verified-company', branchIds: ['verified-branch'],
++        companyWide: false, displayLifetime: Duration(seconds: 10)),
++      clients: const [StaffClient(accountId: 'fixture-account',
++        accountReference: 'PRIVATE-FIXTURE-REFERENCE', companyId: 'verified-company',
++        branchId: 'verified-branch', fullName: 'Synthetic Directory Client',
++        status: 'active')],
++    );
++    // Exercise the original mobile entry point: the sign-in route must
++    // remain available without accidentally popping the parent application.
++    await tester.pumpWidget(MaterialApp(home: Scaffold(body: Builder(
++      builder: (context) => TextButton(
++        onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
++          builder: (_) => StaffPortal(gateway: gateway))),
++        child: const Text('Open staff portal'),
++      ),
++    ))));
++    await tester.tap(find.text('Open staff portal'));
++    await tester.pumpAndSettle();
++    await tester.ensureVisible(find.byKey(const Key('staff-find-clients')));
++    await tester.tap(find.byKey(const Key('staff-find-clients')));
++    await tester.pumpAndSettle();
++    expect(find.text('PRIVATE-FIXTURE-REFERENCE'), findsOneWidget);
++    await tester.pump(const Duration(seconds: 10));
++    await tester.pumpAndSettle();
++    expect(find.text('Employee sign in'), findsOneWidget);
++    expect(find.text('PRIVATE-FIXTURE-REFERENCE'), findsNothing);
++    expect(find.text('Employee workspace'), findsNothing);
++    expect(find.text('Open staff portal'), findsNothing);
++    await tester.pageBack();
++    await tester.pumpAndSettle();
++    expect(find.text('Open staff portal'), findsOneWidget);
++  });
++
+ }

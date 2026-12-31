@@ -726,7 +726,7 @@
              {"code": "REGISTRATION_READINESS_UNAVAILABLE"},
 --- a/backend/app/staff_login_routes.py
 +++ b/backend/app/staff_login_routes.py
-@@ -281,16 +281,23 @@
+@@ -281,15 +281,34 @@
      if cfg is None:
          return _response("STAFF_LOGIN_DISABLED", 503)
      session = request.cookies.get(COOKIE, "")
@@ -750,15 +750,33 @@
 +        from loanhub.gateway import staff_session_current
 +        if not staff_session_current(cfg, session, record):
 +            return _response("UNAUTHENTICATED", 401)
++        # A positive, bounded lifetime prevents a previously authorized staff
++        # view from persisting after its server session or signed grant expires.
++        # Decode expiry only after verification of the exact stored token.
++        now = datetime.now(timezone.utc)
++        token_expiry = jwt.decode(record.access_token,
++                                  options={"verify_signature": False})["exp"]
++        remaining = min(600, int((record.expires_at - now).total_seconds()),
++                        int(token_expiry - now.timestamp()))
++        if remaining <= 0:
++            return _response("UNAUTHENTICATED", 401)
      except StaffVerificationTemporary:
          return _response("STAFF_VERIFICATION_TEMPORARY", 503)
 -    except StaffVerificationUnavailable:
 -        cfg.store.revoke(session)
--        return _response("UNAUTHENTICATED", 401)
++    except (jwt.PyJWTError, ValueError, TypeError, KeyError, OverflowError):
+         return _response("UNAUTHENTICATED", 401)
      return JSONResponse({
          "authenticated": True,
-         "role": identity.role,
-@@ -331,7 +338,10 @@
+@@ -297,6 +316,7 @@
+         "company_id": str(identity.company_id),
+         "branch_ids": sorted(map(str, identity.branch_ids)),
+         "company_wide_scope": identity.company_wide_scope,
++        "expires_in": remaining,
+     }, headers=NO_STORE)
+ 
+ 
+@@ -331,7 +351,10 @@
      if not _same_origin(request, cfg.public_origin):
          return _response("FORBIDDEN_ORIGIN", 403)
      session = request.cookies.get(COOKIE, "")
@@ -770,7 +788,7 @@
      csrf = request.headers.get("x-csrf-token", "")
      # An absent or expired local session is already logged out. A same-origin
      # request may clear stale cookies, but an active session still needs CSRF.
-@@ -340,7 +350,10 @@
+@@ -340,7 +363,10 @@
                  not secrets.compare_digest(csrf, record.csrf_token) or
                  request.cookies.get(CSRF_COOKIE) != csrf):
              return _response("CSRF_REJECTED", 403)

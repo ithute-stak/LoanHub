@@ -901,3 +901,24 @@ write or external network is allowed. The JUnit gate requires all four real
 compiled browser cases and at least 40 non-browser PostgreSQL cases, without
 skips. These counts are requirements, not passing evidence; consult the exact
 candidate's CI before claiming completion.
+
+The ordinary staff workspace now has a bounded display lifetime from the
+verified server session. Network responses without a valid lifetime are
+rejected. On expiry the portal discards private views and returns to its own
+sign-in route, including on resume after a suspended timer. Timing starts with
+the authenticated session request; it never extends the underlying signed
+credential or stored session. Actual persistent authorization still runs on
+every protected request. The imported source stays unchanged; these are
+staged integration overlays, and the new exact-head Flutter and PostgreSQL
+gates must pass before claiming certification.
+
+For an actionable, non-activating review handoff, see
+[OPERATOR_HANDOFF.md](OPERATOR_HANDOFF.md). It distinguishes exact-head
+engineering acceptance from the external identity, credential, compliance,
+staging and cutover approvals that remain outside this draft.
+
+The compiled staff gate also attempts the actual sign-in form with synthetic
+credentials and a simulated rejected/accepted authenticator code, confirms
+session issuance only after membership verification, and securely revokes
+the new fixture login. This is simulated provider acceptance, not operational
+MFA or real employee authentication.

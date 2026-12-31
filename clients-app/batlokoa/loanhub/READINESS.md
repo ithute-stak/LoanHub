@@ -824,3 +824,45 @@ PostgreSQL or compiled browser certification: this execution environment has
 neither Flutter nor PostgreSQL drivers/server. The new persistent and compiled
 workflow cases remain pending exact-head CI. No production activation, data
 modification, real payroll or database migration is authorized.
+
+The [exact-head integrated review](https://github.com/ithute-stak/LoanHub/actions/runs/52947997336)
+at `4fe71f81aa25175517f70f24afce2bb6352cece0` passed both jobs.
+The [persistent review](https://github.com/ithute-stak/LoanHub/actions/runs/52947997336/job/163930310563)
+reported 40 passing PostgreSQL cases, ten warnings and no skips.
+The [compiled review](https://github.com/ithute-stak/LoanHub/actions/runs/52947997336/job/163930310267)
+reported 210 Flutter tests, 150 analyzer infos without warnings or errors,
+both release builds and all four compiled persistent-browser cases including
+the ordinary employee directory/identity workflow. [Full LoanHub CI](https://github.com/ithute-stak/LoanHub/actions/runs/52948004151) also passed at that exact head.
+
+### Staff display lifetime and private route disposal candidate
+
+The ordinary staff shell could retain a private directory or open review even
+after its server-side session had expired while the employee was idle. The
+existing server checks prevented subsequent unauthorized reads, but that alone
+did not remove already-rendered details. The staged employee session endpoint
+now returns only a positive bounded `expires_in` after verifying the signed
+credential and re-resolving the unchanged persistent session. It is limited by
+both the signed access expiry and the stored session expiry (at most 600
+seconds). The app rejects missing, malformed, overlong or already-spent
+leases, conservatively subtracts verification time, and schedules dismissal
+of its private workspace and child routes. Resume checks also enforce the
+elapsed bound if the browser suspended the timer. Existing login, branch and
+role verification, cookie scope, revocation and read-only release flags are
+unchanged; this is not an extension of the server session or a substitute for
+per-request authorization. It does not provide instant remote revocation of
+already-rendered views before the lease ends.
+
+Isolated local actual-route checks passed for both expiry limits and denial
+of an expired signed access token using the original volatile fixture store,
+mocked provider and prohibited external socket connections. New strict
+parser and private-directory expiry widget tests and extended real
+PostgreSQL coverage require exact-head CI; no Flutter SDK or PostgreSQL
+server is present in this local execution environment. The normal app remains
+inert until explicit approved operational setup.
+
+The same staff browser case is extended to the actual rendered sign-in form:
+the provider mock refuses one synthetic authenticator code, accepts a second,
+and the real persistent store issues a fresh session only after verified
+membership. The normal UI revalidates that session, restores the employee
+workspace and signs it out. Local actual-route fixture sanity also passed with the volatile store and blocked sockets. This does not prove an operational MFA service,
+and no real credentials or outbound provider access are used.

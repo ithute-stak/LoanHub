@@ -385,7 +385,7 @@ async function main() {
         apiCalls.push(call);
         const allowed = payroll ? ['POST /api/v1/staff/clients/registration-payroll-capability',
           'POST /api/v1/staff/clients/registration-payroll-check','POST /api/v1/staff/clients/registration-budget',
-          'POST /api/v1/staff/logout'] : staff ? ['GET /api/v1/staff/session',
+          'POST /api/v1/staff/logout'] : staff ? ['GET /api/v1/staff/session','POST /api/v1/staff/login',
           'GET /api/v1/staff/clients','GET /api/v1/staff/clients/registration-branches',
           'GET /api/v1/staff/clients/registration-employers',
           'POST /api/v1/staff/clients/national-id-check','POST /api/v1/staff/logout'] :
@@ -460,14 +460,36 @@ async function main() {
     await navigation(pageSocket,'/');
     await waitLabel(pageSocket,'Employee sign in');
     await noLabels(pageSocket,['Employee workspace',...privateLabels]);
+    // Also exercise the real rendered sign-in form against a strictly
+    // synthetic provider: one rejected code, then one verified login whose
+    // session is issued by the actual persistent store. The fixed fixture
+    // values are deliberately not operational credentials.
+    await enterField(pageSocket,'LoanHub phone number','00000000');
+    await clickLabel(pageSocket,'Show password');
+    await enterField(pageSocket,'Password','synthetic-review-password');
+    await clickLabel(pageSocket,'Hide password');
+    await enterField(pageSocket,'Authenticator code','000001');
+    await clickButton(pageSocket,'Sign in securely');
+    await waitLabel(pageSocket,'Sign-in unavailable or denied');
+    await noLabels(pageSocket,['Employee workspace',...privateLabels]);
+    await enterField(pageSocket,'Authenticator code','000002');
+    await clickButton(pageSocket,'Sign in securely');
+    await waitLabel(pageSocket,'Employee workspace');
+    const newVisible=await evaluate(pageSocket,'document.cookie');
+    assert(!newVisible.includes(sessionName) && newVisible.includes(csrfName+'='));
+    await noLabels(pageSocket,privateLabels);
+    await clickLabel(pageSocket,'Sign out');
+    await waitLabel(pageSocket,'Employee sign in');
+    await noLabels(pageSocket,['Employee workspace',...privateLabels]);
+    assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/login').length,2);
     assert.equal(apiCalls.filter(([m,p])=>m==='GET'&&p==='/api/v1/staff/clients').length,4);
     assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/clients/national-id-check').length,1);
-    assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/logout').length,1);
+    assert.equal(apiCalls.filter(([m,p])=>m==='POST'&&p==='/api/v1/staff/logout').length,2);
     assert(staticCalls.includes('/main.dart.js'));
     assert(!staticCalls.includes('/borrower/main.dart.js'));
     assert.deepEqual(crossOrigin,[]);
     assert.deepEqual(unexpected,[]);
-    console.log('Compiled company staff workspace: tenant denial, persistent session restore, scoped directory, safe retry, existing identity advisory, fresh navigation and durable logout passed');
+    console.log('Compiled company staff workspace: tenant denial, persistent session restore, scoped directory, safe retry, existing identity advisory, fresh navigation, synthetic MFA rejection/retry and durable logout passed');
     return;
   }
 

@@ -761,8 +761,11 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
         keys = {"review":secrets.token_bytes(32)}
         company, branch, user = uuid4(), uuid4(), uuid4()
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        token = jwt.encode(dict(user_id=str(user), token_type="access", session_jti="review",
-                                exp=int(time.time())+600),key,algorithm="RS256")
+        def signed_token(ttl):
+            return jwt.encode(dict(user_id=str(user), token_type="access", session_jti="review",
+                                   exp=int(time.time())+ttl),key,algorithm="RS256")
+        token = signed_token(600)
+        short_access = ""
         change_during_verify = ""
         def upstream(request):
             assert str(request.url).startswith(API + "/")
@@ -770,7 +773,7 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
                 assert request.method == "POST"
                 return httpx.Response(200, json=dict(token_type="bearer", access_token=token))
             assert request.method == "GET" and request.url.path == "/api/v1/auth/me"
-            assert request.headers["authorization"] == "Bearer " + token
+            assert request.headers["authorization"] in ("Bearer " + token, "Bearer " + short_access)
             if change_during_verify:
                 PostgresStaffSessionStore(connect, keys=keys, active_key_id="review").revoke(change_during_verify)
             return httpx.Response(200, json=dict(id=str(user),role="loan_officer",is_active=True,
@@ -798,7 +801,9 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
             session, csrf = saved[staff_login_routes.COOKIE], saved[staff_login_routes.CSRF_COOKIE]
             app, store = worker()
             async with browser(app,cookies=saved) as second:
-                assert (await second.get("/api/v1/staff/session")).status_code == 200
+                status = await second.get("/api/v1/staff/session")
+                assert status.status_code == 200 and 0 < status.json()["expires_in"] <= 600
+                assert token not in status.text
                 assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":"bad"})).status_code == 403
                 assert store.resolve(session) is not None
                 def unavailable():
@@ -812,6 +817,18 @@ async def test_staff_login_restart_denial_logout_and_storage_outage():
                 assert (await second.post("/api/v1/staff/logout",headers={"x-csrf-token":csrf})).status_code == 200
             async with browser(worker()[0],cookies=saved) as stale:
                 assert (await stale.get("/api/v1/staff/session")).status_code == 401
+            # The returned display lease is limited by both the stored
+            # session lifetime and the verified signed credential lifetime.
+            short_access = signed_token(30)
+            for grant, ttl in ((token, 30), (short_access, 600)):
+                short_session, short_csrf = store.issue(grant, ttl)
+                short_cookies = {staff_login_routes.COOKIE:short_session,
+                                 staff_login_routes.CSRF_COOKIE:short_csrf}
+                async with browser(worker()[0], cookies=short_cookies) as short:
+                    status = await short.get("/api/v1/staff/session")
+                    assert status.status_code == 200
+                    assert 0 < status.json()["expires_in"] <= 30 and grant not in status.text
+                store.revoke(short_session)
             async with browser(worker()[0]) as fresh:
                 assert (await fresh.post("/api/v1/staff/login",json={"phone":"00000000",
                                 "password":"synthetic-fixture"})).status_code == 200
@@ -1903,12 +1920,29 @@ async def test_compiled_staff_directory_and_existing_identity_workflow():
         row = dict(id=str(account), account_reference="SYNTHETIC-STAFF-DIRECTORY",
                    full_name="Synthetic Staff Review Client", company_id=str(company),
                    branch_id=str(branch), status="active")
-        searches, reads = [], []
+        searches, reads, login_attempts, issued = [], [], [], []
+        issue = store.issue
+        def observe_issue(token, ttl):
+            assert token == access and 0 < ttl <= 600
+            pair = issue(token, ttl)
+            assert store.resolve(pair[0]) is not None
+            issued.append(pair[0])
+            return pair
 
         def respond(request):
             assert request.url.scheme == "https" and request.url.host == "api.loanhub.co.ls"
             assert "cookie" not in request.headers
             path = request.url.path
+            if path == "/api/v1/auth/login":
+                assert request.method == "POST" and "authorization" not in request.headers
+                payload = json.loads(request.content)
+                assert payload == {"phone": "00000000", "password": "synthetic-review-password",
+                                   "otp": payload.get("otp")}
+                login_attempts.append(payload["otp"])
+                if login_attempts == ["000001"]:
+                    return httpx.Response(401, json={"code": "SYNTHETIC_DENIED"})
+                assert login_attempts == ["000001", "000002"]
+                return httpx.Response(200, json={"token_type": "bearer", "access_token": access})
             if path == "/api/v1/auth/me":
                 assert request.method == "GET"
                 if request.headers["authorization"] == "Bearer " + access:
@@ -1960,7 +1994,8 @@ async def test_compiled_staff_directory_and_existing_identity_workflow():
         mocked_httpx = SimpleNamespace(Client=metadata_client, HTTPError=httpx.HTTPError)
         with real_client(transport=transport, trust_env=False) as client, \
              patch.object(staff_registration_branches_routes, "httpx", mocked_httpx), \
-             patch.object(staff_registration_employer_routes, "httpx", mocked_httpx):
+             patch.object(staff_registration_employer_routes, "httpx", mocked_httpx), \
+             patch.object(store, "issue", side_effect=observe_issue):
             verifier = LoanHubStaffVerifier(origin=API, public_key=key.public_key(),
                 batlokoa_company_id=company, client=client, company_lending=True)
             app = FastAPI()
@@ -2009,11 +2044,31 @@ async def test_compiled_staff_directory_and_existing_identity_workflow():
                     assert (await remote.post("/api/v1/staff/logout", headers=headers)).status_code == 200
                 async with browser(app, cookies=cookies(session, csrf)) as remote:
                     assert (await remote.get(base)).status_code == 401
+                async with browser(app) as remote:
+                    payload = {"phone": "00000000", "password": "synthetic-review-password",
+                               "otp": "000001"}
+                    denied = await remote.post("/api/v1/staff/login", json=payload)
+                    assert denied.status_code == 401 and not issued and "set-cookie" not in denied.headers
+                    payload["otp"] = "000002"
+                    accepted = await remote.post("/api/v1/staff/login", json=payload)
+                    assert accepted.status_code == 200 and access not in accepted.text
+                    session_cookie = next(c for c in accepted.headers.get_list("set-cookie")
+                                          if c.startswith(staff_login_routes.COOKIE+"="))
+                    assert all(flag in session_cookie for flag in ("HttpOnly", "Secure", "SameSite=strict"))
+                    saved = dict(remote.cookies)
+                    logged_in = await remote.get("/api/v1/staff/session")
+                    assert logged_in.status_code == 200 and 0 < logged_in.json()["expires_in"] <= 600
+                    assert (await remote.post("/api/v1/staff/logout",
+                        headers={"x-csrf-token": saved[staff_login_routes.CSRF_COOKIE]})).status_code == 200
+                async with browser(app, cookies=saved) as remote:
+                    assert (await remote.get("/api/v1/staff/session")).status_code == 401
             assert searches == ["", "fixture-failure", "fixture-failure", ""]
             assert reads.count("/api/v1/company-clients/registration-review") == 1
             assert reads.count("/api/v1/branches/") == 1
             assert reads.count("/api/v1/employer-groups") == 1
             assert store.resolve(session) is None and store.resolve(foreign) is None
+            assert login_attempts == ["000001", "000002"]
+            assert len(issued)==1 and store.resolve(issued[0]) is None
 
 
 @pytest.mark.asyncio
