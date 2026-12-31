@@ -7,7 +7,7 @@ release occurs when this module is imported or the configuration is assembled.
 import base64
 import binascii
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 from hmac import compare_digest
@@ -212,11 +212,21 @@ def _ca(raw, fingerprint):
         raise _reject() from None
 
 
+def _secret_fingerprints(literals, key_material):
+    """Ephemeral equality checks only; never log or persist the digests."""
+    raw = [value.encode("ascii") for value in literals]
+    for value in key_material:
+        raw.extend((value, base64.b64encode(value), base64.b64encode(value).rstrip(b"="),
+                    base64.urlsafe_b64encode(value), base64.urlsafe_b64encode(value).rstrip(b"=")))
+    return frozenset(sha256(value).digest() for value in raw)
+
+
 @dataclass(frozen=True, slots=True)
 class StaffBootstrap:
     registration: ApprovedStaffRegistration
     public_key: object
     sessions: object
+    _secret_ids: frozenset = field(repr=False, compare=False)
 
 
 def _assemble(root, env):
@@ -267,7 +277,7 @@ def _assemble(root, env):
     # Check the exact key fingerprint and store type using the original reviewed
     # independent admission function, without contacting the database or LoanHub.
     prepare_staff_config(company, plan, public, sessions, env)
-    return StaffBootstrap(plan, public, sessions)
+    return StaffBootstrap(plan, public, sessions, _secret_fingerprints((password,), keys.values()))
 
 
 def create_app():

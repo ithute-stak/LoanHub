@@ -16,6 +16,7 @@ from loanhub.customer_bootstrap import (
 )
 from loanhub.gateway import API, PUBLIC
 from loanhub.test_staff_bootstrap import synthetic_ca
+from loanhub.staff_bootstrap import _secret_fingerprints
 
 
 class CustomerBootstrapValidation(unittest.TestCase):
@@ -137,3 +138,13 @@ class CustomerBootstrapValidation(unittest.TestCase):
         expired=synthetic_ca(expired=True)
         with self.assertRaises(ValueError):
             _tls_context(expired,sha256(expired).hexdigest())
+
+
+    def test_cross_portal_secret_equality_check_normalizes_key_encodings(self):
+        key=bytes(range(32))
+        ids=_secret_fingerprints(("synthetic-password",),(key,))
+        for spelling in (base64.b64encode(key),base64.urlsafe_b64encode(key).rstrip(b"=")):
+            self.assertTrue(ids & _secret_fingerprints((spelling.decode("ascii"),),()))
+        self.assertTrue(ids & _secret_fingerprints((),(key,)))
+        self.assertTrue(ids & _secret_fingerprints(("synthetic-password",),()))
+        self.assertFalse(ids & _secret_fingerprints(("other-synthetic-password",),(b"x"*32,)))

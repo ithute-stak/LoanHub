@@ -674,7 +674,8 @@ configuration. The new explicit alternate entrypoint
 `/run/secrets/batlokoa-customer` to be a private operator-reviewed directory;
 it is **not** selected by the image command or any release configuration.
 No mount, secret, real tenant ID, data, or provider access is provisioned here.
-A combined staff/customer process is not yet an approved entrypoint.
+An explicit combined candidate is described below; neither alternate
+entrypoint is authorized for live activation.
 
 The directory must be mode 0700, owned by the runtime UID or root, and each
 file must be private (0400/0600), regular, singly linked, and bounded:
@@ -717,3 +718,24 @@ This candidate does not establish real operator-approved identity/provider
 registration, database TLS handshake, role/ACL policy, revocation or
 recovery, evidence retention or controlled staging. Do not select either
 alternate factory for live service without all independent gates.
+
+
+### Combined independent read-only gateway candidate
+
+`loanhub.customer_bootstrap:create_combined_app` is an explicit alternate
+factory, never the image default. It requires **both** reviewed private mounts,
+assembles them before binding the single app, and rejects inconsistent company
+or LoanHub verification key, shared role/schema names or shared secret
+material (including encoded key spellings). No credentials or digest values
+are printed or stored by the cross-check. The distinct staff and customer
+cookies, adapters and persistent stores remain separate; the customer pool
+is closed at shutdown. Missing/invalid/conflicting mounts cannot partially
+install an app. The actual isolated factory rehearsal checks cross-portal
+credential isolation and disabled financial and attendance/registration
+features without reaching either storage or the upstream services.
+
+The isolated async TLS check uses the actual configured SSL context for
+synthetic memory-BIO handshakes: correct CA/hostname succeeds, wrong hostname
+and untrusted certificate fail. This is not a PostgreSQL driver TLS
+connection. Actual database TLS, restricted runtime ACLs, external identity
+and document authorization, recovery and cutover remain release gates.

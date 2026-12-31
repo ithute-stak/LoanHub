@@ -590,3 +590,25 @@ restricted database TLS and role/effective permission evidence, operator
 tenant/issuer/client/link and managed key/rotation/exchange authorization,
 authoritative revocation/recovery and payroll/document evidence retention,
 controlled staging and cutover. No production access and no 99% certification.
+
+
+### Combined independent staff/customer candidate
+
+Both private-mount assemblies can now be selected together by the explicit
+combined factory only. Admission refuses a different tenant or reviewed
+LoanHub key, identical restricted role or schema names, and reused passwords,
+exchange or encryption materials (including canonical encoded key spellings).
+The separate original encrypted stores/cookies and existing finance/attendance
+release guards remain unchanged. The normal launch path and both independent
+alternate factories remain preserved. Invalid combinations are denied before
+binding the shared app. Nothing is mounted or activated.
+
+Local: 76 Python cases including normalized secret equality coverage; all
+362 original hashes and staged syntax. The existing mandatory customer-mount
+case now also rehearses the actual combined factory, no startup connection,
+cross-portal cookie denial and fail-closed mixed configuration without app
+mutation. The actual async TLS context is exercised via memory-BIO
+handshakes for approved CA and hostname, foreign hostname and untrusted
+certificate; no socket, database TLS handshake, or upstream service access.
+Exact-candidate integrated and full CI required. Operational database
+identities/role/ACL, real approval and staging evidence remain mandatory.

@@ -1181,12 +1181,63 @@ async def test_customer_mount_bootstrap_pins_both_storage_transports_without_act
             assert parsed["options"]=="-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=pg_catalog,synthetic_customer"
             sync_calls.append(True)
             return marker
+        def review_tls(context):
+            """Actual TLS handshake using memory BIOs; no socket or database."""
+            leaf_key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+            host=plan["database_host"]
+            subject=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,host)])
+            def server_cert(issuer_name, issuer_key):
+                return (x509.CertificateBuilder().subject_name(subject).issuer_name(issuer_name)
+                    .public_key(leaf_key.public_key()).serial_number(x509.random_serial_number())
+                    .not_valid_before(now-timedelta(hours=1)).not_valid_after(now+timedelta(hours=1))
+                    .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
+                    .add_extension(x509.SubjectAlternativeName([x509.DNSName(host)]),critical=False)
+                    .sign(issuer_key,hashes.SHA256()))
+            def handshake(server, hostname):
+                ci,co,si,so=(ssl.MemoryBIO() for _ in range(4))
+                client=context.wrap_bio(ci,co,server_hostname=hostname)
+                service=server.wrap_bio(si,so,server_side=True)
+                completed=[False,False]
+                for _ in range(20):
+                    for index,peer,outgoing,incoming in ((0,client,co,si),(1,service,so,ci)):
+                        if not completed[index]:
+                            try:
+                                peer.do_handshake()
+                                completed[index]=True
+                            except ssl.SSLWantReadError:
+                                pass
+                        payload=outgoing.read()
+                        if payload:
+                            incoming.write(payload)
+                    if all(completed):
+                        return client.getpeercert(binary_form=True)
+                raise AssertionError("Synthetic TLS handshake did not complete")
+            with tempfile.TemporaryDirectory() as temp:
+                key_file,cert_file=Path(temp)/"key.pem",Path(temp)/"cert.pem"
+                key_file.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+                key_file.chmod(0o600)
+                def server(cert):
+                    cert_file.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+                    cert_file.chmod(0o600)
+                    service=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    service.minimum_version=ssl.TLSVersion.TLSv1_2
+                    service.load_cert_chain(cert_file,key_file)
+                    return service
+                approved=server_cert(name,ca_key)
+                approved_server=server(approved)
+                assert handshake(approved_server,host)==approved.public_bytes(serialization.Encoding.DER)
+                with pytest.raises(ssl.SSLCertVerificationError):
+                    handshake(approved_server,"different-fixture.invalid")
+                with pytest.raises(ssl.SSLCertVerificationError):
+                    handshake(server(server_cert(subject,leaf_key)),host)
         async def async_boundary(**kwargs):
             check_target(kwargs,"database")
             context=kwargs["ssl"]
             assert context.verify_mode==ssl.CERT_REQUIRED and context.check_hostname
             assert context.minimum_version>=ssl.TLSVersion.TLSv1_2
             assert context.get_ca_certs(binary_form=True)==[cert.public_bytes(serialization.Encoding.DER)]
+            review_tls(context)
             assert kwargs["server_settings"]==dict(statement_timeout="10000",lock_timeout="5000",
                 search_path="pg_catalog,synthetic_customer",application_name="batlokoa-independent-customer")
             async_calls.append(True)
@@ -1289,6 +1340,90 @@ async def test_customer_mount_bootstrap_pins_both_storage_transports_without_act
                 with pytest.raises(ValueError):
                     bootstrap._assemble(root,env)
                 assert len(sync_calls)==1 and len(async_calls)==1
+                # Both independently reviewed configurations can be attached
+                # to one app, but must not share role/schema/key material.
+                # The same mount remains inert for the ordinary factory.
+                from loanhub import staff_bootstrap
+                (root/"exchange-key").chmod(0o600)
+                with tempfile.TemporaryDirectory() as staff_directory:
+                    staff_root=Path(staff_directory)
+                    m.setattr(staff_bootstrap,"MOUNT",staff_root)
+                    staff_password=secrets.token_urlsafe(48)
+                    staff_keys={"active_key_id":"staff-review","keys":{
+                        "staff-review":base64.b64encode(secrets.token_bytes(32)).decode()}}
+                    staff_plan=dict(version=1,mode=staff_bootstrap.MODE,company_id=str(company),
+                        public_origin=PUBLIC,loanhub_origin=API,loanhub_key_sha256=pub_pin,
+                        expected_schema="synthetic_staff",expected_role="synthetic_staff_login",
+                        staff_identity_reviewed=True,persistent_session_policy_reviewed=True,
+                        client_directory_reviewed=False,identity_review_reviewed=False,
+                        database_host="staff-fixture.invalid",database_port=55433,database_name="synthetic_staff",
+                        database_ca_sha256=hashlib.sha256(ca).hexdigest())
+                    def staff_write(name, raw):
+                        path=staff_root/name
+                        path.write_bytes(raw); path.chmod(0o600)
+                    def staff_manifest(value):
+                        staff_write("registration.json",json.dumps(value).encode())
+                    staff_manifest(staff_plan); staff_write("loanhub-public.pem",pem)
+                    staff_write("session-keys.json",json.dumps(staff_keys).encode())
+                    staff_write("database-password",staff_password.encode()); staff_write("database-ca.pem",ca)
+                    default=fresh_app()
+                    assert gateway.create_app() is default
+                    assert getattr(default.state,"staff_login_config",None) is None
+                    assert getattr(default.state,"auth_route_config",None) is None
+                    combined=fresh_app()
+                    assert bootstrap.create_combined_app() is combined
+                    combined_auth=combined.state.auth_route_config
+                    combined_staff=combined.state.staff_login_config
+                    assert combined_auth.login.tenant_id==company and combined_staff.verifier._company_id==company
+                    assert type(combined_staff.store) is PostgresStaffSessionStore
+                    assert combined_staff.store is not combined_auth.sessions
+                    assert combined.state.lending_mode=="read"
+                    assert not getattr(combined.state,"staff_attendance_enabled",False)
+                    assert not getattr(combined.state,"staff_account_creation_enabled",False)
+                    assert not getattr(combined.state,"staff_client_directory_enabled",False)
+                    assert not getattr(combined.state,"staff_registration_identity_review_enabled",False)
+                    assert combined_auth.login.provisioner is None
+                    assert auth_routes.SESSION_COOKIE!=staff_login_routes.COOKIE
+                    async with combined.router.lifespan_context(combined):
+                        # A cookie presented to the other portal is not a
+                        # credential; neither store nor upstream is queried.
+                        value=secrets.token_urlsafe(32)
+                        async with browser(combined,cookies={staff_login_routes.COOKIE:value}) as client:
+                            assert (await client.get(PORTAL)).status_code==401
+                        async with browser(combined,cookies={auth_routes.SESSION_COOKIE:value}) as client:
+                            assert (await client.get("/api/v1/staff/session")).status_code==401
+                            for path in ("/api/v1/auth/activate","/api/v1/loans/applications","/api/v1/payments/intents"):
+                                assert (await client.post(path,json={})).status_code==503
+                    assert combined_auth.sessions._pool._pool is None
+                    assert len(sync_calls)==1 and len(async_calls)==1
+
+                    def rejected_combination():
+                        untouched=fresh_app()
+                        with pytest.raises(ValueError):
+                            bootstrap.create_combined_app()
+                        assert getattr(untouched.state,"batlokoa_binding",None) is None
+                        assert getattr(untouched.state,"staff_login_config",None) is None
+                        assert getattr(untouched.state,"auth_route_config",None) is None
+                    for field,value in (("expected_role",plan["expected_role"]),
+                                        ("expected_schema",plan["expected_schema"]),
+                                        ("company_id",str(uuid4()))):
+                        staff_manifest({**staff_plan,field:value})
+                        rejected_combination()
+                    staff_manifest(staff_plan)
+                    staff_write("database-password",password.encode())
+                    rejected_combination()
+                    staff_write("database-password",staff_password.encode())
+                    staff_write("session-keys.json",json.dumps(keys).encode())
+                    rejected_combination()
+                    staff_write("session-keys.json",json.dumps(staff_keys).encode())
+                    other=signer.public_key()
+                    other_pem=other.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+                    other_pin=hashlib.sha256(other.public_bytes(
+                        serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+                    staff_manifest({**staff_plan,"loanhub_key_sha256":other_pin})
+                    staff_write("loanhub-public.pem",other_pem)
+                    rejected_combination()
+                    assert len(sync_calls)==1 and len(async_calls)==1
 
 
 @pytest.mark.asyncio

@@ -8,7 +8,7 @@ import asyncio
 import base64
 import binascii
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from hmac import compare_digest
 import os
@@ -19,7 +19,7 @@ import ssl
 from .gateway import API, PUBLIC, tenant, _reviewed_issuer_endpoint
 from .staff_bootstrap import (
     _ambient, _ca, _digest, _file_fd, _host, _identifier, _key_ring,
-    _mount_fd, _password, _read, _strict_json,
+    _mount_fd, _password, _read, _strict_json, _secret_fingerprints,
 )
 
 MOUNT = Path("/run/secrets/batlokoa-customer")
@@ -249,6 +249,7 @@ class CustomerBootstrap:
     pool: _PrivatePool
     schema: str
     role: str
+    _secret_ids: frozenset = field(repr=False, compare=False)
 
 
 def _assemble(root, env):
@@ -334,15 +335,40 @@ def _assemble(root, env):
     from .gateway import check_public_binding
     check_public_binding(company, auth, public, vault, None, registration=registration,
                          issuer_metadata=metadata, signing_keys=signing)
-    return CustomerBootstrap(auth, public, vault, registration, metadata, signing, pool, schema, role)
+    return CustomerBootstrap(auth, public, vault, registration, metadata, signing, pool, schema, role,
+        _secret_fingerprints((password, exchange), (material, *keys.values())))
 
 
-def create_app():
-    """Explicit alternative customer-only entry point; default image unchanged."""
+def _check_combined(customer, staff):
+    """Both independently reviewed configurations must stay disjoint."""
+    from cryptography.hazmat.primitives import serialization
+    from .staff_bootstrap import StaffBootstrap
+    if type(customer) is not CustomerBootstrap or type(staff) is not StaffBootstrap:
+        raise _reject()
+    if (customer.registration.batlokoa_tenant_id != staff.registration.company
+            or customer.schema == staff.registration.expected_schema
+            or customer.role == staff.registration.expected_role
+            or not customer._secret_ids or not staff._secret_ids
+            or customer._secret_ids & staff._secret_ids):
+        raise _reject()
+    # Both adapters explicitly pin the same LoanHub verification key. Never
+    # compose two inconsistent reviews of the same origin and tenant.
+    fingerprint = sha256(customer.public_key.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    if not compare_digest(fingerprint, staff.registration.loanhub_key_sha256):
+        raise _reject()
+
+
+def _gateway(config, staff=None):
     from .gateway import create_app as gateway_factory
-    config = _assemble(MOUNT, os.environ)
+    staff_args = {}
+    if staff is not None:
+        _check_combined(config, staff)
+        staff_args = dict(staff_registration=staff.registration,
+                          staff_public_key=staff.public_key, staff_sessions=staff.sessions)
     app = gateway_factory(auth=config.auth, public_key=config.public_key, session_token_for=config.vault,
-        registration=config.registration, issuer_metadata=config.metadata, signing_keys=config.signing_keys)
+        registration=config.registration, issuer_metadata=config.metadata, signing_keys=config.signing_keys,
+        **staff_args)
     previous = app.router.lifespan_context
 
     @asynccontextmanager
@@ -352,3 +378,17 @@ def create_app():
 
     app.router.lifespan_context = lifespan
     return app
+
+
+def create_app():
+    """Explicit alternative customer-only entry point; default image unchanged."""
+    return _gateway(_assemble(MOUNT, os.environ))
+
+
+def create_combined_app():
+    """Explicit alternative combined read-only entry point, never default."""
+    from . import staff_bootstrap
+    # Assemble and validate both before binding a single process-wide app.
+    customer = _assemble(MOUNT, os.environ)
+    staff = staff_bootstrap._assemble(staff_bootstrap.MOUNT, os.environ)
+    return _gateway(customer, staff)
