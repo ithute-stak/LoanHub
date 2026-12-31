@@ -1202,3 +1202,55 @@ authorized government payroll/document audit/storage and affordability
 policy with consent, separate controlled staging authorization and
 evidence, and signed release/cutover/rollback/monitoring decision. None is
 part of the automation's authorized synthetic scope.
+
+### Actual LoanHub loan-list compatibility and exact-cent projection
+
+A separate independently testable acceptance gap remained: the compiled staff
+lending rehearsal used a purpose-built mock provider, not the exact LoanHub
+loan-list response model. The contract harness now executes the reviewed main
+source's actual `list_loans` GET handler and `LoanRead`,
+`RepaymentInstallmentRead` and renewal schema/enums inside FastAPI. Only synthetic
+identity and in-memory query collaborators are substituted. No actual DB,
+external network, documents or provider credentials are used.
+
+The real serializer confirmed the active branch and borrower projection,
+exact monetary strings, both forms of superseded instalment exclusion, and
+normalization of a settled facility's old overdue flag. The new negative
+case initially failed when a repeated provider row was accepted. Staged
+read-mode views now reject duplicate loan/instalment IDs and non-cent,
+non-finite or out-of-range displayed money instead of silently rounding.
+Existing loan modes are unchanged; no interest formula, payment, balance,
+eligibility rule or DB record is recalculated or altered.
+
+Local evidence: 9/9 exact-source registration/KYC/document/loan cases
+(previously 7), after reproducing the duplicate-response failure against the
+previous overlay. Both new cases passed, with synthetic wrong branch,
+wrong borrower and wrong tenant rows excluded by the actual route. The 17
+static contracts, nested 19 customer and 11 staff ASGI cases, 18 DOM cases
+and 362 source hashes passed in the clean offline test environment. The
+first static invocation used the wrong import path and selected unstaged
+modules; the corrected isolated invocation passed. Fresh exact-head CI
+must confirm the entire joined application review.
+
+| Additional engineering acceptance item | Before | Candidate |
+| --- | --- | --- |
+| Staff loan-list real handler/DTO compatibility | Mock provider only | Exact handler/scoped cent projection PASS locally |
+| Duplicate or invalid-cent schedule/loan response | Reproduced failure | Corrected and PASS locally |
+| Operational acceptance | 0 of 6 authorized gates | No change |
+
+First joined browser candidate `669dadc4effa631aa90bc79bc31ad3f916cf9709`:
+[database/contract job](https://github.com/ithute-stak/LoanHub/actions/runs/52972451372/job/164011486398)
+passed 41 PostgreSQL cases (10 warnings, no skips), 53 main contracts,
+18 DOM and 19 customer/11 staff nested cases. The
+[SDK/browser job](https://github.com/ithute-stak/LoanHub/actions/runs/52972451372/job/164011485970)
+passed 224 widgets, both portal builds, packaged rollback/TLS, standalone frame
+and the four earlier combined browser scenarios. The new joined browser
+scenario completed its KYC, loan, document, switch, scope denial/retry and
+idle replacement checks, but timed out on the final reopened Home label
+because the app correctly restored the remembered Loans tab. The log shows
+the fresh dashboard frame and Sign out control, with no renderer errors or
+unexpected outbound paths. The revised test explicitly confirms the
+restored authenticated lending frame and signs out from it, then verifies
+revoked-cookie replay. No assertion about scope, stale data, release guards
+or persistent sign-out was relaxed. Node syntax and native observer unit
+tests pass; all five joined cases still require fresh CI.

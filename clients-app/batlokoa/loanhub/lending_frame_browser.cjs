@@ -321,9 +321,15 @@ async function reviewPersistentLending({socket,navigation,evaluate,until,cookie,
   assert.equal(apiCalls.length,beforeChange);
   await setPair(credential,proof);
   await navigation(socket,'/');
-  await waitLabel(socket,'Employee workspace');
-  // The non-persistent remembered tab may open on reload. Sign-out must
-  // close it and revoke the persisted staff credential regardless of tab.
+  // The app intentionally remembers the Loans tab. Confirm the fresh
+  // authenticated frame (rather than waiting for the unmounted Home label),
+  // then exercise sign-out while that private frame is still open.
+  await waitLabel(socket,'Sign out');
+  await waitLabel(socket,'Loan clients');
+  await waitText('Read only');
+  await waitText('Synthetic Lending Branch');
+  await absent(hidden);
+  assert(await evaluate(socket,'('+frame+')?.getAttribute("src")==="'+prefix+'workspace.html"'));
   await clickLabel(socket,'Sign out');
   await waitLabel(socket,'Employee sign in');
   await noLabels(socket,privateLabels);

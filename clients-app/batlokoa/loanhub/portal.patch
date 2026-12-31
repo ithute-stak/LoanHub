@@ -557,7 +557,33 @@
          response = self.client.request(method, self.root + path, headers=self.headers,
                                         **({"data":body, "files":upload} if upload else {"json":body}),
                                         params=params, follow_redirects=False, timeout=25)
-@@ -589,6 +595,24 @@
+@@ -215,6 +221,25 @@
+         item = compact(row, "loans")
+         item["schedule"] = [pick(i, "id installment_number due_date total_due paid_amount status")
+             for i in row["installments"] if not i.get("is_superseded") and not i.get("superseded_by_cycle_id")]
++        if self.mode == "read":
++            # Validate the current read projection, not the lending policy. Never
++            # display duplicate instalments or silently round provider money.
++            seen = set()
++            for entry in item["schedule"]:
++                uid = canonical(entry["id"])
++                require(uid not in seen, 502)
++                seen.add(uid)
++            for values, fields in [(item, ("principal_amount", "total_repayable",
++                    "amount_paid", "balance", "installment_amount")), *(
++                    (entry, ("total_due", "paid_amount")) for entry in item["schedule"])]:
++                for key in fields:
++                    try:
++                        amount = Decimal(str(values[key]))
++                        require(amount.is_finite() and abs(amount) < 10**13 and
++                                amount == amount.quantize(Decimal(".01")), 502)
++                    except (ArithmeticError, TypeError, ValueError, KeyError):
++                        raise Denied(502)
++                    values[key] = format(amount, ".2f")
+         return item
+ 
+     def administration(self, op, q, write):
+@@ -589,12 +614,33 @@
              else:
                  result = self.call(path)
              self.scope(result, "clients", q.target)
@@ -582,7 +608,17 @@
              return pick(result, "status eligible identity_verified address_verified phone_verified reviewed_at expires_at revision")
          if op=="client-loans":
              client=self.one("clients",q.target)
-@@ -742,7 +766,7 @@
+             borrower=canonical(client["borrower_id"])
+             loans=self.call("loans/",params={"borrower_id":borrower,"limit":500})
+-            require(len(loans)<500 and all(canonical(row["borrower_id"])==borrower for row in loans),502)
++            require(isinstance(loans, list) and len(loans)<500 and
++                    all(canonical(row["borrower_id"])==borrower for row in loans),502)
++            if self.mode == "read":
++                require(len({canonical(row["id"]) for row in loans}) == len(loans),502)
+             return {"rows":[self.facility(row) for row in loans]}
+         if op in LIST:
+             return self.listing(op, q)
+@@ -742,7 +788,7 @@
              return {"rows":[compact(x,"settlements") for x in rows]}
          require(op in ("preview","repay","quote","settle","disburse"),404)
          require(self.role in CASHIERS, 403)
@@ -591,7 +627,7 @@
              require(cash,403)
          if op in ("preview","repay"):
              require(q.amount)
-@@ -876,6 +900,10 @@
+@@ -876,6 +922,10 @@
                      verified.branch_ids==employee.branch_ids and verified.company_id==employee.company_id,403)
          with (nullcontext(cfg.client) if cfg.client else httpx.Client(trust_env=False)) as client:
              result = Desk(client,cfg,employee,record,mode).run(op,q,upload)
