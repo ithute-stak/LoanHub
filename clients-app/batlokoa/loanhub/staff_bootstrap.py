@@ -68,10 +68,10 @@ def _mount_fd(root):
 
 
 @contextmanager
-def _file_fd(directory, name):
+def _file_fd(directory, name, *, limits=FILES):
     fd = None
     try:
-        cap = FILES[name]
+        cap = limits[name]
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      dir_fd=directory)
         info = os.fstat(fd)
@@ -98,8 +98,8 @@ def _file_fd(directory, name):
             os.close(fd)
 
 
-def _read(directory, name):
-    with _file_fd(directory, name) as (_, value):
+def _read(directory, name, *, limits=FILES):
+    with _file_fd(directory, name, limits=limits) as (_, value):
         return value
 
 

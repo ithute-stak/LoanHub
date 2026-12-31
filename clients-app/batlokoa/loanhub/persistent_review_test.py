@@ -1105,6 +1105,193 @@ def test_staff_mount_bootstrap_is_inert_and_pins_database_transport(monkeypatch)
 
 
 @pytest.mark.asyncio
+async def test_customer_mount_bootstrap_pins_both_storage_transports_without_activation(monkeypatch):
+    """Actual staged public factory and real async pool lifecycle, synthetic mount only."""
+    import importlib.util
+    import ssl
+    from unittest.mock import patch
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.x509.oid import NameOID
+    from psycopg.conninfo import conninfo_to_dict, make_conninfo
+    from backend.app import main as original_main
+    from loanhub import customer_bootstrap as bootstrap, gateway
+    from loanhub.linked_grant import approved_link_transport
+
+    company=uuid4()
+    signer, hub, ca_key=(rsa.generate_private_key(public_exponent=65537,key_size=2048) for _ in range(3))
+    pem=hub.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+    pub_pin=hashlib.sha256(hub.public_key().public_bytes(
+        serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
+    row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signer.public_key()))
+    row.update(kid="synthetic-review",alg="RS256",use="sig")
+    jwks=json.dumps({"keys":[row]}).encode()
+    issuer=bootstrap.ISSUER
+    metadata=json.dumps(dict(issuer=issuer,authorization_endpoint=issuer+"/fixture/authorize",
+        token_endpoint=issuer+"/fixture/token",jwks_uri=issuer+"/fixture/keys",
+        id_token_signing_alg_values_supported=["RS256"],response_types_supported=["code"],
+        grant_types_supported=["authorization_code"],code_challenge_methods_supported=["S256"],
+        token_endpoint_auth_methods_supported=["none"])).encode()
+    now=datetime.now(timezone.utc)
+    name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"synthetic customer DB CA")])
+    cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name)
+          .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(now-timedelta(days=1)).not_valid_after(now+timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True,path_length=None),critical=True)
+          .sign(ca_key,hashes.SHA256()))
+    ca=cert.public_bytes(serialization.Encoding.PEM)
+    password,exchange=secrets.token_urlsafe(48),secrets.token_urlsafe(48)
+    state=Fernet.generate_key()
+    keys={"active_key_id":"review","keys":{"review":base64.b64encode(secrets.token_bytes(32)).decode()}}
+    plan=dict(version=1,mode=bootstrap.MODE,company_id=str(company),
+        public_origin=PUBLIC,loanhub_origin=API,issuer=issuer,client_id=bootstrap.AUDIENCE,
+        registered_callback=CALLBACK,registered_by_operator=True,issuer_metadata_reviewed=True,
+        proof_of_borrower_link_reviewed=True,persistent_session_policy_reviewed=True,
+        existing_link_exchange_reviewed=True,issuer_metadata_sha256=hashlib.sha256(metadata).hexdigest(),
+        approved_jwks_sha256=hashlib.sha256(jwks).hexdigest(),loanhub_key_sha256=pub_pin,
+        expected_schema="synthetic_customer",expected_role="synthetic_login",
+        database_host="private-fixture.invalid",database_port=55432,database_name="synthetic_registry",
+        database_ca_sha256=hashlib.sha256(ca).hexdigest())
+    env={"LOANHUB_BATLOKOA_COMPANY_ID":str(company)}
+    with tempfile.TemporaryDirectory() as directory:
+        root=Path(directory)
+        def write(name, raw):
+            path=root/name
+            path.write_bytes(raw)
+            path.chmod(0o600)
+        def manifest(value):
+            write("registration.json",json.dumps(value).encode())
+        manifest(plan)
+        write("issuer-metadata.json",metadata); write("approved-jwks.json",jwks)
+        write("loanhub-public.pem",pem); write("oidc-state-key",state)
+        write("grant-keys.json",json.dumps(keys).encode()); write("exchange-key",exchange.encode())
+        write("database-password",password.encode()); write("database-ca.pem",ca)
+        sync_calls,async_calls=[],[]
+        def check_target(kwargs, dbname):
+            assert kwargs["host"]==plan["database_host"] and int(kwargs["port"])==plan["database_port"]
+            assert kwargs[dbname]==plan["database_name"] and kwargs["user"]==plan["expected_role"]
+            assert kwargs["password"]==password
+            assert "dsn" not in kwargs and "hostaddr" not in kwargs and "service" not in kwargs
+        marker=object()
+        def sync_boundary(**kwargs):
+            parsed=conninfo_to_dict(make_conninfo(**kwargs)) # actual libpq parser
+            check_target(parsed,"dbname")
+            assert parsed["sslmode"]=="verify-full" and parsed["gssencmode"]=="disable"
+            assert parsed["sslcertmode"]=="disable" and Path(parsed["sslrootcert"]).read_bytes()==ca
+            assert parsed["options"]=="-c statement_timeout=10000 -c lock_timeout=5000 -c search_path=pg_catalog,synthetic_customer"
+            sync_calls.append(True)
+            return marker
+        async def async_boundary(**kwargs):
+            check_target(kwargs,"database")
+            context=kwargs["ssl"]
+            assert context.verify_mode==ssl.CERT_REQUIRED and context.check_hostname
+            assert context.minimum_version>=ssl.TLSVersion.TLSv1_2
+            assert context.get_ca_certs(binary_form=True)==[cert.public_bytes(serialization.Encoding.DER)]
+            assert kwargs["server_settings"]==dict(statement_timeout="10000",lock_timeout="5000",
+                search_path="pg_catalog,synthetic_customer",application_name="batlokoa-independent-customer")
+            async_calls.append(True)
+            # No socket: the actual pool's connection boundary is deliberately
+            # unavailable. Login must not start or release a session.
+            raise ConnectionError("synthetic disconnected storage")
+        def fresh_app():
+            spec=importlib.util.spec_from_file_location("backend.app._customer_mount_review",original_main.__file__)
+            module=importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            monkeypatch.setattr(original_main,"app",module.app)
+            return module.app
+
+        with patch.dict(os.environ,env,clear=True), monkeypatch.context() as m:
+            m.setattr(bootstrap,"MOUNT",root)
+            m.setattr(psycopg,"connect",sync_boundary)
+            m.setattr(asyncpg,"connect",async_boundary)
+            with patch.object(httpx,"Client",side_effect=AssertionError("unexpected upstream HTTP client")):
+                default=fresh_app()
+                assert gateway.create_app() is default
+                assert getattr(default.state,"auth_route_config",None) is None
+                assert getattr(default.state,"borrower_portal",None) is None
+                app=fresh_app()
+                assert bootstrap.create_app() is app
+                auth=app.state.auth_route_config
+                portal=app.state.borrower_portal
+                linked=auth.login.linked_grants
+                pool=auth.sessions._pool
+                assert type(auth.sessions) is PostgresSessionStore
+                assert type(auth.login.transactions) is PostgresOidcTransactionStore
+                assert auth.login.transactions._pool is pool and linked.company==company
+                assert auth.login.tenant_id==company and auth.login.provisioner is None
+                assert linked._transport_factory is approved_link_transport
+                assert auth.login.exchanger.transport is None and auth.login.exchanger.token_endpoint==issuer+"/fixture/token"
+                assert portal.session_credential is linked.vault and portal.company==company
+                assert portal.applications is False and portal.signing is False and portal.document_review is False
+                assert not async_calls and not sync_calls
+                with pytest.raises(RuntimeError):
+                    async with pool.acquire():
+                        pass
+                async with app.router.lifespan_context(app):
+                    # Actual asyncpg pool initializes at min_size=0 without
+                    # connecting, then invokes our pinned connector on demand.
+                    assert pool._pool is not None and not async_calls and not sync_calls
+                    async with browser(app) as client:
+                        denied=await client.get("/api/v1/auth/login")
+                        assert denied.status_code==503 and "set-cookie" not in denied.headers
+                        for path in ("/api/v1/auth/activate","/api/v1/loans/applications","/api/v1/payments/intents"):
+                            assert (await client.post(path,json={})).status_code==503
+                    assert len(async_calls)==1 and not sync_calls
+                assert pool._pool is None
+                assert linked.vault._connect() is marker and len(sync_calls)==1
+
+                # Trust changes and environment overrides deny both drivers
+                # before the patched connection boundary.
+                write("database-ca.pem",ca+b"\n")
+                with pytest.raises(psycopg.OperationalError):
+                    linked.vault._connect()
+                with pytest.raises(RuntimeError):
+                    await pool._connect()
+                write("database-ca.pem",ca)
+                with patch.dict(os.environ,{"PGHOSTADDR":"192.0.2.1"}):
+                    with pytest.raises(psycopg.OperationalError):
+                        linked.vault._connect()
+                    with pytest.raises(RuntimeError):
+                        await pool._connect()
+                    with pytest.raises(ValueError):
+                        bootstrap._assemble(root,os.environ)
+                with pytest.raises(RuntimeError):
+                    await pool._connect("postgresql://unexpected.invalid/foreign")
+                assert len(sync_calls)==1 and len(async_calls)==1
+                for key,value in (("company_id",str(uuid4())),("issuer", "https://foreign.invalid"),
+                                  ("client_id","loanhub"),("approved_jwks_sha256","0"*64),
+                                  ("issuer_metadata_sha256","0"*64),("expected_role","pg_read_all_data"),
+                                  ("persistent_session_policy_reviewed",False),("existing_link_exchange_reviewed",False)):
+                    manifest({**plan,key:value})
+                    with pytest.raises(ValueError):
+                        bootstrap._assemble(root,env)
+                manifest(plan)
+                # Even if the manifest is updated to pin it, a private JWK,
+                # unsafe endpoint, or reuse of the state encryption key fails.
+                bad_jwks=json.dumps({"keys":[{**row,"d":"private-fixture"}]}).encode()
+                write("approved-jwks.json",bad_jwks)
+                manifest({**plan,"approved_jwks_sha256":hashlib.sha256(bad_jwks).hexdigest()})
+                with pytest.raises(ValueError):
+                    bootstrap._assemble(root,env)
+                write("approved-jwks.json",jwks)
+                bad_metadata=json.dumps({**json.loads(metadata),"token_endpoint":"https://foreign.invalid/token"}).encode()
+                write("issuer-metadata.json",bad_metadata)
+                manifest({**plan,"issuer_metadata_sha256":hashlib.sha256(bad_metadata).hexdigest()})
+                with pytest.raises(ValueError):
+                    bootstrap._assemble(root,env)
+                write("issuer-metadata.json",metadata); manifest(plan)
+                write("grant-keys.json",json.dumps({"active_key_id":"review","keys":{
+                    "review":base64.b64encode(base64.urlsafe_b64decode(state)).decode()}}).encode())
+                with pytest.raises(ValueError):
+                    bootstrap._assemble(root,env)
+                write("grant-keys.json",json.dumps(keys).encode())
+                (root/"exchange-key").chmod(0o644)
+                with pytest.raises(ValueError):
+                    bootstrap._assemble(root,env)
+                assert len(sync_calls)==1 and len(async_calls)==1
+
+
+@pytest.mark.asyncio
 async def test_existing_linked_grant_callback_restart_and_isolation(local_database, restricted_runtime):
     """Real persistent callback and vault with the actual opaque API contract."""
     from loanhub.linked_grant import ExistingLinkedGrantService, ISSUER as issuer, AUDIENCE, approved_link_transport

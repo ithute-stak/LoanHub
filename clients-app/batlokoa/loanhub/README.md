@@ -665,3 +665,55 @@ approval. The independent actual disposable PostgreSQL authentication and
 storage tests remain required. Operational configuration, verified TLS and
 runtime role/retention approval, and the separate OIDC customer bootstrap
 remain release prerequisites.
+
+### Customer existing-link private-mount candidate (not activated)
+
+The default gateway still has no customer authentication or financial write
+configuration. The new explicit alternate entrypoint
+`loanhub.customer_bootstrap:create_app` (factory, customer-only) requires
+`/run/secrets/batlokoa-customer` to be a private operator-reviewed directory;
+it is **not** selected by the image command or any release configuration.
+No mount, secret, real tenant ID, data, or provider access is provisioned here.
+A combined staff/customer process is not yet an approved entrypoint.
+
+The directory must be mode 0700, owned by the runtime UID or root, and each
+file must be private (0400/0600), regular, singly linked, and bounded:
+
+- `registration.json`: exactly the v1 manifest fields declared in
+  `customer_bootstrap.FIELDS`. Mode `reviewed_existing_link_read_only`;
+  exact configured existing company UUID, Batlokoa public origin, LoanHub
+  API origin, existing-link issuer/client/callback contract, five explicit
+  independent review approvals, SHA-256 pins for the reviewed metadata,
+  public JWKS snapshot, LoanHub public verification key (DER SPKI) and CA,
+  and the separately approved storage schema, restricted role, DNS hostname,
+  port and database name. Do not infer provider endpoints or use a LoanHub
+  audience. Approval booleans are not proof of actual operator approval.
+- `issuer-metadata.json`: exact curated subset (see `METADATA_FIELDS`) of
+  the approved discovery contract with canonical explicit HTTPS endpoints
+  and advertised authorization code, S256 PKCE, RS256 and public-client
+  token exchange. No online discovery or browser-controlled endpoints.
+- `approved-jwks.json`: pinned public RS256 RSA keys only (unique kid and
+  key material; no private key component, remote key URLs or dynamic fetch).
+  `loanhub-public.pem`: pinned public RSA SPKI key only.
+- `oidc-state-key`: canonical 44-byte Fernet key; `grant-keys.json`:
+  separately generated canonical 32-byte AES key ring with active key ID.
+  Key reuse across transaction encryption and grants is rejected.
+- `exchange-key` and `database-password`: distinct generated opaque
+  credentials (no trailing newline). `database-ca.pem`: reviewed,
+  nonexpired CA cert bundle only, exact hash, not a private key.
+
+Both async and sync factories use the same explicit reviewed host, port,
+database and login role and constrain the schema search path. Async TLS
+requires hostname verification and exactly the reviewed CA (including
+rejecting unexpected preloaded trust); sync libpq pins a verified CA
+descriptor, requires verify-full and disables GSS and client certificates.
+Neither accepts ambient PG options or caller DSNs. The async pool opens
+zero connections during application assembly/lifespan start and closes
+at shutdown. Existing links only; no JWT fallback, activation, document
+delivery, loan applications, repayments, payments or disbursements.
+Staff/default image and original imported files are preserved.
+
+This candidate does not establish real operator-approved identity/provider
+registration, database TLS handshake, role/ACL policy, revocation or
+recovery, evidence retention or controlled staging. Do not select either
+alternate factory for live service without all independent gates.

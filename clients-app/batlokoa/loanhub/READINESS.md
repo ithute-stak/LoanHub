@@ -558,3 +558,35 @@ tenant identity, managed key custody, runtime role/ACL, upstream login
 registration, recovery/retention or operational staging. Customer OIDC
 bootstrap and authorized payroll/document integration remain separate
 release blockers. Finance writes and registration submission remain closed.
+
+### Existing-link-only customer private-mount candidate
+
+An explicit customer-only alternate factory now composes the exact original
+persistent OIDC transaction/session components and existing-link encrypted
+grant vault from a fixed private mount, with separate reviewed metadata,
+public-key and CA pins, public PKCE contract, restricted common async/sync
+storage identity and distinct encryption/credential materials. It performs
+no discovery, upstream request, connection or migration on assembly.
+The ordinary image launch path remains inactive. The async pool is
+lifespan-owned, starts with zero connections, and denies use when closed.
+Both drivers pin the transport and reject ambient overrides; the async
+trust store must contain exactly the approved CA bundle (even an unexpected
+preloaded CA is denied). Public routes still deny activation and financial
+writes. No combined staff/customer activation or real mount is added.
+
+Local: 75 discovered Python tests, including five new synthetic configuration
+cases, plus all 362 original hashes and staged syntax. The local Python
+sandbox preloads a CA on new TLS contexts; the unit regression confirms this
+is rejected rather than broadening trust. The additional mandatory isolated
+CI case requires the actual successful exact-trust path, public alternate
+and default factory, actual no-connect async pool lifespan, actual libpq
+argument parser, both driver boundary checks, unavailable-login fail-closed
+behavior, no activation/write paths and trust/identity/scope drift denial.
+Both connection boundaries are intercepted; this is not a real DB TLS
+handshake. Independent exact-candidate integrated/full CI required.
+
+Remaining: combined independently approved staff/customer startup, actual
+restricted database TLS and role/effective permission evidence, operator
+tenant/issuer/client/link and managed key/rotation/exchange authorization,
+authoritative revocation/recovery and payroll/document evidence retention,
+controlled staging and cutover. No production access and no 99% certification.

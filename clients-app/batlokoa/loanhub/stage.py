@@ -34,7 +34,7 @@ def stage(work):
     (work / "borrower-index.html").write_text(portal_page(template, "borrower"), encoding="utf-8")
     overlay = ROOT / "loanhub"
     (gateway / "loanhub").mkdir()
-    for name in ("gateway.py", "budget.py", "borrower_vault.py", "linked_grant.py", "payroll_review.py", "staff_read_scope.py", "persistence_preflight.py", "staff_runtime.py", "staff_bootstrap.py"):
+    for name in ("gateway.py", "budget.py", "borrower_vault.py", "linked_grant.py", "payroll_review.py", "staff_read_scope.py", "persistence_preflight.py", "staff_runtime.py", "staff_bootstrap.py", "customer_bootstrap.py"):
         shutil.copyfile(overlay / name, gateway / "loanhub" / name)
     # Multipart parsing is required only by the staged overlay, not by the
     # original pinned app. Acquire the same reviewed package in the offline build.
